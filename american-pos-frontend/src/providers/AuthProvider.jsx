@@ -36,8 +36,11 @@ function isOfflineSessionWindowValid() {
         if (typeof localStorage === 'undefined') return false;
         if (localStorage.getItem(SESSION_REVOKED_KEY) === 'true') return false;
         const rawTs = Number(localStorage.getItem(LAST_ONLINE_AUTH_KEY) || '0');
-        if (!Number.isFinite(rawTs) || rawTs <= 0) return true;
-        return (Date.now() - rawTs) <= MAX_OFFLINE_SESSION_MS;
+        // Fail-closed: exigir marca de autenticación online previa válida y sin retroceso de reloj (>1h)
+        if (!Number.isFinite(rawTs) || rawTs <= 0) return false;
+        const now = Date.now();
+        if (now < (rawTs - 60 * 60 * 1000)) return false;
+        return (now - rawTs) <= MAX_OFFLINE_SESSION_MS;
     } catch {
         return false;
     }
@@ -440,8 +443,8 @@ export const AuthProvider = ({ children }) => {
                 return { success: false, message: 'PIN o contraseña incorrectos' };
             }
 
-            // 3. Fallback offline verificado por PBKDF2 local (solo si NO hubo 401 de servidor con red activa)
-            if (user && !sessionExpiredRef.current) {
+            // 3. Fallback offline verificado por PBKDF2 local (solo si NO hubo revocación y la ventana offline sigue vigente)
+            if (user && !sessionExpiredRef.current && isOfflineSessionWindowValid()) {
                 const isOfflineValid = await verifyOfflinePassword(user, password);
                 if (isOfflineValid) {
                     setIsLocked(false);
@@ -451,12 +454,12 @@ export const AuthProvider = ({ children }) => {
             }
             return {
                 success: false,
-                message: sessionExpiredRef.current
-                    ? 'Tu sesión expiró en el servidor. Conéctate e ingresa tu contraseña para renovarla.'
+                message: (sessionExpiredRef.current || !isOfflineSessionWindowValid())
+                    ? 'Tu sesión expiró o fue revocada. Conéctate e ingresa tu contraseña para renovarla.'
                     : 'Sin conexión: PIN o contraseña no coinciden con la credencial local verificada.'
             };
         } catch (e) {
-            if (!e?.response && user && !sessionExpiredRef.current) {
+            if (!e?.response && user && !sessionExpiredRef.current && isOfflineSessionWindowValid()) {
                 const isOfflineValid = await verifyOfflinePassword(user, password);
                 if (isOfflineValid) {
                     setIsLocked(false);
@@ -473,18 +476,32 @@ export const AuthProvider = ({ children }) => {
     const logout = useCallback(async (isForced = false) => {
         if (!isForced) {
             try {
-                await api.post('/auth/logout');
+                await api.post('/auth/logout', {}, { timeout: 1500 });
             } catch (e) {
                 console.error('Error during logout:', e);
             }
         }
+        const isMobileClient = typeof window !== 'undefined' && (
+            Boolean(window.Capacitor?.isNativePlatform?.()) ||
+            window.location.hash.includes('/mobile') ||
+            /Android|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '')
+        );
         sessionStorage.removeItem('isaac_pos_session_active');
         secureMobileStorage.removeToken();
         try {
             localStorage.removeItem('isaac_pos_is_offline_mode');
-            // Purgar caché sensible (costos en productos / ventas ya sincronizadas) preservando ventas pending_sync
+            if (isForced) {
+                localStorage.removeItem(OFFLINE_VERIFIERS_KEY);
+                localStorage.removeItem('isaac_pos_cached_cashiers');
+                localStorage.removeItem(LAST_ONLINE_AUTH_KEY);
+            }
+            // En móvil durante cambio de turno manual (!isForced), conservar el catálogo compartido del comercio
+            // para permitir ventas offline si hay corte de luz/red. En revocación forzada o escritorio, limpiar productos.
+            const shouldClearProducts = isForced || !isMobileClient;
             if (primaryDb && typeof primaryDb.clear === 'function') {
-                await primaryDb.clear('products').catch(() => {});
+                if (shouldClearProducts) {
+                    await primaryDb.clear('products').catch(() => {});
+                }
                 if (typeof primaryDb.getAll === 'function' && typeof primaryDb.delete === 'function') {
                     const cachedSales = await primaryDb.getAll('sales').catch(() => []);
                     for (const s of (cachedSales || [])) {
@@ -494,7 +511,7 @@ export const AuthProvider = ({ children }) => {
                     }
                 }
             }
-            if (localDb?.products?.clear) {
+            if (shouldClearProducts && localDb?.products?.clear) {
                 await localDb.products.clear().catch(() => {});
             }
             if (localDb?.sales?.where) {
@@ -509,12 +526,7 @@ export const AuthProvider = ({ children }) => {
         } catch (_purgeErr) {
             // Limpieza best-effort en entornos sin IndexedDB/SQLite
         }
-        const isMobileClient = typeof window !== 'undefined' && (
-            Boolean(window.Capacitor?.isNativePlatform?.()) ||
-            window.location.hash.includes('/mobile') ||
-            /Android|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '')
-        );
-        if (!isMobileClient) {
+        if (!isMobileClient || isForced) {
             secureMobileStorage.removeUserProfile();
         }
         sessionStorage.removeItem('stockAlertDismissed');
@@ -757,12 +769,14 @@ export const AuthProvider = ({ children }) => {
                 isSessionActive = false;
             }
 
-            // En Android nativo, restaurar el JWT desde Android Keystore (AES-256-GCM) antes de invalidar la sesión
+            // En Android nativo, restaurar el JWT desde Android Keystore (AES-256-GCM) exigiendo desbloqueo por PIN/biometría
+            let restoredFromColdStart = false;
             if (!isSessionActive && !wasSessionRevoked && isNativeCapacitor) {
                 const restoredNativeToken = await secureMobileStorage.restoreTokenFromNative();
                 if (restoredNativeToken) {
                     secureMobileStorage.setSessionActive(true);
                     isSessionActive = true;
+                    restoredFromColdStart = true;
                 }
             }
 
@@ -786,6 +800,7 @@ export const AuthProvider = ({ children }) => {
 
             if (isOfflineMode && savedProfileObj && offlineAllowed) {
                 setUser({ ...savedProfileObj, isOfflineMode: true });
+                if (restoredFromColdStart) setIsLocked(true);
             } else {
                 try {
                     const res = await api.get('/auth/me', savedProfileObj ? { timeout: 3500 } : undefined);
@@ -793,6 +808,7 @@ export const AuthProvider = ({ children }) => {
                         sessionExpiredRef.current = false;
                         markOnlineAuthSuccess();
                         setUser(res.data.user);
+                        if (restoredFromColdStart) setIsLocked(true);
                         secureMobileStorage.setUserProfile(res.data.user);
                         if (res.data.user.companyId) {
                             localStorage.setItem('companyId', String(res.data.user.companyId));
@@ -805,9 +821,12 @@ export const AuthProvider = ({ children }) => {
                         secureMobileStorage.removeToken();
                         secureMobileStorage.setSessionActive(false);
                         localStorage.setItem(SESSION_REVOKED_KEY, 'true');
+                        localStorage.removeItem(OFFLINE_VERIFIERS_KEY);
+                        localStorage.removeItem(LAST_ONLINE_AUTH_KEY);
                         setUser(null);
                     } else if (savedProfileObj && offlineAllowed) {
                         setUser({ ...savedProfileObj, isOfflineMode: true });
+                        if (restoredFromColdStart) setIsLocked(true);
                     } else {
                         secureMobileStorage.removeToken();
                         secureMobileStorage.setSessionActive(false);
@@ -817,9 +836,13 @@ export const AuthProvider = ({ children }) => {
                     if (meErr?.response?.status === 401) {
                         secureMobileStorage.removeToken();
                         secureMobileStorage.setSessionActive(false);
+                        localStorage.setItem(SESSION_REVOKED_KEY, 'true');
+                        localStorage.removeItem(OFFLINE_VERIFIERS_KEY);
+                        localStorage.removeItem(LAST_ONLINE_AUTH_KEY);
                         setUser(null);
                     } else if (savedProfileObj && offlineAllowed) {
                         setUser({ ...savedProfileObj, isOfflineMode: true });
+                        if (restoredFromColdStart) setIsLocked(true);
                     } else {
                         secureMobileStorage.removeToken();
                         secureMobileStorage.setSessionActive(false);
@@ -904,6 +927,11 @@ export const AuthProvider = ({ children }) => {
             try {
                 if (typeof localStorage !== 'undefined') {
                     localStorage.setItem(SESSION_REVOKED_KEY, 'true');
+                    if (isForcedRevoke) {
+                        localStorage.removeItem(OFFLINE_VERIFIERS_KEY);
+                        localStorage.removeItem('isaac_pos_cached_cashiers');
+                        localStorage.removeItem(LAST_ONLINE_AUTH_KEY);
+                    }
                 }
             } catch (_err) { /* noop */ }
 
@@ -964,7 +992,20 @@ export const AuthProvider = ({ children }) => {
         const preferOffline = Boolean(options.preferOffline || isDeviceOffline);
 
         // Helper para resolver inicio de sesión offline estricto con rate-limit progresivo (5 intentos -> 5 min bloqueo)
+        // y verificación obligatoria de revocación / ventana máxima offline (fail-closed)
         const resolveOfflineLogin = async () => {
+            if (typeof localStorage !== 'undefined' && localStorage.getItem(SESSION_REVOKED_KEY) === 'true') {
+                return {
+                    success: false,
+                    message: 'Tu sesión fue revocada por el servidor. Conéctate al servidor para iniciar sesión nuevamente.'
+                };
+            }
+            if (!isOfflineSessionWindowValid()) {
+                return {
+                    success: false,
+                    message: 'La ventana máxima de operación offline (24 h) expiró. Conéctate al servidor para revalidar tus credenciales.'
+                };
+            }
             const lockState = getOfflineLoginLockState();
             if (lockState.lockUntil > Date.now()) {
                 const mins = Math.max(1, Math.ceil((lockState.lockUntil - Date.now()) / 60000));

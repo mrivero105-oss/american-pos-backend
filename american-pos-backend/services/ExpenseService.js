@@ -103,15 +103,19 @@ class ExpenseService {
 
             if (isCashExpense) {
                 const { CashMovement } = require('../database/models');
+                const shiftWhere = { userId: String(userId), status: 'open', companyId };
+                if (expenseData.registerId) {
+                    shiftWhere.registerId = String(expenseData.registerId);
+                }
                 let currentShift = await CashShift.findOne({
-                    where: { userId: String(userId), status: 'open', companyId },
+                    where: shiftWhere,
                     order: [['openedAt', 'DESC']],
                     transaction: t
                 });
-
-                if (!currentShift) {
+                if (!currentShift && expenseData.registerId) {
+                    // Fallback al turno abierto del mismo usuario en otra caja propia (NUNCA al turno de otro cajero)
                     currentShift = await CashShift.findOne({
-                        where: { status: 'open', companyId },
+                        where: { userId: String(userId), status: 'open', companyId },
                         order: [['openedAt', 'DESC']],
                         transaction: t
                     });

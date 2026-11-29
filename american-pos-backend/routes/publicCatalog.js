@@ -7,14 +7,24 @@ const { getUserSettings, readJson } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
 const cache = require('../utils/cacheService');
 const { isSingleCurrencyCountry, buildPublicRegionMetadata } = require('../constants/regionPresets');
+const { isPrivateLanClient } = require('../utils/networkContext');
+const { verifyToken } = require('../middleware/auth');
+
+const requireLanOrAuthForPublicCatalog = (req, res, next) => {
+    if (isPrivateLanClient(req) || process.env.ALLOW_PUBLIC_EXTERNAL_CATALOG === 'true') {
+        return next();
+    }
+    return verifyToken(req, res, next);
+};
 
 /**
  * GET /display/feed
  * Feed público de solo lectura para el Visor de Clientes y Carrusel de Señalización Digital
- * (Compatible con segundo monitor HDMI y Tablets / Smart TVs por Wi-Fi sin sesión iniciada).
+ * (Compatible con segundo monitor HDMI y Tablets / Smart TVs por Wi-Fi sin sesión iniciada;
+ *  en tráfico externo vía proxy/Funnel exige sesión JWT salvo opt-in explícito).
  * Seguridad estricta: Nunca expone costos, márgenes ni credenciales.
  */
-router.get('/display/feed', async (req, res) => {
+router.get('/display/feed', requireLanOrAuthForPublicCatalog, async (req, res) => {
     try {
         const allSettings = cache.get('all_settings') || readJson(SETTINGS_FILE) || {};
 

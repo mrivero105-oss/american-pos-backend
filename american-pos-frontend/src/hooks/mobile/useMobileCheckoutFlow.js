@@ -805,11 +805,16 @@ export function useMobileCheckoutFlow({
             : totalDueUSD);
       normalizedPaymentMethods = [buildEuroPaymentObj(eurAmt)];
     } else {
+      const tenderedAmt = isVesMethod ? (paidBS > 0 ? round2(paidBS) : totalDueBS) : (paidUSD > 0 ? round2(paidUSD) : totalDueUSD);
+      const appliedAmt = isVesMethod ? totalDueBS : totalDueUSD;
       normalizedPaymentMethods = [{
         method: effectiveCanonicalMethod,
-        amount: isVesMethod ? (paidBS > 0 ? round2(paidBS) : totalDueBS) : (paidUSD > 0 ? round2(paidUSD) : totalDueUSD),
+        amount: tenderedAmt,
+        tenderedAmount: tenderedAmt,
+        appliedAmount: Math.min(tenderedAmt, appliedAmt),
         currency: isVesMethod ? 'VES' : 'USD',
         convertedAmountUsd: isVesMethod && paidBS > 0 ? round2(VortexMathEngine.divide(paidBS, effectiveRate)) : totalDueUSD,
+        appliedAmountUsd: totalDueUSD,
         reference: cleanRef
       }];
     }
@@ -819,10 +824,34 @@ export function useMobileCheckoutFlow({
       : round2(totalPaidInUSD > 0 ? totalPaidInUSD : totalDueUSD);
 
     const activeRegisterId = getActiveMobileRegisterId();
+    let activeLocalShiftId = null;
+    try {
+      const rawShift = localStorage.getItem('pos_mobile_current_shift');
+      if (rawShift) {
+        const parsedShift = JSON.parse(rawShift);
+        if (parsedShift?.id && (!parsedShift.status || parsedShift.status === 'open') && !parsedShift.closedAt) {
+          activeLocalShiftId = String(parsedShift.id);
+        }
+      }
+    } catch {
+      activeLocalShiftId = null;
+    }
+
+    const changeBreakdown = [];
+    if (finalChangeUSD > 0.005) {
+      if (isVesMethod && !isDollarCountry && finalChangeBS > 0) {
+        changeBreakdown.push({ currency: 'VES', method: 'cash_bs', amount: round2(finalChangeBS) });
+      } else {
+        changeBreakdown.push({ currency: 'USD', method: 'cash_usd', amount: round2(finalChangeUSD) });
+      }
+    }
 
     const salePayload = {
       id: persistentTransactionId,
       clientTransactionId: persistentTransactionId,
+      cashShiftId: activeLocalShiftId,
+      shiftId: activeLocalShiftId,
+      offlineDocumentNumber: `MOV-OFF-${persistentTransactionId.slice(-6).toUpperCase()}`,
       customerId: resolvedCustomerId,
       items: enrichedCart.map(item => ({
         productId: stripMobileProductSuffix(item.product.productId || item.product.id),
@@ -869,6 +898,7 @@ export function useMobileCheckoutFlow({
       paymentMethods: normalizedPaymentMethods,
       receivedAmount: receivedAmountFinal,
       changeAmount: finalChangeUSD,
+      changeBreakdown: changeBreakdown.length > 0 ? changeBreakdown : null,
       changeUSD: finalChangeUSD,
       changeBS: finalChangeBS,
       documentType: documentType || 'factura',

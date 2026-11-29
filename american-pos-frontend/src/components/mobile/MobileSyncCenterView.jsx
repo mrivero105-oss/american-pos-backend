@@ -39,7 +39,7 @@ const SYNC_ALERTS_STORAGE_KEY = 'pos_mobile_sync_alerts_v1';
 
 const readStoredSyncAlerts = () => {
   try {
-    const raw = sessionStorage.getItem(SYNC_ALERTS_STORAGE_KEY);
+    const raw = localStorage.getItem(SYNC_ALERTS_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -177,9 +177,10 @@ export default function MobileSyncCenterView({
 
   const handleClearSyncAlerts = () => {
     try {
+      localStorage.removeItem(SYNC_ALERTS_STORAGE_KEY);
       sessionStorage.removeItem(SYNC_ALERTS_STORAGE_KEY);
     } catch {
-      // Ignorar si sessionStorage falla
+      // Ignorar si storage falla
     }
     setSyncAlerts([]);
   };

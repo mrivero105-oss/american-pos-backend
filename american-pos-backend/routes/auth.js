@@ -3,7 +3,6 @@ const router = express.Router();
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const rateLimit = require('express-rate-limit');
 const { User } = require('../database/models');
 const { generateRobustId, safeSecretEqual } = require('../utils/helpers');
 const auditController = require('../controllers/audit');
@@ -11,6 +10,12 @@ const { verifyLicense } = require('../middleware/licenseMiddleware');
 const { invalidateUserAuthCache } = require('../middleware/auth');
 const { generateSessionId, addSession, revokeSession, isSessionValid } = require('../utils/sessionRegistry');
 const { disconnectUserSockets } = require('../services/SocketGateway');
+const {
+    createIpRateLimiter,
+    getEffectiveClientIp,
+    isDirectLocalHost,
+    isPrivateLanClient
+} = require('../utils/networkContext');
 const {
     BIOMETRIC_V2_PREFIX,
     parseEcdsaP256SpkiPublicKey,
@@ -26,11 +31,13 @@ const {
     setQuickPinSchema
 } = require('../schemas/authSchema');
 
-const quickUnlockLimiter = rateLimit({
+// Hash bcrypt dummy para respuesta en tiempo constante cuando un usuario no existe
+const DUMMY_BCRYPT_HASH = '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+
+const quickUnlockLimiter = createIpRateLimiter({
     windowMs: 5 * 60 * 1000,
     max: 10,
-    standardHeaders: true,
-    legacyHeaders: false,
+    skipDirectLoopback: true,
     message: { error: 'Demasiados intentos de desbloqueo rápido. Espere 5 minutos.' }
 });
 
@@ -39,7 +46,7 @@ if (!JWT_SECRET) {
     throw new Error('FATAL SECURITY ERROR: JWT_SECRET must be defined. Refusing to start.');
 }
 
-// 🛡️ IP-Level Brute-Force Tracker (Sliding window para mitigar Password Spraying en LAN)
+// 🛡️ IP-Level Brute-Force Tracker (Sliding window para mitigar Password Spraying en LAN y Tailscale Funnel)
 const ipFailedAttempts = new Map(); // ip -> { count: number, lockUntil: number, lastAttempt: number }
 const ipCleanupTimer = setInterval(() => {
     const now = Date.now();
@@ -53,8 +60,9 @@ if (typeof ipCleanupTimer.unref === 'function') ipCleanupTimer.unref();
 
 router.post('/login', validate(loginSchema), async (req, res) => {
     const { email, username, password } = req.body;
-    const clientIp = (req.ip || req.connection?.remoteAddress || '127.0.0.1').replace('::ffff:', '');
-    const isLoopback = clientIp === '127.0.0.1' || clientIp === '::1' || clientIp === 'localhost';
+    const clientIp = getEffectiveClientIp(req);
+    const isLoopback = isDirectLocalHost(req);
+    const isPrivateLan = isPrivateLanClient(req);
 
     // 🛡️ Bloqueo estricto por IP (máximo 5 intentos fallidos acumulados en 15 minutos)
     const ipRecord = ipFailedAttempts.get(clientIp);
@@ -280,8 +288,33 @@ router.post('/login', validate(loginSchema), async (req, res) => {
                     authenticatedUser.id
                 );
             } else {
-                console.warn(`[LOGIN] Failed for user: ${sanitizedEmail} - Invalid password`);
-                
+                console.warn(`[LOGIN] Failed for user: ${sanitizedEmail} - Invalid password (IP: ${clientIp}, LAN: ${isPrivateLan})`);
+
+                if (!isPrivateLan) {
+                    // Tráfico externo (ej. Tailscale Funnel): bloquear solo por IP (no bloquear la cuenta global en BD para evitar DoS sobre la caja física)
+                    // y devolver respuesta uniforme sin oráculo attemptsRemaining.
+                    const ipCount = (ipRecord?.count || 0) + 1;
+                    const ipLock = ipCount >= 5 ? Date.now() + 15 * 60 * 1000 : 0;
+                    ipFailedAttempts.set(clientIp, { count: ipCount, lockUntil: ipLock, lastAttempt: Date.now() });
+
+                    auditController.createAlert(
+                        'security_risk',
+                        ipLock ? 'critical' : 'high',
+                        `Intento remoto fallido (${ipCount}/5) para: ${sanitizedEmail}`,
+                        authenticatedUser.id,
+                        authenticatedUser.companyId,
+                        { ip: clientIp, ipCount, ipLocked: Boolean(ipLock) }
+                    );
+
+                    if (ipLock) {
+                        return res.status(429).json({
+                            error: 'Dirección IP bloqueada temporalmente por 15 minutos debido a exceso de intentos fallidos.',
+                            locked: true
+                        });
+                    }
+                    return res.status(401).json({ error: 'Credenciales inválidas' });
+                }
+
                 const attempts = (Number(authenticatedUser.failedLoginAttempts) || 0) + 1;
                 let lockUntil = null;
                 let errorMsg = 'Credenciales inválidas';
@@ -310,7 +343,7 @@ router.post('/login', validate(loginSchema), async (req, res) => {
                     `Intento de inicio de sesión fallido (${attempts}/5) para: ${sanitizedEmail}`,
                     authenticatedUser.id,
                     authenticatedUser.companyId,
-                    { ip: req.ip, attempts, lockUntil }
+                    { ip: clientIp, attempts, lockUntil }
                 );
 
                 if (!isLoopback) {
@@ -326,7 +359,9 @@ router.post('/login', validate(loginSchema), async (req, res) => {
                 });
             }
         } else {
-            console.warn(`[LOGIN] Failed for user: ${sanitizedEmail} - User not found`);
+            // Igualar tiempo de respuesta (mitigar oráculo de temporización sobre existencia de usuarios)
+            await bcrypt.compare(String(password || ''), DUMMY_BCRYPT_HASH).catch(() => {});
+            console.warn(`[LOGIN] Failed for user: ${sanitizedEmail} - User not found (IP: ${clientIp})`);
 
             let ipLocked = false;
             if (!isLoopback) {
@@ -345,7 +380,7 @@ router.post('/login', validate(loginSchema), async (req, res) => {
                 `Intento de inicio de sesión fallido. Usuario no encontrado: ${sanitizedEmail}`,
                 null,
                 null,
-                { ip: req.ip, ipLocked }
+                { ip: clientIp, ipLocked }
             );
 
             if (ipLocked) {
@@ -550,8 +585,13 @@ router.post('/supervisor_authorize', require('../middleware/auth').verifyToken, 
     }
 });
 
-// GET /public-cashiers - Zero-auth user list for offline PIN entry on mobile (Protected by Terminal License)
-router.get('/public-cashiers', verifyLicense, async (req, res) => {
+// GET /public-cashiers - Zero-auth user list for offline PIN entry on mobile (solo LAN privada; por Tailscale Funnel/proxy externo exige JWT)
+router.get('/public-cashiers', verifyLicense, (req, res, next) => {
+    if (isPrivateLanClient(req)) {
+        return next();
+    }
+    return require('../middleware/auth').verifyToken(req, res, next);
+}, async (req, res) => {
     try {
         const { User } = require('../database/models');
         const { Op } = require('sequelize');
@@ -713,8 +753,8 @@ router.post('/set-quick-pin', require('../middleware/auth').verifyToken, validat
 
 // POST /auth/biometrics/challenge - Emite un reto criptográfico de un solo uso (TTL 60s)
 router.post('/biometrics/challenge', quickUnlockLimiter, async (req, res) => {
-    const clientIp = (req.ip || req.connection?.remoteAddress || '127.0.0.1').replace('::ffff:', '');
-    const isLoopback = clientIp === '127.0.0.1' || clientIp === '::1' || clientIp === 'localhost';
+    const clientIp = getEffectiveClientIp(req);
+    const isLoopback = isDirectLocalHost(req);
     const ipRecord = ipFailedAttempts.get(clientIp);
     if (!isLoopback && ipRecord && ipRecord.lockUntil && ipRecord.lockUntil > Date.now()) {
         const minutesLeft = Math.ceil((ipRecord.lockUntil - Date.now()) / 60000);
@@ -818,8 +858,9 @@ router.get('/biometrics/status', require('../middleware/auth').verifyToken, asyn
 // POST /auth/biometrics/login - Inicio de sesión biométrico v2 (challenge-response ECDSA P-256)
 router.post('/biometrics/login', async (req, res) => {
     const { userId, username, challengeId, signature } = req.body || {};
-    const clientIp = (req.ip || req.connection?.remoteAddress || '127.0.0.1').replace('::ffff:', '');
-    const isLoopback = clientIp === '127.0.0.1' || clientIp === '::1' || clientIp === 'localhost';
+    const clientIp = getEffectiveClientIp(req);
+    const isLoopback = isDirectLocalHost(req);
+    const isPrivateLan = isPrivateLanClient(req);
 
     // 🛡️ Bloqueo estricto por IP
     const ipRecord = ipFailedAttempts.get(clientIp);
@@ -858,11 +899,19 @@ router.post('/biometrics/login', async (req, res) => {
 
         if (!user) {
             verifyEcdsaBiometricChallenge({ challengeId, userId: null, signature: '', storedBiometricTokenHash: '' });
+            if (!isLoopback) {
+                const ipCount = (ipRecord?.count || 0) + 1;
+                const ipLock = ipCount >= 5 ? Date.now() + 15 * 60 * 1000 : 0;
+                ipFailedAttempts.set(clientIp, { count: ipCount, lockUntil: ipLock, lastAttempt: Date.now() });
+            }
+            if (!isPrivateLan) {
+                return res.status(401).json({ error: 'Autenticación biométrica inválida' });
+            }
             return res.status(404).json({ error: 'Usuario no encontrado' });
         }
         if (user.status !== 'active') {
             verifyEcdsaBiometricChallenge({ challengeId, userId: user.id, signature: '', storedBiometricTokenHash: '' });
-            return res.status(401).json({ error: 'Cuenta desactivada o suspendida. Contacta al administrador.' });
+            return res.status(401).json({ error: !isPrivateLan ? 'Autenticación biométrica inválida' : 'Cuenta desactivada o suspendida. Contacta al administrador.' });
         }
 
         // 🛡️ Bloqueo Progresivo de cuenta
@@ -888,7 +937,11 @@ router.post('/biometrics/login', async (req, res) => {
                 return res.status(401).json({ code: verifyRes.code, error: verifyRes.error });
             }
             if (verifyRes.code === 'BIOMETRIC_NOT_ENROLLED') {
-                return res.status(400).json({ error: 'Este usuario no tiene huella dactilar registrada en el sistema. Ingrese con contraseña.' });
+                return res.status(!isPrivateLan ? 401 : 400).json({
+                    error: !isPrivateLan
+                        ? 'Autenticación biométrica inválida'
+                        : 'Este usuario no tiene huella dactilar registrada en el sistema. Ingrese con contraseña.'
+                });
             }
             if (verifyRes.code === 'BIOMETRIC_V2_REQUIRED') {
                 return res.status(401).json({
@@ -900,6 +953,23 @@ router.post('/biometrics/login', async (req, res) => {
         const isMatch = verifyRes.valid;
 
         if (!isMatch) {
+            if (!isPrivateLan) {
+                const ipCount = (ipRecord?.count || 0) + 1;
+                const ipLock = ipCount >= 5 ? Date.now() + 15 * 60 * 1000 : 0;
+                ipFailedAttempts.set(clientIp, { count: ipCount, lockUntil: ipLock, lastAttempt: Date.now() });
+                auditController.createAlert(
+                    'security_risk',
+                    ipLock ? 'critical' : 'high',
+                    `Fallo biométrico remoto (${ipCount}/5) para usuario: ${user.username || user.email}`,
+                    user.id,
+                    user.companyId || 'default',
+                    { ip: clientIp, ipCount, ipLocked: Boolean(ipLock) }
+                );
+                return res.status(ipLock ? 429 : 401).json({
+                    error: ipLock ? 'Dirección IP bloqueada temporalmente por intentos fallidos.' : 'Autenticación biométrica inválida'
+                });
+            }
+
             const attempts = (Number(user.failedLoginAttempts) || 0) + 1;
             let lockUntil = null;
             let errorMsg = 'Firma biométrica de hardware inválida o rechazada.';
@@ -926,7 +996,7 @@ router.post('/biometrics/login', async (req, res) => {
                 `Fallo de autenticación biométrica ECDSA v2 (${attempts}/5) para usuario: ${user.username || user.email}`,
                 user.id,
                 user.companyId || 'default',
-                { ip: req.ip, attempts, lockUntil }
+                { ip: clientIp, attempts, lockUntil }
             );
 
             return res.status(401).json({ error: errorMsg });

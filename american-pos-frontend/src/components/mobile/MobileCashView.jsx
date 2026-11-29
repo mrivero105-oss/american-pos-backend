@@ -36,6 +36,12 @@ const normalizePaymentMethod = (rawMethod) => {
   if (!rawMethod) return 'Otros';
   const str = String(rawMethod).toLowerCase().trim();
   
+  if (str.includes('binance') || str.includes('usdt')) {
+    return 'Binance USDT';
+  }
+  if (str.includes('cash_eur') || str.includes('euro') || str.includes('_eur') || str === 'eur') {
+    return 'Efectivo EUR';
+  }
   if (str.includes('pago_movil') || str.includes('pagomovil') || str.includes('movil') || str.includes('pm')) {
     return 'Pago Móvil';
   }
@@ -68,8 +74,12 @@ const getMethodMeta = (methodName) => {
   switch (methodName) {
     case 'Efectivo USD':
       return { icon: DollarSign, color: 'text-emerald-500 bg-emerald-500/10' };
+    case 'Efectivo EUR':
+      return { icon: Coins, color: 'text-sky-500 bg-sky-500/10' };
     case 'Efectivo Bs':
       return { icon: Coins, color: 'text-amber-500 bg-amber-500/10' };
+    case 'Binance USDT':
+      return { icon: Smartphone, color: 'text-yellow-500 bg-yellow-500/10' };
     case 'Pago Móvil':
       return { icon: Smartphone, color: 'text-purple-500 bg-purple-500/10' };
     case 'Tarjeta':
@@ -195,7 +205,9 @@ export default function MobileCashView({
     let totalBS = 0;
     const methods = {
       'Efectivo USD': { count: 0, usd: 0, bs: 0 },
+      'Efectivo EUR': { count: 0, usd: 0, bs: 0 },
       'Efectivo Bs': { count: 0, usd: 0, bs: 0 },
+      'Binance USDT': { count: 0, usd: 0, bs: 0 },
       'Pago Móvil': { count: 0, usd: 0, bs: 0 },
       'Tarjeta': { count: 0, usd: 0, bs: 0 },
       'Zelle': { count: 0, usd: 0, bs: 0 },
@@ -207,21 +219,25 @@ export default function MobileCashView({
 
     let offlineCount = 0;
 
-    // Solo computar ventas que pertenezcan al turno actualmente abierto
+    // Solo computar ventas que pertenezcan al turno actualmente abierto y a esta terminal/caja
     const isOpen = currentShift && (!currentShift.status || currentShift.status === 'open') && !currentShift.closedAt;
     const shiftStartTime = currentShift?.openedAt ? new Date(currentShift.openedAt).getTime() : 0;
+    const activeShiftRegId = String(currentShift?.registerId || terminalRegisterId || '').trim();
 
     const shiftSales = isOpen && shiftStartTime > 0
       ? (sales || []).filter(s => {
           if (!s) return false;
           // Ignorar ventas canceladas o reembolsadas para no distorsionar el efectivo teórico ni generar falsos faltantes
           if (s.status === 'cancelled' || s.status === 'refunded') return false;
-          // Ventas pendientes offline en este dispositivo siempre pertenecen a la sesión activa
-          if (s.isOffline || s.status === 'pending_sync') return true;
           // Si tiene asignado explícitamente el ID de este turno
           if (s.cashShiftId && String(s.cashShiftId) === String(currentShift.id)) return true;
           if (s.shiftId && String(s.shiftId) === String(currentShift.id)) return true;
-          // Si su fecha/hora es mayor o igual a la fecha de apertura del turno (con 30s de margen por sincronización de reloj)
+          // Si la venta pertenece explícitamente a OTRO turno o a OTRA caja/PC, excluirla del arqueo de este teléfono
+          if (s.cashShiftId && String(s.cashShiftId) !== String(currentShift.id)) return false;
+          if (s.registerId && activeShiftRegId && String(s.registerId).trim() !== activeShiftRegId) return false;
+          // Ventas pendientes offline en este dispositivo siempre pertenecen a la sesión activa
+          if (s.isOffline || s.status === 'pending_sync') return true;
+          // Fallback retrocompatible: misma caja y fecha posterior a apertura (con 30s de margen de reloj)
           const sTime = new Date(s.date || s.createdAt || s.timestamp || 0).getTime();
           if (isNaN(sTime) || sTime === 0) return false;
           return sTime >= (shiftStartTime - 30000);
@@ -251,9 +267,14 @@ export default function MobileCashView({
           const partKey = normalizePaymentMethod(part.method || part.type || part.name || part.paymentMethod);
           const pCurrency = String(part.currency || '').toUpperCase();
           const isVes = pCurrency === 'VES' || pCurrency === 'BS' || partKey === 'Efectivo Bs' || partKey === 'Pago Móvil';
-          const pAmt = Number(part.amount || 0);
-          const pUsd = Number(part.amountUSD || (isVes ? pAmt / (s.exchangeRate || safeExchangeRate) : pAmt));
-          const pBs = Number(part.amountBS || (isVes ? pAmt : pUsd * (s.exchangeRate || safeExchangeRate)));
+          const saleRate = Number(s.exchangeRate) || safeExchangeRate;
+          const pAmt = part.appliedAmount !== undefined && part.appliedAmount !== null && Number.isFinite(Number(part.appliedAmount))
+            ? Number(part.appliedAmount)
+            : Number(part.amount || 0);
+          const pUsd = part.appliedAmountUsd !== undefined && part.appliedAmountUsd !== null && Number.isFinite(Number(part.appliedAmountUsd))
+            ? Number(part.appliedAmountUsd)
+            : Number(part.convertedAmountUsd || part.amountUSD || (isVes ? pAmt / saleRate : pAmt));
+          const pBs = Number(part.convertedAmountBs || part.amountBS || (isVes ? pAmt : pUsd * saleRate));
 
           if (methods[partKey]) {
             methods[partKey].count++;
@@ -332,7 +353,7 @@ export default function MobileCashView({
       theoreticalCashUsd,
       theoreticalCashBs
     };
-  }, [sales, safeExchangeRate, currentShift]);
+  }, [sales, safeExchangeRate, currentShift, terminalRegisterId]);
 
   // Manejador: Abrir Turno de Caja
   const handleOpenShift = async (e) => {
@@ -340,11 +361,12 @@ export default function MobileCashView({
     setIsSubmittingOpen(true);
     const parsedUsd = parseFloat(openFloatUSD) || 0;
     const parsedBs = parseFloat(openFloatBS) || 0;
+    const openedAtIso = new Date().toISOString();
+    const openIdempotencyKey = `cash_open_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const payload = {
       amount: parsedUsd,
       initialBreakdown: {
         cash: parsedUsd,
-        cash_usd: parsedUsd,
         cash_bs: parsedBs
       },
       initialAmountUsd: parsedUsd,
@@ -352,12 +374,16 @@ export default function MobileCashView({
       initialAmount: parsedUsd,
       registerId: terminalRegisterId,
       registerName: `Terminal ${terminalRegisterId}`,
+      openedAt: openedAtIso,
       notes: openNotes.trim() || 'Apertura desde POS Móvil'
     };
 
     try {
-      const res = await api.post('/cash/open', payload, { timeout: 4000 });
-      const created = res.data?.shift || res.data || { ...payload, id: Date.now(), openedAt: new Date().toISOString(), movements: [] };
+      const res = await api.post('/cash/open', payload, {
+        timeout: 8000,
+        headers: { 'Idempotency-Key': openIdempotencyKey }
+      });
+      const created = res.data?.shift || res.data || { ...payload, id: Date.now(), openedAt: openedAtIso, movements: [] };
       setCurrentShift(created);
       try { localStorage.setItem('pos_mobile_current_shift', JSON.stringify(created)); } catch (caughtErr) { console.warn('[MobileCashView] Error accediendo almacenamiento web local:', caughtErr?.message || caughtErr); }
       setIsOpenShiftModalOpen(false);
@@ -374,7 +400,7 @@ export default function MobileCashView({
       const offlineShift = {
         id: tempShiftId,
         ...payload,
-        openedAt: new Date().toISOString(),
+        openedAt: openedAtIso,
         movements: [],
         isOffline: true
       };
@@ -382,12 +408,13 @@ export default function MobileCashView({
       try { localStorage.setItem('pos_mobile_current_shift', JSON.stringify(offlineShift)); } catch (caughtErr) { console.warn('[MobileCashView] Error accediendo almacenamiento web local:', caughtErr?.message || caughtErr); }
       try {
         await primaryDb.put('syncQueue', {
-          id: `cash_open_${Date.now()}`,
+          id: openIdempotencyKey,
+          idempotencyKey: openIdempotencyKey,
           tempLocalId: tempShiftId,
           endpoint: '/cash/open',
           method: 'POST',
           payload,
-          createdAt: new Date().toISOString()
+          createdAt: openedAtIso
         });
       } catch (caughtErr) { console.warn('[MobileCashView] Error encolando operación en syncQueue:', caughtErr?.message || caughtErr); }
       setIsOpenShiftModalOpen(false);
@@ -411,6 +438,7 @@ export default function MobileCashView({
     }
 
     setIsSubmittingMovement(true);
+    const movIdempotencyKey = `cash_mov_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const payload = {
       type: movementType, // 'in' o 'expense'
       category: movementType === 'in' ? 'INGRESO' : 'GASTO_OPERATIVO',
@@ -421,13 +449,16 @@ export default function MobileCashView({
     };
 
     const localMovObj = {
-      id: `mov_${Date.now()}`,
+      id: movIdempotencyKey,
       ...payload,
       createdAt: new Date().toISOString()
     };
 
     try {
-      await api.post('/cash/movement', payload, { timeout: 4000 });
+      await api.post('/cash/movement', payload, {
+        timeout: 8000,
+        headers: { 'Idempotency-Key': movIdempotencyKey }
+      });
       setCurrentShift(prev => {
         if (!prev) return prev;
         const updated = {
@@ -468,11 +499,12 @@ export default function MobileCashView({
       });
       try {
         await primaryDb.put('syncQueue', {
-          id: `cash_mov_${Date.now()}`,
+          id: movIdempotencyKey,
+          idempotencyKey: movIdempotencyKey,
           endpoint: '/cash/movement',
           method: 'POST',
           payload,
-          createdAt: new Date().toISOString()
+          createdAt: localMovObj.createdAt
         });
         if (localDb && localDb.expenses && movementType !== 'in') {
           await localDb.expenses.put({
@@ -497,7 +529,7 @@ export default function MobileCashView({
     setIsSubmittingClose(true);
     const endpoint = isBlind ? '/cash/close-blind' : '/cash/close';
     try {
-      const res = await api.post(endpoint, payload, { timeout: 4500 });
+      const res = await api.post(endpoint, payload, { timeout: 10000 });
       const closed = res.data?.shift || res.data || { ...payload, closedAt: new Date().toISOString() };
       setLastZReportData({
         ...closed,

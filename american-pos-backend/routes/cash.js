@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const cashService = require('../services/CashService');
 const { isAdmin, requirePermission } = require('../middleware/auth');
+const { idempotencyMiddleware } = require('../middleware/idempotency');
 const validate = require('../middleware/validate');
 const {
     openShiftSchema,
@@ -194,7 +195,7 @@ router.get('/active-shifts', isAdmin, async (req, res) => {
 });
 
 // POST /open - Open a new shift
-router.post('/open', requirePermission('canManageCashShift'), validate(openShiftSchema), async (req, res) => {
+router.post('/open', requirePermission('canManageCashShift'), idempotencyMiddleware, validate(openShiftSchema), async (req, res) => {
     try {
         const newShift = await cashService.openShift(req.user, req.body);
         
@@ -411,7 +412,7 @@ router.get('/audit-daily-report', async (req, res) => {
 });
 
 // POST /movement - Add a cash movement (in/out/expense)
-router.post('/movement', requirePermission('canManageCashShift'), validate(cashMovementSchema), async (req, res) => {
+router.post('/movement', requirePermission('canManageCashShift'), idempotencyMiddleware, validate(cashMovementSchema), async (req, res) => {
     try {
         const movement = await cashService.addMovement(req.user, req.body);
         

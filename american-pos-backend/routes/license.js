@@ -1,12 +1,12 @@
 const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
-const rateLimit = require('express-rate-limit');
 const { License, User } = require('../database/models');
 const { Op } = require('sequelize');
 const licenseUtils = require('../utils/licenseUtils');
 const { verifyToken, verifyJwtResilient, isMaster } = require('../middleware/auth');
 const { clearLicenseCache } = require('../middleware/licenseMiddleware');
+const { createIpRateLimiter, isDirectLocalHost } = require('../utils/networkContext');
 const OnlineLicenseService = require('../services/OnlineLicenseService');
 const validate = require('../middleware/validate');
 const {
@@ -18,11 +18,10 @@ const {
 const path = require('path');
 const fs = require('fs');
 
-const activateLimiter = rateLimit({
+const activateLimiter = createIpRateLimiter({
     windowMs: 15 * 60 * 1000,
     max: 15,
-    standardHeaders: true,
-    legacyHeaders: false,
+    skipDirectLoopback: true,
     message: {
         error: 'Demasiados intentos de activación de licencia desde esta IP. Espera 15 minutos.'
     }
@@ -37,11 +36,7 @@ const safeEqualSecret = (candidate, secret) => {
     return crypto.timingSafeEqual(hA, hB);
 };
 
-const isLoopbackRequest = (req) => {
-    const rawIp = String(req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress || '').trim();
-    const cleanIp = rawIp.replace('::ffff:', '');
-    return cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp === 'localhost';
-};
+const isLoopbackRequest = (req) => isDirectLocalHost(req);
 
 async function resolveOptionalLicenseOperator(req) {
     try {

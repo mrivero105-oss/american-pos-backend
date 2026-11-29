@@ -1,7 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const { z } = require('zod');
-const rateLimit = require('express-rate-limit');
+const { createIpRateLimiter, isPrivateLanClient } = require('../utils/networkContext');
+const { verifyToken } = require('../middleware/auth');
 let AIServiceRef = null;
 const getAIService = () => {
     if (!AIServiceRef) {
@@ -10,14 +11,20 @@ const getAIService = () => {
     return AIServiceRef;
 };
 
-// 🛡️ SEGURIDAD: Rate Limiting para evitar agotamiento de cuota de IA y DoS
-const publicAiLimiter = rateLimit({
+// 🛡️ SEGURIDAD: Rate Limiting por IP real para evitar agotamiento de cuota de IA y DoS
+const publicAiLimiter = createIpRateLimiter({
     windowMs: 15 * 60 * 1000, // 15 minutos
     max: 30, // Máximo 30 consultas por IP cada 15 minutos
     message: { error: 'Demasiadas consultas de IA desde esta dirección IP. Por favor, espere un momento antes de reintentar.' },
-    standardHeaders: true,
-    legacyHeaders: false
+    skipDirectLoopback: false
 });
+
+const requireLanOrAuthForPublicAi = (req, res, next) => {
+    if (isPrivateLanClient(req) || process.env.ALLOW_PUBLIC_EXTERNAL_AI === 'true') {
+        return next();
+    }
+    return verifyToken(req, res, next);
+};
 
 // Schema de validación
 const aiQuerySchema = z.object({
@@ -30,7 +37,7 @@ const aiQuerySchema = z.object({
 });
 
 // POST /
-router.post('/', publicAiLimiter, async (req, res) => {
+router.post('/', requireLanOrAuthForPublicAi, publicAiLimiter, async (req, res) => {
     try {
         // Validación estricta con Zod
         const validatedData = aiQuerySchema.parse(req.body);

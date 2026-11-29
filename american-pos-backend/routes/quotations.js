@@ -3,6 +3,7 @@ const router = express.Router();
 const { Quotation, Product, Customer } = require('../database/models');
 const { generateRobustId } = require('../utils/helpers');
 const { requirePermission } = require('../middleware/auth');
+const { idempotencyMiddleware } = require('../middleware/idempotency');
 const { isSupervisorOrAboveRole } = require('../constants/roles');
 
 async function sanitizeCustomerId(customerId, companyId, customerName) {
@@ -84,7 +85,7 @@ router.get('/:id', async (req, res) => {
 });
 
 // POST Create Quotation
-router.post('/', requirePermission(['canAccessPOS', 'canManageQuotations']), async (req, res) => {
+router.post('/', requirePermission(['canAccessPOS', 'canManageQuotations']), idempotencyMiddleware, async (req, res) => {
     try {
         const safeFields = pickQuotationFields(req.body || {});
         const customerId = await sanitizeCustomerId(safeFields.customerId, req.user.companyId, safeFields.customerName);

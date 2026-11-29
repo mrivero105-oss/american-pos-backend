@@ -465,32 +465,19 @@ const startServer = (ports, userDataPath = null) => {
                 return callback(null, false);
             };
 
-            const isLoopbackIp = (ip) => {
-                if (!ip) return false;
-                const cleanIp = String(ip).replace(/^::ffff:/, '').trim();
-                return cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp === 'localhost' || cleanIp.startsWith('127.');
-            };
+            const {
+                isLoopbackIp,
+                isPrivateLanIp,
+                getEffectiveClientIp,
+                isDirectLocalHost,
+                isPrivateLanClient,
+                attachNetworkContext,
+                createIpRateLimiter
+            } = require('./utils/networkContext');
 
-            // Solo confiar en X-Forwarded-For / X-Forwarded-Host cuando el socket TCP real viene del proxy local (Tailscale Funnel)
-            const extractLoopbackForwardedIp = (req) => {
-                const socketIp = String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || '').replace(/^::ffff:/, '').trim();
-                if (!isLoopbackIp(socketIp)) return '';
-                const rawFwd = String(req?.headers?.['x-forwarded-for'] || '').trim();
-                if (!rawFwd) return '';
-                const firstHop = rawFwd.split(',')[0].trim().replace(/^::ffff:/, '');
-                return firstHop || '';
-            };
-
-            const resolveRateLimitClientIp = (req) => {
-                const fwdIp = extractLoopbackForwardedIp(req);
-                if (fwdIp) return fwdIp;
-                return String(req?.ip || req?.socket?.remoteAddress || '0.0.0.0').replace(/^::ffff:/, '').trim();
-            };
-
-            const isDirectLoopbackRequest = (req) => {
-                if (extractLoopbackForwardedIp(req)) return false;
-                return isLoopbackIp(req?.ip || req?.socket?.remoteAddress || '');
-            };
+            // Confiar únicamente en el hop loopback local (Tailscale Funnel) para derivar req.ip seguro
+            app.set('trust proxy', 'loopback');
+            app.use(attachNetworkContext);
 
             const isSameTailscaleFunnelOrigin = (origin, req) => {
                 if (!origin || !req) return false;
@@ -517,11 +504,12 @@ const startServer = (ports, userDataPath = null) => {
                     'x-admin-token', 'X-Admin-Token', 'Accept', 'Origin', 'X-Requested-With',
                     'x-sync-key', 'X-Sync-Key',
                     'x-terminal-id', 'X-Terminal-Id',
+                    'Idempotency-Key', 'idempotency-key', 'x-idempotency-key', 'X-Idempotency-Key',
                     'x-sync-timestamp', 'X-Sync-Timestamp', 'x-sync-signature', 'X-Sync-Signature',
                     'x-signature', 'X-Signature', 'x-timestamp', 'X-Timestamp',
                     'x-signature-timestamp', 'X-Signature-Timestamp'
                 ],
-                exposedHeaders: ['Content-Disposition'],
+                exposedHeaders: ['Content-Disposition', 'X-Idempotency-Replayed'],
                 optionsSuccessStatus: 200
             };
 
@@ -544,23 +532,17 @@ const startServer = (ports, userDataPath = null) => {
             const { createCompressionOptions } = require('./utils/httpCompression');
             app.use(compression(createCompressionOptions()));
 
-            const isLocalOrLanIp = (ip) => {
-                if (!ip) return false;
-                const cleanIp = ip.replace('::ffff:', '');
-                return cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp === 'localhost' ||
-                    /^(127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(cleanIp);
-            };
+            const isLocalOrLanIp = (ip) => isPrivateLanIp(ip);
 
             // Global Rate Limiter (se monta antes de authLimiter para que authLimiter reporte su límite estricto de 100)
-            const globalLimiter = rateLimit({
+            const globalLimiter = createIpRateLimiter({
                 windowMs: 15 * 60 * 1000,
                 max: 50000, // High ceiling for high-speed batch image downloads
                 message: { error: 'Demasiadas peticiones desde esta IP. Por favor, espere 15 minutos.' },
-                standardHeaders: true,
-                legacyHeaders: false,
-                keyGenerator: (req) => ipKeyGenerator(resolveRateLimitClientIp(req)),
+                skipDirectLoopback: true,
                 skip: (req) => {
-                    if (isDirectLoopbackRequest(req)) return true;
+                    // Exenciones de alto rendimiento solo para red LAN privada directa (tráfico externo Funnel SÍ pasa por límite)
+                    if (!isPrivateLanClient(req)) return false;
                     if (req.path.startsWith('/product_images') || 
                         req.path.startsWith('/uploads') || 
                         req.path.startsWith('/supplier_logos') || 
@@ -582,18 +564,26 @@ const startServer = (ports, userDataPath = null) => {
 
             // 🛡️ SEGURIDAD: Rate Limiting para Autenticación (/auth/login y /auth/register)
             // Loopback local directo (Electron en el POS maestro) está exento.
-            // Tráfico externo llegando por Tailscale Funnel (loopback + X-Forwarded-For) SIEMPRE se limita por IP real.
-            const authLimiter = rateLimit({
+            // Tráfico externo llegando por Tailscale Funnel (loopback + X-Forwarded-For) SIEMPRE se limita por IP real (último hop no-loopback).
+            const authLimiter = createIpRateLimiter({
                 windowMs: 15 * 60 * 1000, // 15 minutes
                 max: 100, // Techo seguro para operación de cajas móviles en LAN / Funnel
                 message: {
                     error: 'Demasiados intentos de autenticación desde esta dirección IP. Por favor, espere 15 minutos.'
                 },
-                standardHeaders: true,
-                legacyHeaders: false,
-                keyGenerator: (req) => ipKeyGenerator(resolveRateLimitClientIp(req)),
-                skip: (req) => isDirectLoopbackRequest(req)
+                skipDirectLoopback: true
             });
+
+            // Rate limiter dedicado para descargas de binarios pesados por tráfico externo (anti-saturación de subida en Funnel)
+            const externalBinaryLimiter = createIpRateLimiter({
+                windowMs: 15 * 60 * 1000,
+                max: 12,
+                message: { error: 'Límite de descargas remotas alcanzado temporalmente. Reintente en 15 minutos.' },
+                skip: (req) => isPrivateLanClient(req)
+            });
+            app.use('/dist.zip', externalBinaryLimiter);
+            app.use('/Isaac-POS-Mobile.apk', externalBinaryLimiter);
+            app.use('/Isaac-POS.apk', externalBinaryLimiter);
 
             // Apply rate limiting to auth routes
             app.use('/auth/login', authLimiter);
@@ -635,12 +625,29 @@ const startServer = (ports, userDataPath = null) => {
 
             const safeStaticMimeTypes = (req, res, next) => {
                 if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-                const lowerPath = String(req.path || '').toLowerCase();
+                let decodedPath = String(req.path || '');
+                try {
+                    for (let i = 0; i < 3; i++) {
+                        const nextDecoded = decodeURIComponent(decodedPath);
+                        if (nextDecoded === decodedPath) break;
+                        decodedPath = nextDecoded;
+                    }
+                } catch {
+                    return res.status(400).json({ error: 'Ruta estática malformada' });
+                }
+                const normalizedPath = path.posix.normalize(decodedPath.replace(/\\/g, '/'));
+                if (normalizedPath.includes('..')) {
+                    return res.status(403).json({ error: 'Ruta no permitida' });
+                }
+                const lowerPath = normalizedPath.toLowerCase();
                 // Bloquear acceso público directo a herramientas administrativas de licenciamiento en /public
                 if (lowerPath.includes('generador-licencias') || lowerPath.includes('pocket-license')) {
                     return res.status(403).json({ error: 'Acceso restringido. Utilice la ruta autenticada correspondiente.' });
                 }
-                const ext = path.extname(req.path).toLowerCase();
+                if (lowerPath.endsWith('/server-setup.html') && !isDirectLocalHost(req)) {
+                    return res.status(403).json({ error: 'Asistente de configuración restringido al equipo servidor local.' });
+                }
+                const ext = path.extname(normalizedPath).toLowerCase();
                 if (ext) {
                     const allowedExts = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.pdf', '.csv', '.xlsx', '.css', '.js', '.html', '.svg', '.woff', '.woff2', '.ttf', '.zip', '.json', '.ico', '.apk'];
                     if (!allowedExts.includes(ext)) {
@@ -904,6 +911,16 @@ const startServer = (ports, userDataPath = null) => {
 
             app.get('/hello', (req, res) => {
                 const meta = getServerIdentityMetadata();
+                if (!isPrivateLanClient(req)) {
+                    return res.json({
+                        status: 'ready',
+                        server: 'isaac-pos',
+                        serverFingerprint: meta.serverFingerprint,
+                        role: process.env.POS_NODE_ROLE || 'MASTER_CLOUD_HUB',
+                        dbReady,
+                        timestamp: meta.timestamp
+                    });
+                }
                 res.json({
                     status: 'ready',
                     server: 'isaac-pos',
@@ -1195,8 +1212,29 @@ const startServer = (ports, userDataPath = null) => {
             // --- CONFIGURACIÓN DE RED Y BASE DE DATOS RESILIENTE (Accesible sin requerir DB activa ni token) ---
             const DbConfigManager = require('./config/dbConfigManager');
 
-            app.get(['/settings/network-info', '/api/network-info'], (req, res) => {
+            app.get(['/settings/network-info', '/api/network-info'], async (req, res) => {
                 try {
+                    if (!isPrivateLanClient(req)) {
+                        const { verifyJwtResilient, extractBearerToken, verifySocketJwtUser } = require('./middleware/auth');
+                        const authHeader = req.headers?.authorization || req.headers?.Authorization;
+                        const token = extractBearerToken(authHeader) || req.cookies?.authToken;
+                        let authorized = false;
+                        if (token) {
+                            try {
+                                const decoded = verifyJwtResilient(token);
+                                const check = await verifySocketJwtUser(decoded);
+                                authorized = Boolean(check?.ok);
+                            } catch {
+                                authorized = false;
+                            }
+                        }
+                        if (!authorized) {
+                            return res.status(403).json({
+                                success: false,
+                                error: 'Acceso restringido: la información de interfaces de red solo está disponible en LAN o con sesión autenticada.'
+                            });
+                        }
+                    }
                     const interfaces = os.networkInterfaces();
                     const ips = [];
                     for (const name of Object.keys(interfaces)) {
@@ -1219,10 +1257,7 @@ const startServer = (ports, userDataPath = null) => {
                 }
             });
 
-            const isLocalLoopbackRequest = (req) => {
-                const rawAddr = String(req.socket?.remoteAddress || req.connection?.remoteAddress || '').trim();
-                return rawAddr === '127.0.0.1' || rawAddr === '::1' || rawAddr === '::ffff:127.0.0.1';
-            };
+            const isLocalLoopbackRequest = (req) => isDirectLocalHost(req);
 
             const authorizeDbConfigRequest = async (req, res) => {
                 if (!isLocalLoopbackRequest(req)) {

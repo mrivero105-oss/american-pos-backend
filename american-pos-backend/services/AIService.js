@@ -828,9 +828,9 @@ ${catalogPreview}`;
         const userSettings = getUserSettings(allSettings, targetCompanyId);
         const rate = Number(userSettings.exchangeRate || 1);
         const businessInfo = userSettings.businessInfo || {};
-        const storeName = businessInfo.name || 'Bodega Sigfrido';
-        const storeAddress = businessInfo.address || 'Boca de Uchire, Estado Anzoátegui';
-        const storePhone = businessInfo.phone || '+584248302226 / +584141947019';
+        const storeName = businessInfo.name || 'Nuestro Comercio';
+        const storeAddress = businessInfo.address || '';
+        const storePhone = businessInfo.phone || '';
 
         const formatBs = (val) => Number(val || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         const formatUsd = (val) => Number(val || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });

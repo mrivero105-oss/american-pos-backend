@@ -166,6 +166,7 @@ jobs:
           node --check ../cloud_license_server/node-server/server.js
           node --check ../cloud_license_server/node-server/licenseStore.js
           node --test --test-concurrency=1 \
+            tests/test_phase_a_funnel_and_finance.test.mjs \
             tests/test_mobile_audit_remediation.test.mjs \
             tests/test_cloud_isolation_level2.test.mjs \
             tests/test_e2e_api_and_socket.test.mjs \

@@ -6,7 +6,7 @@
  * estadísticas extendidas e índices B-Tree/GIN.
  */
 
-const TARGET_SCHEMA_VERSION = 240412;
+const TARGET_SCHEMA_VERSION = 240416;
 const POST_CONNECT_SCHEMA_MARKER = `post_connect:${TARGET_SCHEMA_VERSION}`;
 
 // Conservado por compatibilidad de exportación; el esquema en PostgreSQL se gestiona vía runPostConnectMigrations
@@ -263,6 +263,7 @@ async function canUsePostConnectFastPath(sequelize, marker) {
                     AND to_regclass('public."RegisterDrafts"') IS NOT NULL
                     AND to_regclass('public."DailyRegisterSequences"') IS NOT NULL
                     AND to_regclass('public."BusinessSettings"') IS NOT NULL
+                    AND to_regclass('public."IdempotencyKeys"') IS NOT NULL
                     AND to_regclass('public."product_presentaciones"') IS NOT NULL
                     AND to_regclass('public.mv_daily_sales_summary') IS NOT NULL) AS has_objects,
                 EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'isaac_app') AS has_role,
@@ -548,7 +549,7 @@ async function runPostConnectMigrations(sequelize, options = {}) {
         }
         console.log('[Schema] PostgreSQL stock integrity & LISTEN/NOTIFY triggers active.');
 
-        // 3.05 Garantizar tabla transaccional BusinessSettings antes de aplicar políticas RLS
+        // 3.05 Garantizar tablas transaccionales BusinessSettings e IdempotencyKeys antes de aplicar GRANTs y políticas RLS
         try {
             await sequelize.query(`
                 CREATE TABLE IF NOT EXISTS "BusinessSettings" (
@@ -560,8 +561,20 @@ async function runPostConnectMigrations(sequelize, options = {}) {
                     "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
             `);
+            await sequelize.query(`
+                CREATE TABLE IF NOT EXISTS "IdempotencyKeys" (
+                    "companyId" VARCHAR(64) NOT NULL,
+                    "idempotencyKey" VARCHAR(160) NOT NULL,
+                    "method" VARCHAR(16) NOT NULL,
+                    "path" VARCHAR(255) NOT NULL,
+                    "statusCode" INTEGER NOT NULL DEFAULT 200,
+                    "responseBody" JSONB,
+                    "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY ("companyId", "idempotencyKey")
+                );
+            `);
         } catch (bsErr) {
-            console.warn('[Schema] Warning ensuring BusinessSettings table:', bsErr.message);
+            console.warn('[Schema] Warning ensuring BusinessSettings / IdempotencyKeys tables:', bsErr.message);
         }
 
         // 3.1 Seguridad de motor y aislamiento multi-tenant en PostgreSQL 16 (RLS + Triggers JSONB Diff)
@@ -650,6 +663,26 @@ async function runPostConnectMigrations(sequelize, options = {}) {
         }
     } catch (licColErr) {
         console.warn('[Schema] Warning upgrading Licenses.licenseKey to TEXT:', licColErr.message);
+    }
+
+    // 4b. Columnas financieras Fase A en "Sales" (cashShiftId, receivedAmount, changeAmount, changeBreakdown, correlativos)
+    try {
+        const financialSchemaDdls = [
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "cashShiftId" VARCHAR(255)',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "receivedAmount" DECIMAL(20, 6)',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "changeAmount" DECIMAL(20, 6) DEFAULT 0',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "changeBreakdown" JSONB',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "documentNumber" VARCHAR(255)',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "offlineDocumentNumber" VARCHAR(255)',
+            'CREATE INDEX IF NOT EXISTS idx_sales_cash_shift_id ON "Sales"("cashShiftId")'
+        ];
+        for (const ddl of financialSchemaDdls) {
+            await sequelize.query(ddl).catch((ddlErr) => {
+                console.warn('[Schema] Aviso aplicando DDL financiero Fase A:', ddlErr.message);
+            });
+        }
+    } catch (finDdlErr) {
+        console.warn('[Schema] Warning applying financial columns:', finDdlErr.message);
     }
 
     // 5. Índices GIN (pg_trgm + jsonb_path_ops), B-Tree compuestos y Estadísticas Extendidas (PostgreSQL 16)

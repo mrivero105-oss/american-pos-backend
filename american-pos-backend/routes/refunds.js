@@ -5,6 +5,7 @@ const { sequelize } = require('../database/connection');
 const { generateRobustId } = require('../utils/helpers');
 
 const { isAdmin, requirePermission } = require('../middleware/auth');
+const { idempotencyMiddleware } = require('../middleware/idempotency');
 const { isSupervisorOrAboveRole } = require('../constants/roles');
 
 router.get('/', async (req, res) => {
@@ -31,7 +32,7 @@ router.get('/', async (req, res) => {
     }
 });
 
-router.post('/', async (req, res) => {
+router.post('/', idempotencyMiddleware, async (req, res) => {
     try {
         const RefundService = require('../services/RefundService');
         const refund = await RefundService.processRefund(req.user, req.body);

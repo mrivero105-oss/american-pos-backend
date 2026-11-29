@@ -439,15 +439,19 @@ class SyncManager {
       try {
         const method = (item.method || 'POST').toLowerCase();
         const endpoint = String(item.endpoint || '');
+        const idemKey = String(item.idempotencyKey || item.id || '').trim();
+        const reqCfg = idemKey.length >= 8
+          ? { timeout: 10000, headers: { 'Idempotency-Key': idemKey } }
+          : { timeout: 10000 };
         let res;
         if (method === 'put') {
-          res = await api.put(endpoint, item.payload, { timeout: 6000 });
+          res = await api.put(endpoint, item.payload, reqCfg);
         } else if (method === 'patch') {
-          res = await api.patch(endpoint, item.payload, { timeout: 6000 });
+          res = await api.patch(endpoint, item.payload, reqCfg);
         } else if (method === 'post') {
-          res = await api.post(endpoint, item.payload, { timeout: 6000 });
+          res = await api.post(endpoint, item.payload, reqCfg);
         } else if (method === 'delete') {
-          res = await api.delete(endpoint, { timeout: 6000 });
+          res = await api.delete(endpoint, reqCfg);
         }
 
         if (res && res.status >= 200 && res.status < 300) {

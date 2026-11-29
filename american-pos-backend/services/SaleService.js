@@ -154,55 +154,62 @@ class SaleService {
             ? { [Op.or]: [{ companyId: '2' }, { companyId: 'default' }] }
             : { companyId };
         let openShift = null;
-        if (!options.bypassShiftCheck) {
-            const currentRegisterId = String(saleData.registerId || '1');
-            
+        const requestedShiftId = String(saleData.cashShiftId || saleData.shiftId || '').trim();
+        const currentRegisterId = String(saleData.registerId || '1');
+
+        if (requestedShiftId && !requestedShiftId.startsWith('shift_off_')) {
+            openShift = await CashShift.findOne({
+                where: { id: requestedShiftId, ...shiftCompanyFilter }
+            });
+        }
+
+        if (!openShift) {
             // 1. Buscar turno abierto por el usuario actual en esta caja física
             openShift = await CashShift.findOne({
                 where: { userId: String(userId), registerId: currentRegisterId, status: 'open', ...shiftCompanyFilter }
             });
+        }
 
-            // 2. Buscar turno abierto por la caja física en uso (ej: Caja 2 / Charcutería / DEV-...)
-            if (!openShift && currentRegisterId && currentRegisterId !== '1') {
+        // 2. Buscar turno abierto por la caja física en uso (ej: Caja 2 / Charcutería / DEV-...)
+        if (!openShift && currentRegisterId && currentRegisterId !== '1') {
+            openShift = await CashShift.findOne({
+                where: { registerId: currentRegisterId, status: 'open', ...shiftCompanyFilter }
+            });
+        }
+
+        // 3. Fallback: Buscar turno abierto por el usuario actual en cualquier caja de su empresa
+        if (!openShift) {
+            openShift = await CashShift.findOne({
+                where: { userId: String(userId), status: 'open', ...shiftCompanyFilter }
+            });
+        }
+
+        // 4. Si el usuario logueado es admin, superadmin, supervisor o coincide por nombre dentro de su empresa
+        if (!openShift && !options.bypassShiftCheck) {
+            const userRole = (reqUser.role || '').toLowerCase();
+            const userName = (reqUser.name || reqUser.username || '').toLowerCase().trim();
+
+            if (userName) {
+                const likeOp = sequelize.getDialect() === 'postgres' ? Op.iLike : Op.like;
                 openShift = await CashShift.findOne({
-                    where: { registerId: currentRegisterId, status: 'open', ...shiftCompanyFilter }
+                    where: {
+                        status: 'open',
+                        ...shiftCompanyFilter,
+                        userName: { [likeOp]: `%${userName}%` }
+                    }
                 });
             }
 
-            // 3. Fallback: Buscar turno abierto por el usuario actual en cualquier caja de su empresa
-            if (!openShift) {
+            if (!openShift && ['admin', 'superadmin', 'owner', 'dueño', 'dueno', 'supervisor'].includes(userRole)) {
                 openShift = await CashShift.findOne({
-                    where: { userId: String(userId), status: 'open', ...shiftCompanyFilter }
+                    where: { status: 'open', ...shiftCompanyFilter },
+                    order: [['openedAt', 'DESC']]
                 });
             }
+        }
 
-            // 4. Si el usuario logueado es admin, superadmin, supervisor o coincide por nombre dentro de su empresa
-            if (!openShift) {
-                const userRole = (reqUser.role || '').toLowerCase();
-                const userName = (reqUser.name || reqUser.username || '').toLowerCase().trim();
-
-                if (userName) {
-                    const likeOp = sequelize.getDialect() === 'postgres' ? Op.iLike : Op.like;
-                    openShift = await CashShift.findOne({
-                        where: {
-                            status: 'open',
-                            ...shiftCompanyFilter,
-                            userName: { [likeOp]: `%${userName}%` }
-                        }
-                    });
-                }
-
-                if (!openShift && ['admin', 'superadmin', 'owner', 'dueño', 'dueno', 'supervisor'].includes(userRole)) {
-                    openShift = await CashShift.findOne({
-                        where: { status: 'open', ...shiftCompanyFilter },
-                        order: [['openedAt', 'DESC']]
-                    });
-                }
-            }
-
-            if (!openShift) {
-                throw new Error('CAJA_CERRADA: Debes abrir el turno de caja antes de realizar una venta.');
-            }
+        if (!openShift && !options.bypassShiftCheck) {
+            throw new Error('CAJA_CERRADA: Debes abrir el turno de caja antes de realizar una venta.');
         }
 
         // 🛡️ REGLA MODO ESTACIÓN: Validación de categorías y productos permitidos para esta caja (Doble Candado en Backend)
@@ -797,6 +804,80 @@ class SaleService {
         const serverCalculatedReceivedAmount = totalCoveredUsd > 0
             ? precision.round(totalCoveredUsd, 2)
             : (Number(receivedAmount) || 0);
+
+        // Normalizar tenderedAmount vs appliedAmount y changeBreakdown para que el vuelto jamás genere faltantes en Cierre Z
+        let remainingChangeUsd = serverCalculatedChangeAmount;
+        const normalizedChangeBreakdown = [];
+        const rawClientChangeBreakdown = Array.isArray(saleData.changeBreakdown) ? saleData.changeBreakdown : [];
+        if (rawClientChangeBreakdown.length > 0) {
+            for (const ch of rawClientChangeBreakdown) {
+                const amt = precision.round(Number(ch?.amount) || 0, 2);
+                if (amt > 0) {
+                    normalizedChangeBreakdown.push({
+                        currency: String(ch.currency || 'USD').toUpperCase(),
+                        method: String(ch.method || 'cash').toLowerCase(),
+                        amount: amt
+                    });
+                }
+            }
+        }
+
+        const settledPayments = normalizedPayments.map((p) => {
+            const mLower = String(p.method || 'cash').toLowerCase();
+            const pCurr = String(p.currency || 'USD').toUpperCase();
+            const isCredit = mLower.includes('credit') || mLower.includes('fiado') || mLower.includes('credito');
+            const isCashLike = mLower.includes('cash') || mLower.includes('efectivo');
+            const tenderedNative = precision.round(Number(p.tenderedAmount ?? p.amount) || 0, 2);
+            let appliedNative = p.appliedAmount !== undefined && p.appliedAmount !== null && Number.isFinite(Number(p.appliedAmount))
+                ? precision.round(Math.max(0, Number(p.appliedAmount)), 2)
+                : tenderedNative;
+
+            if (!isCredit && isCashLike && remainingChangeUsd > 0.005 && p.appliedAmount === undefined) {
+                const isVes = pCurr === 'VES' || pCurr === 'BS' || mLower.includes('_bs') || mLower.includes('ves');
+                const isEur = pCurr === 'EUR' || mLower === 'cash_eur';
+                const pRate = isVes
+                    ? (exchangeRate > 0 ? exchangeRate : 1)
+                    : (isEur && Number(p.eurRate) > 0 && exchangeRate > 0 ? precision.divide(exchangeRate, Number(p.eurRate)) : 1);
+                const maxDeductibleNative = isVes
+                    ? precision.round(precision.multiply(remainingChangeUsd, pRate), 2)
+                    : (isEur && Number(p.eurRate) > 0 && exchangeRate > 0
+                        ? precision.round(precision.divide(precision.multiply(remainingChangeUsd, exchangeRate), Number(p.eurRate)), 2)
+                        : remainingChangeUsd);
+                const deductNative = Math.min(tenderedNative, Math.max(0, maxDeductibleNative));
+                if (deductNative > 0) {
+                    appliedNative = precision.round(Math.max(0, precision.subtract(tenderedNative, deductNative)), 2);
+                    const deductedUsd = isVes
+                        ? precision.divide(deductNative, pRate)
+                        : (isEur && Number(p.eurRate) > 0 && exchangeRate > 0
+                            ? precision.divide(precision.multiply(deductNative, Number(p.eurRate)), exchangeRate)
+                            : deductNative);
+                    remainingChangeUsd = precision.round(Math.max(0, precision.subtract(remainingChangeUsd, deductedUsd)), 2);
+                    if (rawClientChangeBreakdown.length === 0) {
+                        normalizedChangeBreakdown.push({
+                            currency: isVes ? 'VES' : (isEur ? 'EUR' : 'USD'),
+                            method: mLower,
+                            amount: precision.round(deductNative, 2)
+                        });
+                    }
+                }
+            }
+
+            const isVesPay = pCurr === 'VES' || pCurr === 'BS' || mLower.includes('_bs') || mLower.includes('ves');
+            const isEurPay = pCurr === 'EUR' || mLower === 'cash_eur';
+            const appliedUsd = isVesPay && exchangeRate > 0
+                ? precision.round(precision.divide(appliedNative, exchangeRate), 4)
+                : (isEurPay && Number(p.eurRate) > 0 && exchangeRate > 0
+                    ? precision.round(precision.divide(precision.multiply(appliedNative, Number(p.eurRate)), exchangeRate), 4)
+                    : (p.convertedAmountUsd !== undefined && tenderedNative === appliedNative ? Number(p.convertedAmountUsd) : appliedNative));
+
+            return {
+                ...p,
+                tenderedAmount: tenderedNative,
+                appliedAmount: appliedNative,
+                ...(appliedUsd !== undefined ? { appliedAmountUsd: appliedUsd } : {})
+            };
+        });
+
         let saleRecord = null;
 
         // --- BEGIN TRANSACTION (POSTGRESQL READ COMMITTED + DETERMINISTIC FOR UPDATE LOCKS) ---
@@ -873,20 +954,28 @@ class SaleService {
             };
 
             // 4. CREACIÓN EN ESTADO PENDING (GARANTÍA DE IDEMPOTENCIA POR DB)
+            const resolvedCashShiftId = openShift?.id
+                ? String(openShift.id)
+                : (requestedShiftId && !requestedShiftId.startsWith('shift_off_') ? requestedShiftId : null);
+
             const saleRecordData = {
                 id: clientTransactionId,
                 companyId,
                 userId,
                 customerId: customerId ? String(customerId) : null,
                 branchId,
-                paymentMethod: normalizedPayments[0]?.method || saleData.paymentMethod || 'cash',
-                paymentMethods: normalizedPayments,
+                paymentMethod: settledPayments[0]?.method || saleData.paymentMethod || 'cash',
+                paymentMethods: settledPayments,
                 total: serverCalculatedTotal,
                 subtotal: serverCalculatedSubtotal,
                 tax: serverCalculatedTax,
                 discount: discountValue,
                 receivedAmount: serverCalculatedReceivedAmount,
                 changeAmount: serverCalculatedChangeAmount,
+                changeBreakdown: normalizedChangeBreakdown.length > 0 ? normalizedChangeBreakdown : null,
+                cashShiftId: resolvedCashShiftId,
+                documentNumber: saleData.documentNumber || saleData.invoiceNumber || (dailyTicketNumber ? `T-${String(dailyTicketNumber).padStart(6, '0')}` : null),
+                offlineDocumentNumber: saleData.offlineDocumentNumber || (isOfflineSync && saleData.invoiceNumber ? String(saleData.invoiceNumber) : null),
                 igtfAmount: recalculatedIgtf,
                 taxInfo: enrichedTaxInfo,
                 date: saleDate,

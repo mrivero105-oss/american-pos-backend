@@ -139,7 +139,9 @@ const applyUserAuthContext = async (req, decoded) => {
 };
 
 const isExplicitPublicRoute = (req) => {
+    const { isPrivateLanClient } = require('../utils/networkContext');
     const reqPath = req.path || '';
+    const isLan = isPrivateLanClient(req);
     const isStaticAsset = reqPath.startsWith('/assets/') && /\.(js|css|png|jpg|jpeg|svg|ico|woff|woff2|ttf|map|webp)$/i.test(reqPath);
     return (
         reqPath === '/dist.zip' ||
@@ -161,15 +163,14 @@ const isExplicitPublicRoute = (req) => {
         reqPath === '/auth/me' ||
         (req.method === 'GET' && (reqPath === '/settings/business' || reqPath === '/api/settings/business')) ||
         (req.method === 'GET' && (reqPath === '/settings/rate' || reqPath === '/api/settings/rate')) ||
-        (req.method === 'GET' && (reqPath === '/settings/payment-methods' || reqPath === '/api/settings/payment-methods')) ||
-        (req.method === 'GET' && (reqPath === '/settings/pago-movil' || reqPath === '/api/settings/pago-movil')) ||
-        (req.method === 'GET' && (reqPath === '/settings/binance' || reqPath === '/api/settings/binance' || reqPath === '/settings/binance/rate' || reqPath === '/api/settings/binance/rate')) ||
-        (req.method === 'GET' && (reqPath === '/settings/is-setup' || reqPath === '/api/settings/is-setup')) ||
-        (req.method === 'GET' && (reqPath === '/sync/cloud-client-config' || reqPath === '/api/sync/cloud-client-config')) ||
+        (req.method === 'GET' && isLan && (reqPath === '/settings/payment-methods' || reqPath === '/api/settings/payment-methods')) ||
+        (req.method === 'GET' && isLan && (reqPath === '/settings/pago-movil' || reqPath === '/api/settings/pago-movil')) ||
+        (req.method === 'GET' && isLan && (reqPath === '/settings/binance' || reqPath === '/api/settings/binance' || reqPath === '/settings/binance/rate' || reqPath === '/api/settings/binance/rate')) ||
+        (req.method === 'GET' && isLan && (reqPath === '/settings/is-setup' || reqPath === '/api/settings/is-setup')) ||
+        (req.method === 'GET' && isLan && (reqPath === '/sync/cloud-client-config' || reqPath === '/api/sync/cloud-client-config')) ||
         reqPath === '/license/status' ||
         reqPath === '/license/activate' ||
         reqPath === '/license/sync-online' ||
-        reqPath.startsWith('/reset-password') ||
         reqPath.replace(/\/$/, '') === '/auth/login'
     );
 };
@@ -337,14 +338,9 @@ const verifyToken = async (req, res, next) => {
         return wrapTenantNext(req, next);
     }
 
-    // Permitir lectura de catálogo y selector de cajeros desde la red local WiFi / LAN de la tienda
-    const isLocalOrLanIp = (ip) => {
-        if (!ip) return false;
-        const cleanIp = ip.replace('::ffff:', '');
-        return cleanIp === '127.0.0.1' || cleanIp === '::1' || cleanIp === 'localhost' ||
-            /^(127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(cleanIp);
-    };
-    if (req.method === 'GET' && isLocalOrLanIp(req.ip) && req.path.startsWith('/auth/public-cashiers')) {
+    // Permitir lectura de selector de cajeros ÚNICAMENTE desde la red local WiFi / LAN privada directa (jamás desde Tailscale Funnel / proxy externo)
+    const { isPrivateLanClient } = require('../utils/networkContext');
+    if (req.method === 'GET' && isPrivateLanClient(req) && req.path.startsWith('/auth/public-cashiers')) {
         // Sin JWT autenticado, limitar estrictamente al tenant por defecto para evitar enumeración cross-tenant vía headers/query
         req.user = {
             id: 'lan-mobile-node',

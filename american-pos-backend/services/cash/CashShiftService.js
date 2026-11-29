@@ -121,19 +121,45 @@ module.exports = {
             Object.entries(expectedBreakdown).map(([id, val]) => {
                 const isLegacyVes = isSingleMode && (isVesPaymentMethod(id, pMethods) || (id === 'debit' && !pMethods.some(m => m.id === 'debit')));
                 if (isLegacyVes) return 0;
+                const k = String(id || '').toLowerCase();
+                const m = pMethods.find(pm => pm && String(pm.id).toLowerCase() === k);
+                const curr = String(m?.currency || '').toUpperCase();
+                if (curr === 'EUR' || k === 'cash_eur' || k.includes('euro') || k.includes('_eur')) {
+                    const eurRate = Number(userSettings.euroRate) || 0;
+                    return (eurRate > 0 && exchangeRate > 0)
+                        ? precision.divide(precision.multiply(val, eurRate), exchangeRate)
+                        : val;
+                }
+                if (curr === 'USDT' || k === 'binance_usdt' || k.includes('binance') || k.includes('usdt')) {
+                    const cryptoRate = Number(userSettings.binanceRate) || 0;
+                    return (cryptoRate > 0 && exchangeRate > 0 && Math.abs(cryptoRate - exchangeRate) > 0.0001)
+                        ? precision.divide(precision.multiply(val, cryptoRate), exchangeRate)
+                        : val;
+                }
                 const isVes = isVesPaymentMethod(id, pMethods);
                 return isVes ? precision.divide(val, exchangeRate) : val;
             })
         );
 
-        // EXTRA CONTROLS: Calculate physical cash in drawer
+        // EXTRA CONTROLS: Calculate physical cash in drawer (separando USD, VES, EUR y digital Binance USDT)
+        const isEurKey = (key) => {
+            const k = String(key || '').toLowerCase();
+            const m = pMethods.find(pm => pm && String(pm.id).toLowerCase() === k);
+            return String(m?.currency || '').toUpperCase() === 'EUR' || k === 'cash_eur' || k.includes('euro') || k.includes('_eur');
+        };
+        const isUsdtKey = (key) => {
+            const k = String(key || '').toLowerCase();
+            const m = pMethods.find(pm => pm && String(pm.id).toLowerCase() === k);
+            return String(m?.currency || '').toUpperCase() === 'USDT' || k === 'binance_usdt' || k.includes('binance') || k.includes('usdt');
+        };
+
         const expectedCashUsd = precision.add(
             Object.entries(expectedBreakdown).map(([id, val]) => {
                 const method = pMethods.find(pm => pm.id === id);
                 const isCash = method?.type === 'CASH' || id === 'cash' || id.includes('cash_usd') || id.includes('efectivo_usd');
                 const isVes = isVesPaymentMethod(id, pMethods);
                 if (isSingleMode && isVes) return 0;
-                if (!isCash || isVes) return 0;
+                if (!isCash || isVes || isEurKey(id) || isUsdtKey(id)) return 0;
                 return val;
             })
         );
@@ -146,6 +172,14 @@ module.exports = {
                 if (isCash && isVes) return val;
                 return 0;
             })
+        );
+
+        const expectedCashEur = precision.add(
+            Object.entries(expectedBreakdown).map(([id, val]) => (isEurKey(id) ? val : 0))
+        );
+
+        const expectedBinanceUsdt = precision.add(
+            Object.entries(expectedBreakdown).map(([id, val]) => (isUsdtKey(id) ? val : 0))
         );
 
         const drawerCashLimitUsd = Number(userSettings.maxCashDrawerThresholdUsd) || 100.0;
@@ -163,6 +197,8 @@ module.exports = {
             theoreticalTotalUsd: precision.round(expectedAmountTotalUsd),
             expectedCashUsd: roundedCashUsd,
             expectedCashBs: precision.round(expectedCashBs),
+            expectedCashEur: precision.round(expectedCashEur),
+            expectedBinanceUsdt: precision.round(expectedBinanceUsdt),
             drawerCashLimitUsd,
             isDrawerLimitExceeded,
             suggestedWithdrawalAmount,
@@ -229,13 +265,29 @@ module.exports = {
      */
     async openShift(reqUser, openingData) {
         let { id: userId, companyId, name: userName } = reqUser || {};
-        const initialAmountUsd = Number(openingData.amount) || 0;
-        let rawInitialBreakdown = openingData.initialBreakdown || {};
+        const initialAmountUsd = Number(
+            openingData.amount ?? openingData.initialAmountUsd ?? openingData.initialAmount ?? 0
+        ) || 0;
+        const initialAmountBs = Number(openingData.initialAmountBs ?? 0) || 0;
+        let rawInitialBreakdown = openingData.initialBreakdown && typeof openingData.initialBreakdown === 'object'
+            ? openingData.initialBreakdown
+            : {};
         let initialBreakdown = {};
+        const seenCanonFromAlias = new Map();
         Object.entries(rawInitialBreakdown).forEach(([k, v]) => {
+            const numVal = Number(v) || 0;
             const canon = canonicalizePaymentMethodId(k);
-            initialBreakdown[canon] = precision.round(precision.add([initialBreakdown[canon] || 0, Number(v) || 0]));
+            // Protección anti-duplicación para APKs legados que enviaban { cash: X, cash_usd: X } simultáneamente
+            if (seenCanonFromAlias.has(canon) && Math.abs(seenCanonFromAlias.get(canon) - numVal) < 0.0001) {
+                return;
+            }
+            seenCanonFromAlias.set(canon, numVal);
+            initialBreakdown[canon] = precision.round(precision.add([initialBreakdown[canon] || 0, numVal]));
         });
+        if (Object.keys(initialBreakdown).length === 0) {
+            if (initialAmountUsd > 0) initialBreakdown.cash = precision.round(initialAmountUsd);
+            if (initialAmountBs > 0) initialBreakdown.cash_bs = precision.round(initialAmountBs);
+        }
 
         // 🛡️ ULTRA-DEFENSIVE USER RESOLUTION FOR POSTGRESQL FOREIGN KEY (CashShifts_userId_fkey)
         let resolvedUser = null;
@@ -409,9 +461,20 @@ module.exports = {
                     } catch {}
                 }
 
+                // Respetar openedAt histórico en aperturas offline (validado dentro de [now - 7d, now + 5m])
+                // para que las ventas realizadas durante un apagón queden dentro de la ventana del turno
+                let effectiveOpenedAt = new Date().toISOString();
+                if (openingData.openedAt) {
+                    const parsedOpened = new Date(openingData.openedAt);
+                    const nowMs = Date.now();
+                    if (!isNaN(parsedOpened.getTime()) && parsedOpened.getTime() <= (nowMs + 5 * 60 * 1000) && parsedOpened.getTime() >= (nowMs - 7 * 24 * 60 * 60 * 1000)) {
+                        effectiveOpenedAt = parsedOpened.toISOString();
+                    }
+                }
+
                 const newShift = await CashShift.create({
                     id: generateRobustId(),
-                    openedAt: new Date().toISOString(),
+                    openedAt: effectiveOpenedAt,
                     status: 'open',
                     userId: String(userId),
                     companyId,
@@ -598,31 +661,46 @@ module.exports = {
      * Centralized logic to calculate statistics for a given shift.
      */
     async getShiftStats(userId, openedAt, companyId, registerId = '1', transaction = null, closedAt = null, shiftId = null, branchId = null) {
+        const legacyDateFilter = closedAt
+            ? { [Op.between]: [openedAt, closedAt] }
+            : { [Op.gte]: openedAt };
+
+        const legacyOwnerFilter = {};
+        if (registerId && userId) {
+            legacyOwnerFilter[Op.or] = [
+                { registerId: String(registerId) },
+                { userId: String(userId), registerId: { [Op.or]: [String(registerId), null, ''] } }
+            ];
+        } else if (registerId) {
+            legacyOwnerFilter.registerId = String(registerId);
+        } else if (userId) {
+            legacyOwnerFilter.userId = String(userId);
+        }
+
         const salesWhere = {
             companyId: String(companyId),
             status: { [Op.notIn]: ['cancelled'] }
         };
 
-        if (registerId && userId) {
+        if (shiftId) {
+            // Prioridad a enlace directo por cashShiftId (garantiza inclusión de ventas offline aunque openedAt difiera)
+            // + fallback retrocompatible para ventas históricas sin cashShiftId
             salesWhere[Op.or] = [
-                { registerId: String(registerId) },
-                { userId: String(userId), registerId: { [Op.or]: [String(registerId), null, ''] } }
+                { cashShiftId: String(shiftId) },
+                {
+                    cashShiftId: { [Op.or]: [null, ''] },
+                    date: legacyDateFilter,
+                    ...legacyOwnerFilter
+                }
             ];
-        } else if (registerId) {
-            salesWhere.registerId = String(registerId);
-        } else if (userId) {
-            salesWhere.userId = String(userId);
-        }
-
-        if (closedAt) {
-            salesWhere.date = { [Op.between]: [openedAt, closedAt] };
         } else {
-            salesWhere.date = { [Op.gte]: openedAt };
+            Object.assign(salesWhere, legacyOwnerFilter);
+            salesWhere.date = legacyDateFilter;
         }
 
         const sales = await Sale.findAll({
             where: salesWhere,
-            attributes: ['id', 'total', 'paymentMethods', 'paymentMethod', 'exchangeRate'],
+            attributes: ['id', 'total', 'paymentMethods', 'paymentMethod', 'exchangeRate', 'receivedAmount', 'changeAmount', 'changeBreakdown'],
             transaction
         });
 
@@ -643,6 +721,9 @@ module.exports = {
                 ? s.paymentMethods
                 : [{ method: s.paymentMethod || 'cash', amount: s.total, currency: 'USD' }];
 
+            const saleChangeUsd = Number(s.changeAmount) || 0;
+            const singleCashLegacyDeduction = (pms.length === 1 && saleChangeUsd > 0 && pms[0]?.appliedAmount === undefined);
+
             pms.forEach(pm => {
                 const methodRaw = (pm.method || 'cash').toLowerCase().trim();
                 const foundMethod = pMethods.find(m => 
@@ -651,8 +732,6 @@ module.exports = {
                 );
                 
                 const methodKey = foundMethod ? foundMethod.id : methodRaw;
-                let amountNative = Number(pm.amount) || 0;
-                
                 const pmCurrency = String(pm.currency || foundMethod?.currency || '').toUpperCase();
 
                 // Detección exhaustiva por código de moneda, helpers y nomenclaturas habituales
@@ -671,17 +750,45 @@ module.exports = {
                               methodKey.includes('biopago');
 
                 const rate = Number(s.exchangeRate) > 0 ? Number(s.exchangeRate) : 1.0;
+                const isEur = pmCurrency === 'EUR' || methodKey === 'cash_eur' || methodRaw === 'cash_eur' || methodRaw.includes('euro');
+                const isUsdt = pmCurrency === 'USDT' || methodKey === 'binance_usdt' || methodRaw.includes('binance') || methodRaw.includes('usdt');
+
+                // Usar siempre monto neto aplicado (descontando vuelto) para que el efectivo esperado en gaveta cuadre exacto
+                let amountNative = pm.appliedAmount !== undefined && pm.appliedAmount !== null && Number.isFinite(Number(pm.appliedAmount))
+                    ? Number(pm.appliedAmount)
+                    : (Number(pm.amount) || 0);
+
+                if (singleCashLegacyDeduction && (methodRaw.includes('cash') || methodRaw.includes('efectivo'))) {
+                    const legacyDeduct = isVes
+                        ? precision.multiply(saleChangeUsd, rate)
+                        : (isEur && Number(pm.eurRate || userSettings.euroRate) > 0
+                            ? precision.divide(precision.multiply(saleChangeUsd, rate), Number(pm.eurRate || userSettings.euroRate))
+                            : saleChangeUsd);
+                    amountNative = Math.max(0, precision.round(precision.subtract(amountNative, legacyDeduct), 4));
+                }
 
                 // Conversión segura con motor de precisión decimal
-                const isUsdt = pmCurrency === 'USDT' || methodKey === 'binance_usdt' || methodRaw.includes('binance') || methodRaw.includes('usdt');
                 let amountInUsd = 0;
-                if (isUsdt) {
+                if (pm.appliedAmountUsd !== undefined && pm.appliedAmountUsd !== null && Number.isFinite(Number(pm.appliedAmountUsd))) {
+                    amountInUsd = Number(pm.appliedAmountUsd);
+                } else if (isUsdt) {
                     if (Number(pm.convertedAmountUsd) > 0) {
                         amountInUsd = Number(pm.convertedAmountUsd);
                     } else {
                         const cryptoRate = Number(pm.cryptoRate || userSettings.binanceRate || 0);
                         if (cryptoRate > 0 && rate > 0) {
                             amountInUsd = precision.divide(precision.multiply(amountNative, cryptoRate), rate);
+                        } else {
+                            amountInUsd = amountNative;
+                        }
+                    }
+                } else if (isEur) {
+                    if (Number(pm.convertedAmountUsd) > 0 && pm.appliedAmount === undefined) {
+                        amountInUsd = Number(pm.convertedAmountUsd);
+                    } else {
+                        const eurRate = Number(pm.eurRate || pm.euroRate || userSettings.euroRate || 0);
+                        if (eurRate > 0 && rate > 0) {
+                            amountInUsd = precision.divide(precision.multiply(amountNative, eurRate), rate);
                         } else {
                             amountInUsd = amountNative;
                         }

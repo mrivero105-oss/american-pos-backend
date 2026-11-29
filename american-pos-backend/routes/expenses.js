@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const expenseService = require('../services/ExpenseService');
 const { requirePermission } = require('../middleware/auth');
+const { idempotencyMiddleware } = require('../middleware/idempotency');
 const validate = require('../middleware/validate');
 const {
     createExpenseSchema,
@@ -50,7 +51,7 @@ router.get('/summary', requirePermission(['canManageExpenses', 'canViewReports',
 });
 
 // POST / - Create a new expense
-router.post('/', requirePermission('canManageExpenses'), validate(createExpenseSchema), async (req, res) => {
+router.post('/', requirePermission('canManageExpenses'), idempotencyMiddleware, validate(createExpenseSchema), async (req, res) => {
     try {
         const { description, amount } = req.body;
         if (!description || !amount) {

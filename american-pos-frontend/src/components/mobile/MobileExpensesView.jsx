@@ -284,16 +284,20 @@ export default function MobileExpensesView({
         setIsSubmitting(false);
       }
     } else {
-      // CREAR GASTO NUEVO
+      // CREAR GASTO NUEVO (con Idempotency-Key estable para evitar duplicados en 4G/Funnel)
+      const expenseIdempotencyKey = `exp_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
       const newExpense = {
-        id: `exp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        id: expenseIdempotencyKey,
         ...payload,
         status: 'pending_sync',
         createdAt: new Date().toISOString()
       };
 
       try {
-        const res = await api.post('/expenses', payload, { timeout: 4000 });
+        const res = await api.post('/expenses', payload, {
+          timeout: 8000,
+          headers: { 'Idempotency-Key': expenseIdempotencyKey }
+        });
         const created = res.data || { ...newExpense, status: 'synced' };
         setExpenses(prev => {
           const next = [created, ...prev];
@@ -318,6 +322,7 @@ export default function MobileExpensesView({
         try {
           await primaryDb.put('syncQueue', {
             id: `exp_sync_${Date.now()}`,
+            idempotencyKey: expenseIdempotencyKey,
             tempLocalId: newExpense.id,
             endpoint: '/expenses',
             method: 'POST',

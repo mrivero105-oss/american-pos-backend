@@ -329,11 +329,67 @@ router.post('/rate', validate(positiveRateSchema), async (req, res) => {
 
 router.get('/business', async (req, res) => {
     try {
+        const { isPrivateLanClient } = require('../utils/networkContext');
+        const { verifyJwtResilient, extractBearerToken, verifySocketJwtUser } = require('../middleware/auth');
+
+        // Si el cliente envió JWT válido en una ruta pública (ej. móvil vía Tailscale Funnel), resolver identidad real
+        // Nota: middleware/auth.js inyecta un req.user 'public_guest' (isPublicContext: true) para rutas públicas,
+        // por lo que JAMÁS debemos tratar ese objeto sintético como un usuario autenticado.
+        const isRealAuthenticatedUser = (u) => Boolean(
+            u &&
+            u.id &&
+            !u.isPublicContext &&
+            !u.isUnauthenticatedLan &&
+            String(u.role || '').toLowerCase() !== 'public_guest'
+        );
+        let effectiveUser = isRealAuthenticatedUser(req.user) ? req.user : null;
+        if (!effectiveUser) {
+            const authHeader = req.headers?.authorization || req.headers?.Authorization;
+            const token = extractBearerToken(authHeader) || req.cookies?.authToken;
+            if (token) {
+                try {
+                    const decoded = verifyJwtResilient(token);
+                    const check = await verifySocketJwtUser(decoded);
+                    if (check?.ok) {
+                        effectiveUser = { ...decoded, role: check.role, companyId: check.companyId || decoded.companyId };
+                    }
+                } catch {
+                    effectiveUser = null;
+                }
+            }
+        }
+
+        const isTrustedContext = Boolean(effectiveUser) || isPrivateLanClient(req);
         const allSettings = getCachedSettings();
-        const companyId = (!req.user?.companyId || req.user?.companyId === 'default' || req.user?.companyId === 'admin') ? '2' : req.user.companyId;
+        const companyId = (!effectiveUser?.companyId || effectiveUser?.companyId === 'default' || effectiveUser?.companyId === 'admin') ? '2' : effectiveUser.companyId;
         const userSettings = getUserSettings(allSettings, companyId);
-        const bInfo = userSettings.businessInfo || { businessMode: 'STANDARD' };
+        const rawBInfo = userSettings.businessInfo || { businessMode: 'STANDARD' };
+        // Nunca exponer credenciales SMTP/secretos anidados dentro de businessInfo
+        const {
+            emailConfig: _omitEmailCfg,
+            smtpPass: _omitSmtpPass,
+            smtpPassword: _omitSmtpPassword,
+            smtpUser: _omitSmtpUser,
+            apiKey: _omitApiKey,
+            secretKey: _omitSecretKey,
+            ...bInfo
+        } = rawBInfo;
+
         const regionMeta = buildPublicRegionMetadata(bInfo.country);
+
+        // Para clientes externos anónimos (ej. pantalla de login vía Tailscale Funnel), devolver solo branding mínimo
+        if (!isTrustedContext) {
+            return res.json({
+                name: bInfo.name || 'Isaac POS',
+                logo: bInfo.logo || '',
+                businessMode: bInfo.businessMode || 'STANDARD',
+                country: bInfo.country || '',
+                regionConfig: regionMeta,
+                currencyCode: regionMeta.currencyCode,
+                currencySymbol: regionMeta.currencySymbol
+            });
+        }
+
         const isVenezuela = isVenezuelaCountry(bInfo.country);
         const taxCfg = userSettings.taxConfig || {};
         const igtfEnabledVal = isVenezuela
@@ -1390,10 +1446,8 @@ router.get('/network-info', (req, res) => {
  * GET /settings/db-config
  * Devuelve la configuración de base de datos activa desde disco (%AppData%\isaac-pos\db-config.json).
  */
-const isLocalLoopbackRequest = (req) => {
-    const rawAddr = String(req.socket?.remoteAddress || req.connection?.remoteAddress || '').trim();
-    return rawAddr === '127.0.0.1' || rawAddr === '::1' || rawAddr === '::ffff:127.0.0.1';
-};
+const { isDirectLocalHost } = require('../utils/networkContext');
+const isLocalLoopbackRequest = (req) => isDirectLocalHost(req);
 
 router.get('/db-config', requirePermission('canManageSettings'), (req, res) => {
     if (!isLocalLoopbackRequest(req)) {

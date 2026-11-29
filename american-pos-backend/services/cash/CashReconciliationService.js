@@ -1235,9 +1235,11 @@ module.exports = {
                 }
             }
 
-            // Agrupar el esperado por los "buckets" principales de la declaración
+            // Agrupar el esperado por los "buckets" principales de la declaración (separando EUR físico y Binance USDT digital)
             let expectedCashUSD = 0;
             let expectedCashVES = 0;
+            let expectedCashEUR = 0;
+            let expectedBinanceUSDT = 0;
             let expectedZelle = 0;
             let expectedCard = 0;
             let expectedMobile = 0;
@@ -1245,12 +1247,19 @@ module.exports = {
             Object.entries(expectedBreakdown).forEach(([id, val]) => {
                 const methodRaw = String(id || '').toLowerCase().trim();
                 const methodObj = pMethods.find(pm => pm && String(pm.id).toLowerCase().trim() === methodRaw);
+                const methodCurrency = String(methodObj?.currency || '').toUpperCase();
                 const isMethodCash = methodObj?.type === 'CASH' || methodRaw.includes('cash') || methodRaw.includes('efectivo');
                 const isMethodVes = isVesPaymentMethod(id, pMethods);
+                const isMethodEur = methodCurrency === 'EUR' || methodRaw === 'cash_eur' || methodRaw.includes('euro') || methodRaw.includes('_eur');
+                const isMethodUsdt = methodCurrency === 'USDT' || methodRaw === 'binance_usdt' || methodRaw.includes('binance') || methodRaw.includes('usdt');
 
                 if (isSingleMode && isMethodVes) return;
 
-                if (methodRaw.includes('zelle') || (methodRaw.includes('transfer') && !isMethodVes)) {
+                if (isMethodUsdt) {
+                    expectedBinanceUSDT = precision.add([expectedBinanceUSDT, val]);
+                } else if (isMethodEur) {
+                    expectedCashEUR = precision.add([expectedCashEUR, val]);
+                } else if (methodRaw.includes('zelle') || (methodRaw.includes('transfer') && !isMethodVes)) {
                     expectedZelle = precision.add([expectedZelle, val]);
                 } else if (methodRaw.includes('pago_movil') || methodRaw.includes('pagomovil') || methodRaw.includes('movil') || (methodRaw.includes('transfer') && isMethodVes)) {
                     expectedMobile = precision.add([expectedMobile, val]);
@@ -1275,13 +1284,22 @@ module.exports = {
 
             expectedCashUSD = precision.round(expectedCashUSD);
             expectedCashVES = isSingleMode ? 0 : precision.round(expectedCashVES);
+            expectedCashEUR = precision.round(expectedCashEUR);
+            expectedBinanceUSDT = precision.round(expectedBinanceUSDT);
             expectedZelle = precision.round(expectedZelle);
             expectedCard = precision.round(expectedCard);
             expectedMobile = isSingleMode ? 0 : precision.round(expectedMobile);
 
+            const hasDeclaredEur = closingData.declaredCashEUR !== undefined && closingData.declaredCashEUR !== null && closingData.declaredCashEUR !== '';
+            const hasDeclaredUsdt = closingData.declaredBinanceUSDT !== undefined && closingData.declaredBinanceUSDT !== null && closingData.declaredBinanceUSDT !== '';
+            const declaredCashEUR = hasDeclaredEur ? (parseFloat(closingData.declaredCashEUR) || 0) : expectedCashEUR;
+            const declaredBinanceUSDT = hasDeclaredUsdt ? (parseFloat(closingData.declaredBinanceUSDT) || 0) : expectedBinanceUSDT;
+
             // 3. Diferencias (Efectivo + Digitales)
             const differenceUSD = precision.round(precision.subtract(declaredCashUSD, expectedCashUSD));
             const differenceVES = isSingleMode ? 0 : precision.round(precision.subtract(declaredCashVES, expectedCashVES));
+            const differenceEUR = precision.round(precision.subtract(declaredCashEUR, expectedCashEUR));
+            const diffBinanceUSDT = precision.round(precision.subtract(declaredBinanceUSDT, expectedBinanceUSDT));
             const diffZelle = precision.round(precision.subtract(declaredZelle, expectedZelle));
             const diffCard = precision.round(precision.subtract(declaredCard, expectedCard));
             const diffMobile = isSingleMode ? 0 : precision.round(precision.subtract(declaredMobile, expectedMobile));
@@ -1293,6 +1311,9 @@ module.exports = {
 
             // Normalizar todas las diferencias (efectivo y digitales) a USD para auditoría estricta
             const rateAtClosure = exchangeRate > 0 ? exchangeRate : 1.0;
+            const euroRateAtClosure = Number(userSettings.euroRate) > 0 ? Number(userSettings.euroRate) : rateAtClosure;
+            const diffEurInUsd = precision.divide(precision.multiply(Math.abs(differenceEUR), euroRateAtClosure), rateAtClosure);
+            const diffEurSignedUsd = precision.divide(precision.multiply(differenceEUR, euroRateAtClosure), rateAtClosure);
             const isCardInVes = !isSingleMode && isVesPaymentMethod('debit', pMethods);
             const diffVesInUsd = isSingleMode ? 0 : precision.normalizeToUsd(Math.abs(differenceVES), rateAtClosure);
             const diffMobileInUsd = isSingleMode ? 0 : precision.normalizeToUsd(Math.abs(diffMobile), rateAtClosure);
@@ -1301,15 +1322,19 @@ module.exports = {
             const totalDifferenceUsdEquiv = precision.add([
                 Math.abs(differenceUSD),
                 diffVesInUsd,
+                diffEurInUsd,
+                Math.abs(diffBinanceUSDT),
                 Math.abs(diffZelle),
                 diffCardAbsUsd,
                 diffMobileInUsd
             ]);
             const netDifferenceUsd = isSingleMode
-                ? precision.add([differenceUSD, diffZelle, diffCard])
+                ? precision.add([differenceUSD, diffEurSignedUsd, diffBinanceUSDT, diffZelle, diffCard])
                 : precision.add([
                     differenceUSD,
                     precision.divide(differenceVES, rateAtClosure),
+                    diffEurSignedUsd,
+                    diffBinanceUSDT,
                     diffZelle,
                     diffCardSignedUsd,
                     precision.divide(diffMobile, rateAtClosure)

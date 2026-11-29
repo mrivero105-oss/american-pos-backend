@@ -170,8 +170,18 @@ export async function syncRuntimeCloudConfigFromServer(serverBaseUrl) {
             controller = new AbortController();
             timeoutId = setTimeout(() => controller.abort(), 4500);
         }
+        const headers = {};
+        try {
+            const token = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('auth_token') : null;
+            if (token) {
+                headers.Authorization = `Bearer ${token}`;
+            }
+        } catch {
+            // Storage restringido
+        }
         const res = await fetch(`${origin}/sync/cloud-client-config?_t=${Date.now()}`, {
             method: 'GET',
+            headers,
             signal: controller ? controller.signal : undefined
         });
         if (timeoutId) clearTimeout(timeoutId);

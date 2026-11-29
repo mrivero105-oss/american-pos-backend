@@ -7,6 +7,7 @@ const getLicenseModel = () => {
 };
 const { Op } = require('sequelize');
 const licenseUtils = require('../utils/licenseUtils');
+const { getEffectiveClientIp, isDirectLocalHost } = require('../utils/networkContext');
 
 let OnlineLicenseServiceRef = null;
 const getOnlineLicenseService = () => {
@@ -39,19 +40,21 @@ const verifyLicense = async (req, res, next) => {
     try {
         const now = Date.now();
         const serverMachineId = await licenseUtils.getMachineId();
-        const rawIp = req.ip || req.connection?.remoteAddress || '';
-        const clientIp = rawIp.replace('::ffff:', '');
-        // Nunca confiar en req.hostname (cabecera Host spoofeable desde la LAN); solo IP loopback real
-        const isLocalHost = clientIp === '127.0.0.1' || clientIp === '::1';
+        const clientIp = getEffectiveClientIp(req);
+        // Nunca confiar en req.hostname ni en loopback proxied (Tailscale Funnel); solo loopback TCP directo sin headers de proxy
+        const isLocalHost = isDirectLocalHost(req);
 
-        let terminalId = req.headers['x-terminal-id'] || req.query.terminalId;
+        const rawHeaderTerminalId = req.headers['x-terminal-id'] || req.query.terminalId;
+        let terminalId = rawHeaderTerminalId;
         if (!terminalId) {
             const ipSuffix = clientIp.replace(/[^0-9]/g, '').slice(-4) || 'CLIENT';
             terminalId = isLocalHost ? serverMachineId : `TERM-MOB-${ipSuffix}`;
         }
 
         // Return immediately only if cache is fresh AND license has not passed expiresAt / offline graceUntil
-        const cached = terminalLicenseCache.get(terminalId);
+        const isServerHost = isLocalHost && (!rawHeaderTerminalId || String(rawHeaderTerminalId) === String(serverMachineId));
+        const cacheKey = `${isServerHost ? 'HOST' : 'CLIENT'}:${terminalId}`;
+        const cached = terminalLicenseCache.get(cacheKey);
         const cachedExpiresMs = cached?.license?.expiresAt ? new Date(cached.license.expiresAt).getTime() : null;
         const cachedGraceMs = cached?.graceUntilMs || null;
         if (
@@ -65,10 +68,8 @@ const verifyLicense = async (req, res, next) => {
             return next();
         }
         if (cached && ((cachedExpiresMs && cachedExpiresMs <= now) || (cachedGraceMs && cachedGraceMs <= now))) {
-            terminalLicenseCache.delete(terminalId);
+            terminalLicenseCache.delete(cacheKey);
         }
-
-        const isServerHost = terminalId === serverMachineId;
 
         // 1. Buscar licencia activa para esta terminal específica
         const License = getLicenseModel();
@@ -221,8 +222,8 @@ const verifyLicense = async (req, res, next) => {
             });
         }
 
-        // Update Cache
-        terminalLicenseCache.set(terminalId, {
+        // Update Cache (separado por HOST vs CLIENT para impedir que un terminal spoofeado reutilice entrada del servidor)
+        terminalLicenseCache.set(cacheKey, {
             license: activeLicense,
             isInherited: isInheritedFromServer,
             graceUntilMs: onlineCheck.graceUntil ? Date.parse(onlineCheck.graceUntil) : null,
@@ -242,6 +243,8 @@ const verifyLicense = async (req, res, next) => {
 const clearLicenseCache = (terminalId = null) => {
     if (terminalId) {
         terminalLicenseCache.delete(terminalId);
+        terminalLicenseCache.delete(`HOST:${terminalId}`);
+        terminalLicenseCache.delete(`CLIENT:${terminalId}`);
     } else {
         terminalLicenseCache.clear();
     }
