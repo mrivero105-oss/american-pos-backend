@@ -2,16 +2,15 @@ import { useState, useEffect, useRef } from 'react';
 import { 
     X, ZoomIn, ZoomOut, RotateCw, Download, Printer, 
     ExternalLink, FileText, Loader2, AlertCircle, Maximize2, Minimize2,
-    Expand, Shrink
+    Expand, Shrink, RefreshCw
 } from 'lucide-react';
-import { getInvoiceUrl } from '../utils/imageUtils';
+import useAuthenticatedInvoiceUrl from '../hooks/useAuthenticatedInvoiceUrl';
 
 export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title = 'Factura Real Digitalizada', details = {} }) {
     const [zoom, setZoom] = useState(1);
     const [rotation, setRotation] = useState(0);
     const [isFullscreen, setIsFullscreen] = useState(false);
-    const [isLoading, setIsLoading] = useState(true);
-    const [hasError, setHasError] = useState(false);
+    const [mediaRenderError, setMediaRenderError] = useState(false);
     const [fitMode, setFitMode] = useState('width'); // 'width' (Ajustar a ancho de lectura) | 'page' (Página completa)
     
     // Pan / Dragging state
@@ -21,13 +20,20 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
     
     const containerRef = useRef(null);
 
+    const {
+        resolvedUrl,
+        loading: isFetchingInvoice,
+        error: fetchError,
+        isPdf,
+        reload
+    } = useAuthenticatedInvoiceUrl(invoiceUrl, Boolean(isOpen && invoiceUrl));
+
     useEffect(() => {
         if (isOpen) {
             setZoom(1);
             setRotation(0);
             setPanPosition({ x: 0, y: 0 });
-            setIsLoading(true);
-            setHasError(false);
+            setMediaRenderError(false);
             setFitMode('width');
         }
     }, [isOpen, invoiceUrl]);
@@ -68,8 +74,8 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
 
     if (!isOpen || !invoiceUrl) return null;
 
-    const fullUrl = getInvoiceUrl(invoiceUrl);
-    const isPdf = invoiceUrl.toLowerCase().endsWith('.pdf') || fullUrl.toLowerCase().includes('.pdf');
+    const isLoading = isFetchingInvoice;
+    const hasError = Boolean(fetchError || mediaRenderError);
 
     const handleZoomIn = () => setZoom(prev => Math.min(prev + 0.25, 4));
     const handleZoomOut = () => setZoom(prev => Math.max(prev - 0.25, 0.4));
@@ -103,8 +109,9 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
     const handleMouseUp = () => setIsDragging(false);
 
     const handlePrint = () => {
+        if (!resolvedUrl) return;
         if (isPdf) {
-            const printWindow = window.open(fullUrl, '_blank');
+            const printWindow = window.open(resolvedUrl, '_blank');
             if (printWindow) {
                 printWindow.focus();
                 printWindow.print();
@@ -117,7 +124,7 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
                 doc.write('<html><head><title>Imprimir Factura - Isaac POS</title><style>body{margin:0;display:flex;align-items:center;justify-content:center;background:#fff;}img{max-width:100%;height:auto;}@page{margin:5mm;}</style></head><body></body></html>');
                 doc.close();
                 const img = doc.createElement('img');
-                img.src = fullUrl;
+                img.src = resolvedUrl;
                 img.onload = () => {
                     printWindow.print();
                     printWindow.close();
@@ -128,8 +135,9 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
     };
 
     const handleDownload = () => {
+        if (!resolvedUrl) return;
         const link = document.createElement('a');
-        link.href = fullUrl;
+        link.href = resolvedUrl;
         link.download = `factura_${details?.referenceNumber || Date.now()}${isPdf ? '.pdf' : '.jpg'}`;
         link.target = '_blank';
         document.body.appendChild(link);
@@ -236,27 +244,31 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
 
                         <button
                             onClick={handlePrint}
-                            className="w-8 h-8 flex items-center justify-center text-slate-300 hover:text-primary-400 hover:bg-slate-800 rounded-md transition-colors cursor-pointer shrink-0"
+                            disabled={!resolvedUrl}
+                            className="w-8 h-8 flex items-center justify-center text-slate-300 hover:text-primary-400 hover:bg-slate-800 rounded-md transition-colors cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
                             title="Imprimir Factura"
                         >
                             <Printer size={15} />
                         </button>
                         <button
                             onClick={handleDownload}
-                            className="w-8 h-8 flex items-center justify-center text-slate-300 hover:text-emerald-400 hover:bg-slate-800 rounded-md transition-colors cursor-pointer shrink-0"
+                            disabled={!resolvedUrl}
+                            className="w-8 h-8 flex items-center justify-center text-slate-300 hover:text-emerald-400 hover:bg-slate-800 rounded-md transition-colors cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
                             title="Descargar Factura"
                         >
                             <Download size={15} />
                         </button>
-                        <a
-                            href={fullUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="w-8 h-8 flex items-center justify-center text-slate-300 hover:text-cyan-400 hover:bg-slate-800 rounded-md transition-colors shrink-0"
-                            title="Abrir original en pestaña nueva"
-                        >
-                            <ExternalLink size={15} />
-                        </a>
+                        {resolvedUrl && (
+                            <a
+                                href={resolvedUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="w-8 h-8 flex items-center justify-center text-slate-300 hover:text-cyan-400 hover:bg-slate-800 rounded-md transition-colors shrink-0"
+                                title="Abrir original en pestaña nueva"
+                            >
+                                <ExternalLink size={15} />
+                            </a>
+                        )}
                         <button
                             onClick={() => setIsFullscreen(!isFullscreen)}
                             className="w-8 h-8 items-center justify-center text-slate-300 hover:text-white hover:bg-slate-800 rounded-md transition-colors cursor-pointer hidden sm:flex shrink-0"
@@ -294,23 +306,24 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
                         <div className="p-6 bg-rose-500/10 border border-rose-500/20 rounded-xl text-center space-y-2.5 max-w-md my-auto">
                             <AlertCircle size={36} className="text-rose-400 mx-auto" />
                             <h4 className="text-sm font-bold text-white">No se pudo cargar el archivo</h4>
-                            <p className="text-xs text-slate-400">Verifica que el documento digital se encuentre disponible en el servidor.</p>
-                            <a 
-                                href={fullUrl} 
-                                target="_blank" 
-                                rel="noreferrer" 
-                                className="inline-block px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-lg shadow-sm mt-1 transition-colors"
+                            <p className="text-xs text-slate-400">{fetchError || 'Verifica que el documento digital se encuentre disponible en el servidor.'}</p>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setMediaRenderError(false);
+                                    reload();
+                                }}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-lg shadow-sm mt-1 transition-colors cursor-pointer"
                             >
-                                Intentar Descarga Directa
-                            </a>
+                                <RefreshCw size={13} /> Reintentar
+                            </button>
                         </div>
-                    ) : isPdf ? (
+                    ) : !resolvedUrl ? null : isPdf ? (
                         <iframe 
-                            src={`${fullUrl}#toolbar=1&navpanes=0`} 
+                            src={`${resolvedUrl}#toolbar=1&navpanes=0`} 
                             className="w-full h-full border-none rounded-xl bg-white"
                             title="Factura PDF"
-                            onLoad={() => setIsLoading(false)}
-                            onError={() => { setIsLoading(false); setHasError(true); }}
+                            onError={() => setMediaRenderError(true)}
                         />
                     ) : (
                         <div 
@@ -321,15 +334,14 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
                             }}
                         >
                             <img
-                                src={fullUrl}
+                                src={resolvedUrl}
                                 alt="Factura Digitalizada"
                                 className={`rounded-xl shadow-2xl border border-white/10 transition-all ${
                                     fitMode === 'width'
                                         ? 'w-full max-w-2xl h-auto object-contain'
                                         : 'max-w-full max-h-[80vh] object-contain'
                                 }`}
-                                onLoad={() => setIsLoading(false)}
-                                onError={() => { setIsLoading(false); setHasError(true); }}
+                                onError={() => setMediaRenderError(true)}
                                 draggable={false}
                             />
                         </div>

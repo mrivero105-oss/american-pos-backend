@@ -1,10 +1,10 @@
 {
-  "version": "24.4.1.1795846053",
-  "buildTime": "2026-11-28T06:09:01.900Z",
+  "version": "24.4.1.1795963784",
+  "buildTime": "2026-11-29T14:50:04.871Z",
   "bundleUrl": "/dist.zip",
-  "checksum": "76b1739a70fdc3926a95c39000a4eb767437d983a92eb8a9f8032f7cbc9582fc",
-  "otaSignature": "PHKdfqLVMSVjiBKi64aGtQf/uCcwspFGuoEAu9hqA/Yo3H/eu6c97JLeV+k85nh2NePV9ekDpC+PvcuJmxY552MxS8L9nxXflajmPq0oDieo8nJrNjTZ/Ueiui3/2O7LeeGDf4xInXBjLS9D6e0m20qrAzdvKPSFAQ2dLqQrn3obSYeEBFd1tgGXFdt5u1N0UjRxUXvYgKwVHup0+f222FUBCn6lBu/lJiZTK5uGK2VI/eNnUDTXNHT0NWNqn5PqUUmblp92d1fJ0yRnwlwR+KiZmXvGcEFnsvfwtmo8LDjCkd4/HEKORbXsmiOh+lJLh/JYTwbXQRkV8uuAMTa6ow==",
-  "otaManifestSignature": "GSea5pGnpgXPwxlRR65Yq+YPRbfgukFaB9uSHhUZGm0UoSL6GTqCyfs4LoMb8F3cwIAB9bl7bkj4e0nA6j7lenGb9XouVafRoQNRYj01FxyRN5Cjhpx40Lm1hEs3dAoauWbcd5I9sOdVV/zDydNPPnJF8VorzMtcRbMNWMuYAIOy4G8t0wvlu3QBzgloPVNZ2RrnZcvZ64hUxnfUQ4o8e3cn/3qVAp8eJV5+9MkU/X6LZRq0MCDDOjKljsJRjzbMAGWBLJQQ/yrifJ6Jxcpu4TXeUL4xz+umcmch8gPM6FP52unsqLqQK7ZVWvTbcjTi24BJk/6/7RIfd6+NM2YgBw==",
+  "checksum": "d4181266be3189dee9de1da93ca17bee2909c4d94e1e602b0d310f053314965d",
+  "otaSignature": "XWVSxijfdVGjH8jJ1EejWD83s4+3TxKtyNmKEMPriA1Jg1RMUlibRlJyqEYHF+ClTyitpeHWDt2dwxJVR9XFnDy9RayEgkWJufCqjct35/yKqAMx9Q5nFSpyUOVvKgAg3TIVFHJZqY4NSgk+sgKsXQc2V1ZdaxaymEIAY3PGZl1Bx846D9zGFY5xDYaVvFK0g3m2p367xEqj5Yym3A5dwK6xP7R7lweewjb7YqiZxWlNnOhaFGROm4QRSwXE+dfkpCLQo67M4YlkZQSWKTi+glqlKKKFShRF02RqUpSLrcO1FUBjDA9+Ninl0ofar7i5f4nTgxRJcUgFkypeXbU2fg==",
+  "otaManifestSignature": "XObX+DKFmzZvid8acT7K+qCbFeiDXKTM+nmcZbuIMo+XSCbwZ0SdyEzSLTba0G+ZevYUuthVOI96D/Di8FBjHk5YsrWfQi8t7RmMnhnFBopqYXfm6Su6ENUW+GFe8ToCmgL/7wSIhsm1CqYNFZeD4c3NMdpBVPK0Ikcg2XMnB7ooDUuj/znd85AB391B7S9R76rZxuwLUIArAadb3hjyUmbuqMAV3pgX/rIsRVpEyr6RTdvD/grBehd1bQUgPIR6h7Y/6zQleE4dOzI8QylAZhG0JWfZPKTnNR+JLZrlhxXsfxhUN7DKOXLDA3BJsTpaCLlLGLJzd7HeBmrbh5p05A==",
   "otaSignatureAlg": "RSA-SHA256",
   "apkUrl": "/Isaac-POS-Mobile.apk"
 }

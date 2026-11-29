@@ -23,7 +23,7 @@ import {
 import toast from 'react-hot-toast';
 import api from '../services/api';
 import BaseModal from './BaseModal';
-import { getInvoiceUrl } from '../utils/imageUtils';
+import useAuthenticatedInvoiceUrl from '../hooks/useAuthenticatedInvoiceUrl';
 import { isDollarOnlyCountry } from '../utils/format';
 import CameraScanModal from './CameraScanModal';
 import HardwareScannerModal from './HardwareScannerModal';
@@ -53,6 +53,13 @@ export default function OrderReceptionModal({
     const [isReconciling, setIsReconciling] = useState(false);
     const [reconciliationBanner, setReconciliationBanner] = useState(null);
     const fileInputRef = useRef(null);
+    const {
+        resolvedUrl: previewInvoiceUrl,
+        loading: previewInvoiceLoading,
+        error: previewInvoiceError,
+        isPdf: isPreviewPdf,
+        reload: reloadPreviewInvoice
+    } = useAuthenticatedInvoiceUrl(invoiceUrl, Boolean(isOpen && isPreviewInvoiceOpen && invoiceUrl));
 
     const loadOrderItemsWithProductData = useCallback(async () => {
         if (!order) return;
@@ -971,10 +978,23 @@ export default function OrderReceptionModal({
                             </button>
                         </div>
                         <div className="flex-1 p-3 sm:p-4 overflow-auto flex items-center justify-center bg-black/40 min-h-0">
-                            {invoiceUrl.toLowerCase().endsWith('.pdf') ? (
-                                <iframe src={getInvoiceUrl(invoiceUrl)} className="w-full h-full min-h-[50vh] rounded-xl border-none" title="Factura PDF" />
+                            {previewInvoiceLoading ? (
+                                <span className="text-xs font-semibold text-slate-300 uppercase tracking-wider py-8">Cargando factura...</span>
+                            ) : previewInvoiceError ? (
+                                <div className="text-center space-y-2 py-6">
+                                    <p className="text-xs text-rose-300">{previewInvoiceError}</p>
+                                    <button
+                                        type="button"
+                                        onClick={reloadPreviewInvoice}
+                                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                                    >
+                                        Reintentar
+                                    </button>
+                                </div>
+                            ) : !previewInvoiceUrl ? null : isPreviewPdf ? (
+                                <iframe src={previewInvoiceUrl} className="w-full h-full min-h-[50vh] rounded-xl border-none bg-white" title="Factura PDF" />
                             ) : (
-                                <img src={getInvoiceUrl(invoiceUrl)} alt="Factura Digitalizada" className="max-w-full max-h-full object-contain rounded-xl shadow-lg" />
+                                <img src={previewInvoiceUrl} alt="Factura Digitalizada" className="max-w-full max-h-full object-contain rounded-xl shadow-lg" />
                             )}
                         </div>
                     </div>

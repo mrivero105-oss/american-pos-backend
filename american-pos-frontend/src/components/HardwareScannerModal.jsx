@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 import api from '../services/api';
 import BaseModal from './BaseModal';
-import { getInvoiceUrl } from '../utils/imageUtils';
+import useAuthenticatedInvoiceUrl from '../hooks/useAuthenticatedInvoiceUrl';
 
 export default function HardwareScannerModal({
     isOpen,
@@ -19,6 +19,10 @@ export default function HardwareScannerModal({
     const [isScanning, setIsScanning] = useState(false);
     const [scannedResult, setScannedResult] = useState(null);
     const [errorMsg, setErrorMsg] = useState('');
+    const {
+        resolvedUrl: scannedPreviewUrl,
+        loading: loadingPreview
+    } = useAuthenticatedInvoiceUrl(scannedResult?.invoiceUrl, Boolean(isOpen && scannedResult?.invoiceUrl));
 
     useEffect(() => {
         if (isOpen) {
@@ -162,12 +166,16 @@ export default function HardwareScannerModal({
                                 exit={{ opacity: 0 }}
                                 className="flex flex-col items-center w-full space-y-3"
                             >
-                                <div className="relative max-h-[220px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-sm bg-black/40">
-                                    <img
-                                        src={getInvoiceUrl(scannedResult.invoiceUrl)}
-                                        alt="Factura Escaneada"
-                                        className="max-h-[220px] object-contain"
-                                    />
+                                <div className="relative min-h-[140px] max-h-[220px] min-w-[200px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-sm bg-black/40 flex items-center justify-center">
+                                    {loadingPreview || !scannedPreviewUrl ? (
+                                        <span className="text-xs text-slate-300 px-4 py-6">Cargando vista previa...</span>
+                                    ) : (
+                                        <img
+                                            src={scannedPreviewUrl}
+                                            alt="Factura Escaneada"
+                                            className="max-h-[220px] object-contain"
+                                        />
+                                    )}
                                     <div className="absolute top-2 right-2 bg-emerald-600 text-white px-2 py-0.5 rounded text-[10px] font-semibold flex items-center gap-1 shadow-sm">
                                         <CheckCircle2 size={12} /> Escaneado OK
                                     </div>

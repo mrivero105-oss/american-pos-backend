@@ -523,19 +523,48 @@ function createWindow(serverPort) {
         mainWindow.setMenuBarVisibility(false);
     }
 
-    // Cargar el splash screen oscuro de inmediato (0.1s response time) y cambiar al servidor HTTP al estar listo
+    // Cargar el splash screen oscuro de inmediato (0.1s response time) y cambiar al servidor HTTP al estar listo.
+    // Se inyecta vía data:text/html desde fs.readFileSync (compatible con Electron 45 + Fuse grantFileProtocolExtraPrivileges=false
+    // para evitar ERR_FILE_NOT_FOUND al abrir file://.../app.asar/public/splash.html).
     const indexPath = path.join(__dirname, 'public', 'index.html');
     const splashFile = path.join(__dirname, 'public', 'splash.html');
 
+    const loadSplashViaDataUrl = (filePath) => {
+        try {
+            let html = fs.readFileSync(filePath, 'utf8');
+            const publicDir = path.dirname(filePath);
+            const logoCandidates = ['isaac-logo-horizontal-dark.png', 'isaac-emblem-dark.png', 'isaac-emblem.png'];
+            for (const logoName of logoCandidates) {
+                const candidatePath = path.join(publicDir, logoName);
+                if (fs.existsSync(candidatePath)) {
+                    const b64 = fs.readFileSync(candidatePath).toString('base64');
+                    html = html.replace(/src="isaac-logo-horizontal-dark\.png"/g, `src="data:image/png;base64,${b64}"`);
+                    break;
+                }
+            }
+            html = html
+                .replace(/<link[^>]+href="favicon\.ico"[^>]*>/gi, '')
+                .replace(/<link[^>]+href="assets\/icon\.png"[^>]*>/gi, '');
+            return mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch((err) => {
+                if (err && err.code !== 'ERR_ABORTED') {
+                    log(`[Splash] Aviso cargando splash inline: ${err.message}`);
+                }
+            });
+        } catch (splashErr) {
+            log(`[Splash] No se pudo leer splash.html para carga inline: ${splashErr.message}`);
+            return null;
+        }
+    };
+
     if (serverPort) {
         const url = `http://localhost:${serverPort}`;
-        mainWindow.loadURL(url, { extraHeaders: 'pragma: no-cache\n' });
+        mainWindow.loadURL(url, { extraHeaders: 'pragma: no-cache\n' }).catch(() => {});
     } else if (fs.existsSync(splashFile)) {
-        mainWindow.loadFile(splashFile);
+        loadSplashViaDataUrl(splashFile);
     } else if (fs.existsSync(indexPath)) {
-        mainWindow.loadFile(indexPath);
+        mainWindow.loadFile(indexPath).catch(() => {});
     } else {
-        mainWindow.loadURL('http://localhost:3005', { extraHeaders: 'pragma: no-cache\n' });
+        mainWindow.loadURL('http://localhost:3005', { extraHeaders: 'pragma: no-cache\n' }).catch(() => {});
     }
 
     mainWindow.webContents.on('did-finish-load', () => {
