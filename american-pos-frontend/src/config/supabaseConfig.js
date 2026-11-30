@@ -10,6 +10,7 @@
  */
 
 const RUNTIME_CLOUD_STORAGE_KEY = 'isaac_pos_runtime_cloud_config';
+const PAIRED_SERVER_FP_STORAGE_KEY = 'isaac_pos_paired_server_fingerprint';
 
 const BUILD_SUPABASE_URL = String(import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const BUILD_SUPABASE_ANON_KEY = String(import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
@@ -28,6 +29,15 @@ function normalizeOrigin(rawUrl) {
     return clean;
 }
 
+function getPairedFingerprintSafe() {
+    if (typeof localStorage === 'undefined') return '';
+    try {
+        return String(localStorage.getItem(PAIRED_SERVER_FP_STORAGE_KEY) || '').trim();
+    } catch {
+        return '';
+    }
+}
+
 function hydrateRuntimeCloudConfig() {
     if (runtimeHydrated) return runtimeCloudConfig;
     runtimeHydrated = true;
@@ -43,6 +53,7 @@ function hydrateRuntimeCloudConfig() {
                 anonKey: String(parsed.anonKey || '').trim(),
                 branchId: String(parsed.branchId || 'principal').trim() || 'principal',
                 serverOrigin: normalizeOrigin(parsed.serverOrigin || ''),
+                serverFingerprint: String(parsed.serverFingerprint || '').trim(),
                 updatedAt: Number(parsed.updatedAt) || 0
             };
         }
@@ -73,12 +84,19 @@ export function getRuntimeCloudConfig() {
     return hydrateRuntimeCloudConfig();
 }
 
-export function setRuntimeCloudConfig(config, serverOrigin = '') {
+export function setRuntimeCloudConfig(config, serverOrigin = '', serverFingerprint = '') {
     const normalizedOrigin = normalizeOrigin(serverOrigin);
     const prev = hydrateRuntimeCloudConfig();
     const cleanUrl = String(config?.supabaseUrl || '').trim().replace(/\/+$/, '');
     const cleanAnon = String(config?.anonKey || '').trim();
     const configured = Boolean(config?.configured !== false && cleanUrl && cleanAnon);
+    const cleanFp = String(
+        serverFingerprint ||
+        config?.serverFingerprint ||
+        getPairedFingerprintSafe() ||
+        prev?.serverFingerprint ||
+        ''
+    ).trim();
 
     const next = {
         configured,
@@ -86,6 +104,7 @@ export function setRuntimeCloudConfig(config, serverOrigin = '') {
         anonKey: configured ? cleanAnon : '',
         branchId: String(config?.branchId || 'principal').trim() || 'principal',
         serverOrigin: normalizedOrigin || prev?.serverOrigin || '',
+        serverFingerprint: cleanFp,
         updatedAt: Date.now()
     };
 
@@ -95,7 +114,8 @@ export function setRuntimeCloudConfig(config, serverOrigin = '') {
         prev.supabaseUrl !== next.supabaseUrl ||
         prev.anonKey !== next.anonKey ||
         prev.branchId !== next.branchId ||
-        prev.serverOrigin !== next.serverOrigin;
+        prev.serverOrigin !== next.serverOrigin ||
+        prev.serverFingerprint !== next.serverFingerprint;
 
     runtimeCloudConfig = next;
     runtimeHydrated = true;
@@ -122,6 +142,7 @@ export function clearRuntimeCloudConfig() {
         anonKey: '',
         branchId: 'principal',
         serverOrigin: '',
+        serverFingerprint: '',
         updatedAt: Date.now()
     };
     runtimeHydrated = true;
@@ -148,18 +169,24 @@ export function subscribeCloudConfigChange(listener) {
 
 /**
  * Descubre en tiempo de ejecución la configuración Supabase pública (URL + Anon Key)
- * del servidor PC conectado actualmente. Si el servidor no tiene nube configurada,
- * desactiva el acceso Supabase para garantizar aislamiento total entre clientes.
+ * del servidor PC conectado actualmente. Preserva la configuración al cambiar entre
+ * LAN y Tailscale Funnel de la misma PC (mismo serverFingerprint) y purga únicamente
+ * cuando cambia el comercio/fingerprint.
  */
-export async function syncRuntimeCloudConfigFromServer(serverBaseUrl) {
+export async function syncRuntimeCloudConfigFromServer(serverBaseUrl, options = {}) {
     const origin = normalizeOrigin(serverBaseUrl);
     if (!origin || typeof fetch !== 'function') {
         return getRuntimeCloudConfig();
     }
 
     const prev = hydrateRuntimeCloudConfig();
-    if (prev?.serverOrigin && prev.serverOrigin !== origin) {
-        // Cambio de servidor/local: purgar inmediatamente la nube del comercio anterior
+    const activeFp = String(options.serverFingerprint || getPairedFingerprintSafe() || '').trim();
+    const prevFp = String(prev?.serverFingerprint || '').trim();
+    const sameServerByFingerprint = Boolean(activeFp && prevFp && activeFp === prevFp);
+    const differentServerByFingerprint = Boolean(activeFp && prevFp && activeFp !== prevFp);
+
+    if (differentServerByFingerprint || (options.forcePurgeOnOriginChange && prev?.serverOrigin && prev.serverOrigin !== origin && !sameServerByFingerprint)) {
+        // Cambio real de servidor/comercio: purgar inmediatamente la nube del comercio anterior
         clearRuntimeCloudConfig();
     }
 
@@ -172,7 +199,10 @@ export async function syncRuntimeCloudConfigFromServer(serverBaseUrl) {
         }
         const headers = {};
         try {
-            const token = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('auth_token') : null;
+            let token = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('auth_token') : null;
+            if (!token && typeof window !== 'undefined' && typeof window.__ISAAC_ACTIVE_JWT__ === 'string') {
+                token = window.__ISAAC_ACTIVE_JWT__;
+            }
             if (token) {
                 headers.Authorization = `Bearer ${token}`;
             }
@@ -189,10 +219,10 @@ export async function syncRuntimeCloudConfigFromServer(serverBaseUrl) {
 
         const data = await res.json();
         if (data && typeof data === 'object' && typeof data.configured === 'boolean') {
-            return setRuntimeCloudConfig(data, origin);
+            return setRuntimeCloudConfig(data, origin, data.serverFingerprint || activeFp);
         }
     } catch {
-        // Si la PC está offline, conservar caché local del mismo serverOrigin para operación 24/7
+        // Si la PC está offline o se cambió LAN <-> Funnel de la misma PC, conservar caché local
     } finally {
         if (timeoutId) clearTimeout(timeoutId);
     }

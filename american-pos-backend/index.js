@@ -909,6 +909,8 @@ const startServer = (ports, userDataPath = null) => {
                 };
             };
 
+            app.set('serverFingerprint', getServerIdentityMetadata().serverFingerprint);
+
             app.get('/hello', (req, res) => {
                 const meta = getServerIdentityMetadata();
                 if (!isPrivateLanClient(req)) {

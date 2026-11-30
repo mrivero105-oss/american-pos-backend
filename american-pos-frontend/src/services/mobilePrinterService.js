@@ -275,9 +275,14 @@ class MobilePrinterService {
     }
 
     /**
-     * Print via Android RawBT intent (CP858 Base64, no deprecated unescape())
+     * Print via Android RawBT intent (solo en navegador web Android; bloqueado en Capacitor WebView
+     * donde redirigir window.location.href a rawbt: rompe la pantalla con ERR_UNKNOWN_URL_SCHEME).
      */
     printRawBT(escPosData) {
+        if (this.isNativePlatform()) {
+            console.warn('[MobilePrinter] RawBT URI deshabilitado en Capacitor nativo para evitar ERR_UNKNOWN_URL_SCHEME.');
+            return false;
+        }
         const bytes = this.toEscPosBytes(escPosData);
         const base64 = this.toBase64(bytes);
         const rawbtUrl = `rawbt:data:base64,${base64}`;
@@ -336,9 +341,13 @@ class MobilePrinterService {
             }
         }
 
-        // 4. Android RawBT
-        if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
+        // 4. Android RawBT (solo fuera de Capacitor nativo)
+        if (!this.isNativePlatform() && typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
             return this.printRawBT(bytes);
+        }
+
+        if (this.isNativePlatform()) {
+            throw new Error('No hay impresora térmica Bluetooth o de red configurada en Ajustes.');
         }
 
         // 5. Fallback silencioso por Iframe con texto monoespaciado
@@ -384,9 +393,9 @@ class MobilePrinterService {
                     console.error('[MobilePrinter] Error triggering print:', e);
                 }
                 setTimeout(() => {
-                    if (iframe.parentNode) {
-                        iframe.parentNode.removeChild(iframe);
-                    }
+                    try {
+                        iframe.remove();
+                    } catch { /* nodo ya desprendido */ }
                     resolve(true);
                 }, 1000);
             }, 300);
@@ -511,7 +520,7 @@ class MobilePrinterService {
         // 4. Check selected print mode
         const mobileMode = businessSettings?.mobilePrintMode || localStorage.getItem('pos_mobile_print_mode') || 'BLUETOOTH';
 
-        if (mobileMode === 'RAWBT') {
+        if (mobileMode === 'RAWBT' && !this.isNativePlatform()) {
             return this.printRawBT(escPosContent);
         }
 
@@ -519,11 +528,16 @@ class MobilePrinterService {
             try {
                 return await this.printBluetooth(escPosContent, { allowConnectPrompt: !_fromSpooler });
             } catch (err) {
-                console.warn('[MobilePrinter] Bluetooth print error, falling back to RawBT/Iframe:', err);
-                if (/Android/i.test(navigator.userAgent)) {
+                console.warn('[MobilePrinter] Bluetooth print error:', err);
+                if (!this.isNativePlatform() && /Android/i.test(navigator.userAgent)) {
                     return this.printRawBT(escPosContent);
                 }
             }
+        }
+
+        // En Capacitor nativo sin impresora BT/LAN configurada, nunca abrir printIframe/rawbt destructivo
+        if (this.isNativePlatform()) {
+            return false;
         }
 
         // 5. Default Fallback: Silent Iframe

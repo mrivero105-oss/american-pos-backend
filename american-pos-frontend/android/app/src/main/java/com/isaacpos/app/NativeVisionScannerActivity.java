@@ -305,8 +305,11 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
     }
 
     private void finishWithResult(boolean fallbackToWeb, String fallbackReason) {
-        if (!closing.compareAndSet(false, true) && !isFinishing()) {
-            // Ya en cierre pero aún no se llamó finish()
+        if (!closing.compareAndSet(false, true)) {
+            if (!isFinishing()) {
+                finish();
+            }
+            return;
         }
         Intent data = new Intent();
         data.putStringArrayListExtra(RESULT_BARCODES, scannedCodes);

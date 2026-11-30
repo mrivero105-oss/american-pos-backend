@@ -54,6 +54,7 @@ class SyncManager {
     this.retryDelay = 5000;
     this.maxRetryDelay = 60000;
     this.consecutiveFailures = 0;
+    this._autoSyncRefCount = 0;
   }
 
   canAttemptNetworkSync() {
@@ -274,7 +275,15 @@ class SyncManager {
   }
 
   startAutoSync(intervalMs = 15000) {
-    if (this.syncInterval) return () => this.stopAutoSync();
+    this._autoSyncRefCount += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.stopAutoSync({ force: false });
+    };
+
+    if (this.syncInterval) return release;
 
     window.addEventListener('online', this.handleOnlineEvent);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
@@ -286,10 +295,16 @@ class SyncManager {
         this.executeBatchSync();
       }
     }, intervalMs);
-    return () => this.stopAutoSync();
+    return release;
   }
 
-  stopAutoSync() {
+  stopAutoSync(options = {}) {
+    const force = options === true || options?.force === true;
+    if (!force && this._autoSyncRefCount > 1) {
+      this._autoSyncRefCount -= 1;
+      return;
+    }
+    this._autoSyncRefCount = 0;
     if (this.syncInterval) {
       clearInterval(this.syncInterval);
       this.syncInterval = null;
@@ -820,7 +835,7 @@ class SyncManager {
     } catch (error) {
       if (error.response && error.response.status === 401) {
         console.warn('[SyncManager] 401 Unauthorized: Sincronización pausada para proteger ventas locales en IndexedDB.');
-        this.stopAutoSync();
+        this.stopAutoSync({ force: true });
         window.dispatchEvent(new CustomEvent('auth-unauthorized', {
           detail: { reason: 'Tu sesión ha expirado mientras estabas sin conexión. Inicia sesión nuevamente para sincronizar tus ventas guardadas.' }
         }));

@@ -835,7 +835,7 @@ export function useMobileCatalogAndSync({
     window.addEventListener('offline-sales-synced', handleSyncQueueUpdated);
     window.addEventListener('sync-queue-updated', handleSyncQueueUpdated);
 
-    const primarySocket = lanSyncService.socket || socketContext?.socket || null;
+    const primarySocket = socketContext?.socket || lanSyncService.socket || null;
     if (primarySocket) {
       primarySocket.on('connect', handleConnect);
       primarySocket.on('disconnect', handleDisconnect);
@@ -858,6 +858,17 @@ export function useMobileCatalogAndSync({
             showToast('⚡ Tasa oficial actualizada: Bs. ' + data.rate.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
           }
           return data.rate;
+        });
+      }
+      if (data?.euroRate > 0 || data?.binanceRate > 0) {
+        setBusinessInfo((prev) => {
+          const next = {
+            ...prev,
+            ...(data.euroRate > 0 ? { euroRate: Number(data.euroRate) } : {}),
+            ...(data.binanceRate > 0 ? { binanceRate: Number(data.binanceRate) } : {})
+          };
+          try { localStorage.setItem('pos_cached_business_info', JSON.stringify(next)); } catch { /* noop */ }
+          return next;
         });
       }
     });

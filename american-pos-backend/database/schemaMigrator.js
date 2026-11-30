@@ -6,7 +6,7 @@
  * estadísticas extendidas e índices B-Tree/GIN.
  */
 
-const TARGET_SCHEMA_VERSION = 240416;
+const TARGET_SCHEMA_VERSION = 240417;
 const POST_CONNECT_SCHEMA_MARKER = `post_connect:${TARGET_SCHEMA_VERSION}`;
 
 // Conservado por compatibilidad de exportación; el esquema en PostgreSQL se gestiona vía runPostConnectMigrations
@@ -264,6 +264,7 @@ async function canUsePostConnectFastPath(sequelize, marker) {
                     AND to_regclass('public."DailyRegisterSequences"') IS NOT NULL
                     AND to_regclass('public."BusinessSettings"') IS NOT NULL
                     AND to_regclass('public."IdempotencyKeys"') IS NOT NULL
+                    AND to_regclass('public."ProductTombstones"') IS NOT NULL
                     AND to_regclass('public."product_presentaciones"') IS NOT NULL
                     AND to_regclass('public.mv_daily_sales_summary') IS NOT NULL) AS has_objects,
                 EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'isaac_app') AS has_role,
@@ -572,6 +573,18 @@ async function runPostConnectMigrations(sequelize, options = {}) {
                     "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     PRIMARY KEY ("companyId", "idempotencyKey")
                 );
+            `);
+            await sequelize.query(`
+                CREATE TABLE IF NOT EXISTS "ProductTombstones" (
+                    "companyId" VARCHAR(64) NOT NULL,
+                    "productId" VARCHAR(128) NOT NULL,
+                    "deletedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY ("companyId", "productId")
+                );
+            `);
+            await sequelize.query(`
+                CREATE INDEX IF NOT EXISTS idx_product_tombstones_company_deleted
+                ON "ProductTombstones"("companyId", "deletedAt");
             `);
         } catch (bsErr) {
             console.warn('[Schema] Warning ensuring BusinessSettings / IdempotencyKeys tables:', bsErr.message);

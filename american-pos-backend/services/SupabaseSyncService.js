@@ -640,8 +640,10 @@ class SupabaseSyncService {
             const companyKey = normalizeCompanyId(process.env.COMPANY_ID || '2');
             const comp = getUserSettings(settings, companyKey) || {};
             const rate = Number(comp.exchangeRate) > 0 ? Number(comp.exchangeRate) : 1.0;
+            const euroRate = Number(comp.euroRate) > 0 ? Number(comp.euroRate) : 0;
+            const binanceRate = Number(comp.binanceRate) > 0 ? Number(comp.binanceRate) : 0;
 
-            const payload = {
+            const basePayload = {
                 id: 'general',
                 tasa_cambio: rate,
                 ultima_actualizacion_tasa: comp.lastRateSyncAt || new Date().toISOString(),
@@ -653,9 +655,18 @@ class SupabaseSyncService {
                 igtf_porcentaje: Number(comp.taxConfig?.igtfRate ?? 3.0),
                 actualizado_el: new Date().toISOString()
             };
+            const payload = this._supportsExtendedCloudRates !== false
+                ? {
+                    ...basePayload,
+                    ...(euroRate > 0 ? { tasa_euro: euroRate } : {}),
+                    ...(binanceRate > 0 ? { tasa_binance: binanceRate } : {})
+                }
+                : basePayload;
 
             const configSignature = JSON.stringify([
                 payload.tasa_cambio,
+                euroRate,
+                binanceRate,
                 payload.nombre_negocio,
                 payload.rif_cedula,
                 payload.direccion,
@@ -669,9 +680,9 @@ class SupabaseSyncService {
                 return;
             }
 
-            await axios.post(
+            const postConfig = (bodyObj) => axios.post(
                 `${this.supabaseUrl}/rest/v1/cloud_configuracion`,
-                [payload],
+                [bodyObj],
                 {
                     headers: {
                         'apikey': this.serviceKey,
@@ -682,6 +693,19 @@ class SupabaseSyncService {
                     timeout: 15000
                 }
             );
+
+            try {
+                await postConfig(payload);
+            } catch (postErr) {
+                const errCode = postErr?.response?.data?.code || '';
+                const errMsg = String(postErr?.response?.data?.message || postErr?.message || '');
+                if (this._supportsExtendedCloudRates !== false && (errCode === 'PGRST204' || /tasa_euro|tasa_binance/i.test(errMsg))) {
+                    this._supportsExtendedCloudRates = false;
+                    await postConfig(basePayload);
+                } else {
+                    throw postErr;
+                }
+            }
             this._lastSyncedRate = rate;
             this._lastConfigSignature = configSignature;
             this._lastConfigSync = Date.now();

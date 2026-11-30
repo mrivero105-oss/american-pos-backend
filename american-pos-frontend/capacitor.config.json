@@ -17,6 +17,7 @@
       "autoUpdate": false,
       "httpsOnly": false,
       "resetWhenUpdate": true,
+      "appReadyTimeout": 20000,
       "statsUrl": ""
     }
   }

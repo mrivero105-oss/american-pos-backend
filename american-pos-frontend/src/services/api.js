@@ -505,7 +505,90 @@ export const scanLocalSubnetServers = async (progressCb = null, onFound = null) 
     return discovered;
 };
 
-// Automatic LAN/WiFi Server Discovery - Smart & Throttled
+// Detect active network transport (Wi-Fi / Ethernet vs 4G/5G Cellular) for instant failover
+export const detectActiveNetworkTransport = async () => {
+    try {
+        if (typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform() && typeof PosNativeHardware?.getNetworkInfo === 'function') {
+            const net = await PosNativeHardware.getNetworkInfo();
+            if (net && typeof net === 'object') {
+                const transportType = String(net.transportType || '').toLowerCase();
+                return {
+                    ...net,
+                    transportType: transportType || (net.subnet ? 'wifi' : 'unknown'),
+                    isCellular: Boolean(net.isCellular || transportType === 'cellular'),
+                    isWifi: Boolean(net.isWifi || transportType === 'wifi' || transportType === 'ethernet')
+                };
+            }
+        }
+    } catch {
+        // Fallback a navigator.connection
+    }
+    try {
+        const conn = typeof navigator !== 'undefined' ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection) : null;
+        const connType = String(conn?.type || '').toLowerCase();
+        if (connType === 'cellular') {
+            return { transportType: 'cellular', isCellular: true, isWifi: false };
+        }
+        if (connType === 'wifi' || connType === 'ethernet') {
+            return { transportType: connType, isCellular: false, isWifi: true };
+        }
+    } catch {
+        // Navegador sin NetworkInformation API
+    }
+    return { transportType: 'unknown', isCellular: false, isWifi: false };
+};
+
+// Fast failback probe: cuando el móvil está operando vía Tailscale Funnel y vuelve al Wi-Fi del local
+let lastLanFailbackProbeAt = 0;
+export const probeLanFailbackIfWifi = async () => {
+    if (isDiscovering) return null;
+    const now = Date.now();
+    if (now - lastLanFailbackProbeAt < 5000) return null;
+    const currentUrl = api.defaults.baseURL || getBaseUrl();
+    const savedLanRaw = getSavedLanServerIp();
+    const savedLanUrl = savedLanRaw ? formatServerUrl(savedLanRaw) : '';
+    if (!savedLanUrl || !currentUrl || !isRemotePublicUrl(currentUrl) || savedLanUrl === currentUrl) {
+        return null;
+    }
+    lastLanFailbackProbeAt = now;
+    try {
+        const net = await detectActiveNetworkTransport();
+        if (net.isCellular && !net.isWifi) {
+            return null;
+        }
+        const currentRole = typeof localStorage !== 'undefined' ? (localStorage.getItem('isaac_pos_node_role') || 'client') : 'client';
+        const lanBackOnline = await checkServerHealth(savedLanUrl, {
+            requireMasterHost: currentRole === 'client',
+            verifyPairedFingerprint: true,
+            timeoutMs: 900
+        });
+        if (lanBackOnline) {
+            updateApiBaseUrl(savedLanUrl, { preserveLanIp: true });
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('server-discovered', { detail: { url: savedLanUrl, via: 'lan_return' } }));
+            }
+            return savedLanUrl;
+        }
+    } catch {
+        // Seguir en Funnel
+    }
+    return null;
+};
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('online', () => {
+        probeLanFailbackIfWifi().catch(() => {});
+    });
+    if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                probeLanFailbackIfWifi().catch(() => {});
+            }
+        });
+    }
+}
+
+// Automatic LAN/WiFi Server Discovery - Smart, Transport-Aware & Throttled
 let isDiscovering = false;
 export const autoDiscoverServer = async () => {
     if (isDiscovering) return null;
@@ -521,11 +604,38 @@ export const autoDiscoverServer = async () => {
     isDiscovering = true;
 
     try {
-        // 0. Si estamos apuntando a la URL remota (Tailscale Funnel) pero la IP LAN local del negocio vuelve a estar disponible,
-        //    volver automáticamente a LAN (0 ms, funciona aunque caiga Internet del local).
         const currentUrl = api.defaults.baseURL || getBaseUrl();
         const savedLanRaw = getSavedLanServerIp();
         const savedLanUrl = savedLanRaw ? formatServerUrl(savedLanRaw) : '';
+        const remoteUrl = getRemoteServerUrl();
+        const netInfo = await detectActiveNetworkTransport();
+
+        // 0a. FAST-PATH 4G/5G CELLULAR (< 1.5s):
+        // En datos móviles puros jamás desperdiciar 13–20s escaneando UDP ni 20 IPs LAN RFC1918;
+        // saltar directo al URL remoto HTTPS (Tailscale Funnel) emparejado.
+        if (netInfo.isCellular && !netInfo.isWifi) {
+            const targetRemote = remoteUrl || (currentUrl && isRemotePublicUrl(currentUrl) ? currentUrl : '');
+            if (targetRemote) {
+                const remoteHealthy = await checkServerHealth(targetRemote, {
+                    requireMasterHost: currentRole === 'client',
+                    verifyPairedFingerprint: true,
+                    timeoutMs: 4500
+                });
+                if (remoteHealthy) {
+                    if (targetRemote !== currentUrl) {
+                        updateApiBaseUrl(targetRemote, { preserveLanIp: true });
+                        window.dispatchEvent(new CustomEvent('server-discovered', { detail: { url: targetRemote, via: 'cellular_funnel_fastpath' } }));
+                    }
+                    isDiscovering = false;
+                    return targetRemote;
+                }
+            }
+            isDiscovering = false;
+            return null;
+        }
+
+        // 0b. FAILBACK A LAN: Si estamos apuntando a la URL remota (Tailscale Funnel) pero la IP LAN local
+        //     del negocio vuelve a estar disponible en Wi-Fi, volver automáticamente a LAN (<30 ms).
         if (savedLanUrl && currentUrl && isRemotePublicUrl(currentUrl) && savedLanUrl !== currentUrl) {
             const lanBackOnline = await checkServerHealth(savedLanUrl, {
                 requireMasterHost: currentRole === 'client',
@@ -547,6 +657,21 @@ export const autoDiscoverServer = async () => {
             if (isHealthy) {
                 isDiscovering = false;
                 return currentUrl;
+            }
+        }
+
+        // 1b. Si la IP LAN principal falló pero hay Funnel configurado, probar Funnel rápido ANTES de un barrido largo si no tenemos subred Wi-Fi
+        if (remoteUrl && remoteUrl !== currentUrl && !netInfo.subnet && !netInfo.isWifi) {
+            const quickRemoteHealthy = await checkServerHealth(remoteUrl, {
+                requireMasterHost: currentRole === 'client',
+                verifyPairedFingerprint: true,
+                timeoutMs: 4500
+            });
+            if (quickRemoteHealthy) {
+                updateApiBaseUrl(remoteUrl, { preserveLanIp: true });
+                window.dispatchEvent(new CustomEvent('server-discovered', { detail: { url: remoteUrl, via: 'remote_funnel_quick' } }));
+                isDiscovering = false;
+                return remoteUrl;
             }
         }
 
@@ -694,7 +819,6 @@ export const autoDiscoverServer = async () => {
         }
 
         // Fallback automático fuera del negocio (4G/5G): probar URL remota HTTPS (Tailscale Funnel)
-        const remoteUrl = getRemoteServerUrl();
         if (remoteUrl && remoteUrl !== currentUrl) {
             const remoteHealthy = await checkServerHealth(remoteUrl, {
                 requireMasterHost: currentRole === 'client',

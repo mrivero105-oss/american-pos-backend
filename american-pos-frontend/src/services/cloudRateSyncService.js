@@ -21,6 +21,8 @@ class CloudRateSyncService {
     this.heartbeatTimer = null;
     this.reconnectTimer = null;
     this.lastRate = null;
+    this.lastEuroRate = null;
+    this.lastBinanceRate = null;
     this.lastUpdatedAt = null;
     this.isChecking = false;
     this.listeners = new Set();
@@ -28,13 +30,15 @@ class CloudRateSyncService {
     this._initialized = false;
     this._activeWsUrl = '';
     this._unsubCloudConfig = null;
+    this._pollFailures = 0;
+    this._supportsExtendedColumns = true;
   }
 
   init() {
     if (this._initialized) return;
     this._initialized = true;
 
-    // 1. Cargar valor inicial desde localStorage si existe
+    // 1. Cargar valores iniciales desde localStorage si existen
     if (typeof localStorage !== 'undefined') {
       const cached = localStorage.getItem('pos_exchange_rate') || localStorage.getItem('pos_cached_exchange_rate');
       if (cached) {
@@ -43,6 +47,10 @@ class CloudRateSyncService {
           this.lastRate = parsed;
         }
       }
+      const cachedEur = parseFloat(localStorage.getItem('pos_euro_rate') || '');
+      if (!isNaN(cachedEur) && cachedEur > 0) this.lastEuroRate = cachedEur;
+      const cachedBin = parseFloat(localStorage.getItem('pos_binance_rate') || '');
+      if (!isNaN(cachedBin) && cachedBin > 0) this.lastBinanceRate = cachedBin;
       const savedDate = localStorage.getItem('pos_rate_updated_at');
       if (savedDate) this.lastUpdatedAt = savedDate;
     }
@@ -52,21 +60,31 @@ class CloudRateSyncService {
       this.reconfigureTransport();
     });
 
-    // 3. Escuchar cambios de visibilidad / foco de la app (con referencias nombradas para cleanup limpio)
+    // 3. Escuchar cambios de visibilidad / foco de la app (pausa polling en background para ahorrar batería y 4G)
     if (typeof window !== 'undefined') {
       this._onFocus = () => {
         if (hasSupabaseConfig()) this.checkRate();
       };
       this._onOnline = () => {
         if (hasSupabaseConfig()) {
+          this._pollFailures = 0;
           this.checkRate();
           this.connectRealtimeWs();
         }
       };
       this._onVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') {
+          this.stopPolling();
+          clearTimeout(this.reconnectTimer);
+          return;
+        }
         if (document.visibilityState === 'visible' && hasSupabaseConfig()) {
+          this._pollFailures = 0;
           this.checkRate();
-          if (!this.isConnected) this.connectRealtimeWs();
+          if (!this.isConnected) {
+            this.connectRealtimeWs();
+            this.startPolling();
+          }
         }
       };
       window.addEventListener('focus', this._onFocus);
@@ -171,7 +189,16 @@ class CloudRateSyncService {
           if (msg.event === 'postgres_changes' || (msg.topic && msg.topic.includes('cloud_configuracion') && msg.payload?.data)) {
             const record = msg.payload?.data?.record || msg.payload?.record || msg.payload?.new;
             if (record && record.tasa_cambio) {
-              this.applyNewRate(Number(record.tasa_cambio), record.modo_moneda, record.actualizado_el, 'websocket');
+              this.applyNewRate(
+                Number(record.tasa_cambio),
+                record.modo_moneda,
+                record.actualizado_el,
+                'websocket',
+                {
+                  euroRate: Number(record.tasa_euro ?? record.euro_rate ?? 0) || null,
+                  binanceRate: Number(record.tasa_binance ?? record.binance_rate ?? 0) || null
+                }
+              );
             } else {
               // Si el formato del payload varía, consultar de inmediato
               this.checkRate();
@@ -209,9 +236,16 @@ class CloudRateSyncService {
 
   stopPolling() {
     if (this.pollingTimer) {
-      clearInterval(this.pollingTimer);
+      clearTimeout(this.pollingTimer);
       this.pollingTimer = null;
     }
+  }
+
+  getNextPollDelayMs() {
+    const baseMs = 15000;
+    const maxMs = 120000;
+    const exp = Math.min(3, Math.max(0, this._pollFailures || 0));
+    return Math.min(maxMs, baseMs * (2 ** exp));
   }
 
   startPolling() {
@@ -219,15 +253,23 @@ class CloudRateSyncService {
       this.stopPolling();
       return;
     }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      this.stopPolling();
+      return;
+    }
     this.stopPolling();
-    // Polling ligero de respaldo cada 6 segundos solo cuando el WebSocket no está conectado
-    this.pollingTimer = setInterval(() => {
+    const delayMs = this.getNextPollDelayMs();
+    this.pollingTimer = setTimeout(async () => {
+      this.pollingTimer = null;
       if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isConnected) {
-        this.stopPolling();
         return;
       }
-      this.checkRate();
-    }, 6000);
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      await this.checkRate();
+      this.startPolling();
+    }, delayMs);
   }
 
   destroy() {
@@ -275,37 +317,64 @@ class CloudRateSyncService {
       }
 
       if (!hasSupabaseConfig()) return;
-      const res = await fetch(getSupabaseRestUrl('cloud_configuracion?id=eq.general&select=tasa_cambio,modo_moneda,actualizado_el'), {
+      const selectCols = this._supportsExtendedColumns
+        ? 'tasa_cambio,tasa_euro,tasa_binance,modo_moneda,actualizado_el'
+        : 'tasa_cambio,modo_moneda,actualizado_el';
+      let res = await fetch(getSupabaseRestUrl(`cloud_configuracion?id=eq.general&select=${selectCols}`), {
         signal,
         headers: getSupabaseHeaders()
       });
+      if (!res.ok && res.status === 400 && this._supportsExtendedColumns) {
+        // Compatibilidad con tablas Supabase legacy que aún no tienen columnas tasa_euro / tasa_binance
+        this._supportsExtendedColumns = false;
+        res = await fetch(getSupabaseRestUrl('cloud_configuracion?id=eq.general&select=tasa_cambio,modo_moneda,actualizado_el'), {
+          signal,
+          headers: getSupabaseHeaders()
+        });
+      }
       if (timeoutId) clearTimeout(timeoutId);
 
       if (res.ok) {
+        this._pollFailures = 0;
         const rows = await res.json();
         if (Array.isArray(rows) && rows.length > 0 && rows[0].tasa_cambio) {
           const cfg = rows[0];
-          this.applyNewRate(Number(cfg.tasa_cambio), cfg.modo_moneda, cfg.actualizado_el, 'http');
+          this.applyNewRate(Number(cfg.tasa_cambio), cfg.modo_moneda, cfg.actualizado_el, 'http', {
+            euroRate: Number(cfg.tasa_euro ?? cfg.euro_rate ?? 0) || null,
+            binanceRate: Number(cfg.tasa_binance ?? cfg.binance_rate ?? 0) || null
+          });
         }
+      } else {
+        this._pollFailures = Math.min(5, (this._pollFailures || 0) + 1);
       }
     } catch (_e) {
+      this._pollFailures = Math.min(5, (this._pollFailures || 0) + 1);
       // Ignorar errores transitorios de red móvil
     } finally {
       this.isChecking = false;
     }
   }
 
-  applyNewRate(newRate, mode = 'BOTH', updatedAt = null, source = 'http') {
+  applyNewRate(newRate, mode = 'BOTH', updatedAt = null, source = 'http', extraRates = {}) {
     if (!newRate || isNaN(newRate) || newRate <= 0) return;
 
-    const rateChanged = this.lastRate !== newRate;
+    const nextEuro = Number(extraRates?.euroRate) > 0 ? Number(extraRates.euroRate) : this.lastEuroRate;
+    const nextBinance = Number(extraRates?.binanceRate) > 0 ? Number(extraRates.binanceRate) : this.lastBinanceRate;
+    const rateChanged =
+      this.lastRate !== newRate ||
+      (nextEuro && nextEuro !== this.lastEuroRate) ||
+      (nextBinance && nextBinance !== this.lastBinanceRate);
     this.lastRate = newRate;
+    if (nextEuro) this.lastEuroRate = nextEuro;
+    if (nextBinance) this.lastBinanceRate = nextBinance;
     if (updatedAt) this.lastUpdatedAt = updatedAt;
 
     // Guardar en almacenamiento local persistente
     try {
       localStorage.setItem('pos_exchange_rate', String(newRate));
       localStorage.setItem('pos_cached_exchange_rate', String(newRate));
+      if (this.lastEuroRate) localStorage.setItem('pos_euro_rate', String(this.lastEuroRate));
+      if (this.lastBinanceRate) localStorage.setItem('pos_binance_rate', String(this.lastBinanceRate));
       if (mode) localStorage.setItem('pos_currency_mode', mode);
       if (this.lastUpdatedAt) localStorage.setItem('pos_rate_updated_at', this.lastUpdatedAt);
     } catch (err) {
@@ -319,6 +388,8 @@ class CloudRateSyncService {
       if (typeof window !== 'undefined') {
         const detail = {
           rate: newRate,
+          euroRate: this.lastEuroRate,
+          binanceRate: this.lastBinanceRate,
           mode: mode || 'BOTH',
           updatedAt: this.lastUpdatedAt,
           source
@@ -331,7 +402,15 @@ class CloudRateSyncService {
     // Notificar a listeners registrados directamente en el servicio
     this.listeners.forEach((fn) => {
       try {
-        fn({ rate: newRate, mode, updatedAt: this.lastUpdatedAt, rateChanged, isConnected: this.isConnected });
+        fn({
+          rate: newRate,
+          euroRate: this.lastEuroRate,
+          binanceRate: this.lastBinanceRate,
+          mode,
+          updatedAt: this.lastUpdatedAt,
+          rateChanged,
+          isConnected: this.isConnected
+        });
       } catch (err) {
         console.warn('[CloudRateSync] Error en listener de tasa:', err?.message);
       }
@@ -344,6 +423,8 @@ class CloudRateSyncService {
     try {
       listener({
         rate: this.lastRate,
+        euroRate: this.lastEuroRate,
+        binanceRate: this.lastBinanceRate,
         updatedAt: this.lastUpdatedAt,
         isConnected: this.isConnected,
         rateChanged: false

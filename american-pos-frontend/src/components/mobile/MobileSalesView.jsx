@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useRef } from 'react';
 import {
   ArrowLeft, 
   FileText, 
@@ -28,6 +28,7 @@ import localDb from '../../db/localDb';
 import { db as primaryDb } from '../../services/db';
 import mobilePrinterService from '../../services/mobilePrinterService';
 import SupervisorAuthModal from './SupervisorAuthModal';
+import { getSynchronizedIsoNow, getActiveServerFingerprint } from '../../utils/mobileResilience';
 import { VoiceMicButton } from '../../utils/voiceSearch';
 import { isDollarOnlyCountry } from '../../utils/format';
 import VirtualMobileList from './VirtualMobileList';
@@ -67,6 +68,7 @@ export default function MobileSalesView({
   const [cancelReason, setCancelReason] = useState('Error de cobro / digitación');
   const [cancelNotes, setCancelNotes] = useState('');
   const [isCancelling, setIsCancelling] = useState(false);
+  const isCancellingRef = useRef(false);
   const [isSupervisorAuthOpen, setIsSupervisorAuthOpen] = useState(false);
 
   // Rol del usuario para funciones ejecutivas
@@ -373,7 +375,8 @@ export default function MobileSalesView({
   };
 
   const executeCancelSale = async (supervisorApprovalId = null) => {
-    if (!saleToCancel) return;
+    if (!saleToCancel || isCancellingRef.current) return;
+    isCancellingRef.current = true;
     setIsCancelling(true);
 
     try {
@@ -396,7 +399,7 @@ export default function MobileSalesView({
         // Si la venta vino de un listado resumido sin SaleItems, recuperar el detalle antes de anular
         if (!Array.isArray(itemsList) || itemsList.length === 0) {
           try {
-            const detailRes = await api.get(`/sales/${saleId}`, { timeout: 5000 });
+            const detailRes = await api.get(`/sales/${saleId}`, { timeout: 6000 });
             const fetchedSale = detailRes?.data?.sale || detailRes?.data || null;
             itemsList = fetchedSale?.SaleItems || fetchedSale?.items || [];
           } catch (_fetchDetailErr) {
@@ -405,9 +408,14 @@ export default function MobileSalesView({
         }
         if (!Array.isArray(itemsList) || itemsList.length === 0) {
           showToast?.('⚠️ Conéctate al servidor PC para descargar los renglones de esta factura antes de anularla.');
-          setIsCancelling(false);
           return;
         }
+        // Preservar paymentMethods estructurado (incluyendo cash_eur y binance_usdt) para reembolso fiel
+        const structuredPayments = Array.isArray(saleToCancel.paymentMethods) && saleToCancel.paymentMethods.length > 0
+          ? saleToCancel.paymentMethods
+          : (saleToCancel.paymentMethod || saleToCancel.method || 'cash_usd');
+        const refundIdempotencyKey = `refund_${String(saleId).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+        const refundCreatedAt = getSynchronizedIsoNow();
         const payload = {
           saleId: saleToCancel.id,
           reason: `${cancelReason}${cancelNotes ? ` - ${cancelNotes}` : ''}`,
@@ -417,12 +425,16 @@ export default function MobileSalesView({
             price: item.price || item.unitPrice || 0,
             quantity: item.quantity || 1
           })),
-          paymentMethods: saleToCancel.paymentMethod || saleToCancel.method || 'Efectivo',
+          paymentMethods: structuredPayments,
+          refundedAt: refundCreatedAt,
           supervisorApprovalId
         };
 
         try {
-          await api.post('/refunds', payload, { timeout: 6000 });
+          await api.post('/refunds', payload, {
+            timeout: 10000,
+            headers: { 'Idempotency-Key': refundIdempotencyKey }
+          });
           const updated = { ...saleToCancel, status: 'refunded' };
           try {
             if (localDb && localDb.sales) await localDb.sales.put(updated);
@@ -438,18 +450,19 @@ export default function MobileSalesView({
               if (localDb && localDb.sales) await localDb.sales.put(updated);
               await primaryDb.put('sales', updated);
               await primaryDb.put('syncQueue', {
-                id: `refund_${Date.now()}_${saleId}`,
+                id: refundIdempotencyKey,
+                idempotencyKey: refundIdempotencyKey,
+                serverFingerprint: getActiveServerFingerprint() || undefined,
                 endpoint: '/refunds',
                 method: 'POST',
                 payload,
-                createdAt: new Date().toISOString()
+                createdAt: refundCreatedAt
               });
             } catch (caughtErr) { console.warn('[MobileSalesView] Error encolando operación en syncQueue:', caughtErr?.message || caughtErr); }
             onSaleCancelled?.(saleId, updated);
             showToast?.('⚡ Venta anulada offline (se sincronizará con la PC al reconectar)');
           } else {
             showToast?.(`❌ No se pudo anular: ${errMsg}`);
-            setIsCancelling(false);
             return;
           }
         }
@@ -463,6 +476,7 @@ export default function MobileSalesView({
       console.error('[Sales] Error inesperado en anulación:', err);
       showToast?.('❌ Error al procesar la anulación');
     } finally {
+      isCancellingRef.current = false;
       setIsCancelling(false);
     }
   };

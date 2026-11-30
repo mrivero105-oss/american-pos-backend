@@ -393,7 +393,7 @@ router.put('/:id', requirePermission('canCreateProducts'), validate(productUpdat
 /**
  * PATCH /:id/stock-count - Conteo físico atómico con LOCK.UPDATE y Kardex auditable
  */
-router.patch('/:id/stock-count', requirePermission(['canManageInventory', 'canCreateProducts']), validate(stockCountSchema), async (req, res) => {
+router.patch('/:id/stock-count', requirePermission(['canManageInventory', 'canCreateProducts']), require('../middleware/idempotency').idempotencyMiddleware, validate(stockCountSchema), async (req, res) => {
     const { Product, BranchStock, StockMovement, Branch } = require('../database/models');
     const { Op } = require('sequelize');
     const { sequelize } = require('../database/connection');
@@ -416,9 +416,36 @@ router.patch('/:id/stock-count', requirePermission(['canManageInventory', 'canCr
 
         const currentStock = Number(product.stockQuantity ?? product.stock ?? 0);
         const hasTarget = req.body.stockQuantity !== undefined || req.body.stock !== undefined;
-        const targetStock = hasTarget
-            ? precision.round(Math.max(0, Number(req.body.stockQuantity ?? req.body.stock)), 6)
-            : precision.round(Math.max(0, precision.add([currentStock, Number(req.body.delta || 0)])), 6);
+        const explicitDelta = req.body.stockDelta !== undefined ? req.body.stockDelta : req.body.delta;
+        const rawCountedAt = req.body.countedAt ? new Date(String(req.body.countedAt)) : null;
+        const hasValidCountedAt = rawCountedAt && !Number.isNaN(rawCountedAt.getTime()) && rawCountedAt.getTime() < (Date.now() - 1000);
+
+        let targetStock;
+        if (hasTarget && hasValidCountedAt) {
+            // Reconciliación no-destructiva: preservar ventas/entradas ocurridas en PC después de countedAt
+            const countedQty = Math.max(0, Number(req.body.stockQuantity ?? req.body.stock));
+            const laterMovements = await StockMovement.findAll({
+                where: {
+                    productId: product.id,
+                    companyId,
+                    date: { [Op.gt]: rawCountedAt.toISOString() },
+                    category: { [Op.ne]: 'conteo_fisico' }
+                },
+                attributes: ['type', 'quantity'],
+                transaction: t,
+                raw: true
+            }).catch(() => []);
+            const netLaterDelta = (laterMovements || []).reduce((acc, mv) => {
+                const qty = Math.abs(Number(mv.quantity) || 0);
+                const dir = String(mv.type || '').toUpperCase() === 'OUT' ? -qty : qty;
+                return precision.add([acc, dir]);
+            }, 0);
+            targetStock = precision.round(Math.max(0, precision.add([countedQty, netLaterDelta])), 6);
+        } else if (hasTarget) {
+            targetStock = precision.round(Math.max(0, Number(req.body.stockQuantity ?? req.body.stock)), 6);
+        } else {
+            targetStock = precision.round(Math.max(0, precision.add([currentStock, Number(explicitDelta || 0)])), 6);
+        }
         const delta = precision.round(precision.subtract(targetStock, currentStock), 6);
 
         await product.update({

@@ -27,6 +27,7 @@ import SupervisorAuthModal from './SupervisorAuthModal';
 import { useMobileKeyboardViewport } from '../../hooks/useMobileKeyboardViewport';
 import { useOfflineQueueCounts } from '../../hooks/useOfflineQueueCounts';
 import { getMobileRegisterId, getActiveMobileRegisterId } from '../../utils/terminalIdentity';
+import { getSynchronizedIsoNow, getActiveServerFingerprint } from '../../utils/mobileResilience';
 
 const PRIVILEGED_CASH_ROLES = new Set(['admin', 'superadmin', 'owner', 'dueño', 'dueno', 'master', 'supervisor']);
 const isPrivilegedCashRole = (userObj) => PRIVILEGED_CASH_ROLES.has(String(userObj?.role || '').trim().toLowerCase());
@@ -361,7 +362,7 @@ export default function MobileCashView({
     setIsSubmittingOpen(true);
     const parsedUsd = parseFloat(openFloatUSD) || 0;
     const parsedBs = parseFloat(openFloatBS) || 0;
-    const openedAtIso = new Date().toISOString();
+    const openedAtIso = getSynchronizedIsoNow();
     const openIdempotencyKey = `cash_open_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const payload = {
       amount: parsedUsd,
@@ -411,6 +412,7 @@ export default function MobileCashView({
           id: openIdempotencyKey,
           idempotencyKey: openIdempotencyKey,
           tempLocalId: tempShiftId,
+          serverFingerprint: getActiveServerFingerprint() || undefined,
           endpoint: '/cash/open',
           method: 'POST',
           payload,
@@ -451,7 +453,7 @@ export default function MobileCashView({
     const localMovObj = {
       id: movIdempotencyKey,
       ...payload,
-      createdAt: new Date().toISOString()
+      createdAt: getSynchronizedIsoNow()
     };
 
     try {
@@ -839,6 +841,10 @@ export default function MobileCashView({
           printerCfg.address ||
           localStorage.getItem('pos_mobile_bt_printer') ||
           localStorage.getItem('pos_mobile_bt_printer_last') || '';
+        if (!btAddress) {
+          showToast('⚠️ Configura primero tu impresora térmica Bluetooth o de red en Ajustes → Impresora.');
+          return;
+        }
         await window.Capacitor.Plugins.PosNativeHardware.printBluetooth({
           address: btAddress,
           data: base64
@@ -854,14 +860,21 @@ export default function MobileCashView({
           showToast('🖨️ Reporte impreso vía Web Bluetooth');
           return;
         } catch (wbErr) {
-          console.warn('[CashView] Web Bluetooth no disponible, probando RawBT:', wbErr);
+          console.warn('[CashView] Web Bluetooth no disponible:', wbErr);
         }
       }
 
-      // Android RawBT Protocol
-      if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
-        mobilePrinterService.printRawBT(escposData);
-        showToast('🖨️ Reporte enviado a RawBT');
+      // Android RawBT solo en navegador web explícito (nunca en Capacitor WebView donde provoca ERR_UNKNOWN_URL_SCHEME)
+      if (!window.Capacitor?.isNativePlatform?.() && typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
+        const opened = mobilePrinterService.printRawBT(escposData);
+        if (opened) {
+          showToast('🖨️ Reporte enviado a RawBT');
+          return;
+        }
+      }
+
+      if (window.Capacitor?.isNativePlatform?.()) {
+        showToast('⚠️ No hay impresora térmica configurada. Empareja una impresora Bluetooth o LAN en Ajustes.');
         return;
       }
 

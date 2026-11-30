@@ -5,6 +5,7 @@ import { useAuth } from '../hooks/AuthContext';
 import api, { formatServerUrl, getBaseUrl } from '../services/api';
 import secureMobileStorage from '../utils/secureMobileStorage';
 import { setRuntimeCloudConfig } from '../config/supabaseConfig';
+import lanSyncService from '../services/lanSyncService';
 
 export const SocketProvider = ({ children }) => {
     const { user, refreshUser } = useAuth();
@@ -22,9 +23,11 @@ export const SocketProvider = ({ children }) => {
         };
         window.addEventListener('server-discovered', handleServerUrlChanged);
         window.addEventListener('api-base-url-changed', handleServerUrlChanged);
+        window.addEventListener('auth-token-updated', handleServerUrlChanged);
         return () => {
             window.removeEventListener('server-discovered', handleServerUrlChanged);
             window.removeEventListener('api-base-url-changed', handleServerUrlChanged);
+            window.removeEventListener('auth-token-updated', handleServerUrlChanged);
         };
     }, []);
 
@@ -139,13 +142,16 @@ export const SocketProvider = ({ children }) => {
 
         const handleCloudConfigUpdated = (payload) => {
             if (payload && typeof payload === 'object') {
-                setRuntimeCloudConfig(payload, api?.defaults?.baseURL || getBaseUrl());
+                setRuntimeCloudConfig(payload, api?.defaults?.baseURL || getBaseUrl(), payload.serverFingerprint || '');
             }
         };
 
         newSocket.on('force_logout', handleForcedDisconnect);
         newSocket.on('session_revoked', handleForcedDisconnect);
         newSocket.on('cloud_config_updated', handleCloudConfigUpdated);
+
+        // Unificar transporte P2P LAN sobre este único Socket.IO (evita doble conexión WebSocket)
+        lanSyncService.attachExternalSocket(newSocket, { baseUrl: socketUrl, authToken });
 
         newSocket.on('disconnect', (reason) => {
             if (reason === 'io client disconnect') {
@@ -179,6 +185,7 @@ export const SocketProvider = ({ children }) => {
             newSocket.off('force_logout', handleForcedDisconnect);
             newSocket.off('session_revoked', handleForcedDisconnect);
             newSocket.off('cloud_config_updated', handleCloudConfigUpdated);
+            lanSyncService.detachExternalSocket(newSocket);
             newSocket.disconnect();
             setSocket(null);
             setIsConnected(false);

@@ -308,8 +308,7 @@ export default function MobileInitialSyncWizard({ onComplete }) {
                                     onClick={() => {
                                         const termId = getTerminalId();
                                         localStorage.setItem('isaac_pos_initial_sync_done', 'true');
-                                        localStorage.setItem('isaac_pos_license_activated', 'true');
-                                        if (termId) {
+                                        if (termId && !localStorage.getItem('isaac_pos_license_machine_id')) {
                                             localStorage.setItem('isaac_pos_license_machine_id', termId);
                                         }
                                         localStorage.setItem('isaac_pos_is_offline_mode', 'true');

@@ -71,14 +71,33 @@ final class NativeNetworkManager {
             String gateway = "";
             String subnet = "";
             int prefixLength = 24;
+            String transportType = "none";
+            boolean isWifi = false;
+            boolean isCellular = false;
+            boolean isEthernet = false;
+            boolean isConnected = false;
             try {
                 // 1. Priorizar red Wi-Fi / Ethernet activa mediante ConnectivityManager + LinkProperties
                 ConnectivityManager cm = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
                 if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     Network activeNet = cm.getActiveNetwork();
                     NetworkCapabilities caps = activeNet != null ? cm.getNetworkCapabilities(activeNet) : null;
-                    if (caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                            || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) {
+                    if (caps != null) {
+                        isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+                        isEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+                        isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+                        isConnected = isWifi || isEthernet || isCellular || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                        if (isWifi) {
+                            transportType = "wifi";
+                        } else if (isEthernet) {
+                            transportType = "ethernet";
+                        } else if (isCellular) {
+                            transportType = "cellular";
+                        } else if (isConnected) {
+                            transportType = "other";
+                        }
+                    }
+                    if (caps != null && (isWifi || isEthernet)) {
                         LinkProperties lp = cm.getLinkProperties(activeNet);
                         if (lp != null) {
                             for (LinkAddress linkAddr : lp.getLinkAddresses()) {
@@ -142,6 +161,11 @@ final class NativeNetworkManager {
             res.put("subnet", subnet);
             res.put("prefixLength", prefixLength);
             res.put("broadcast", computeBroadcastAddress(ipAddress, prefixLength));
+            res.put("transportType", transportType);
+            res.put("isWifi", isWifi);
+            res.put("isEthernet", isEthernet);
+            res.put("isCellular", isCellular);
+            res.put("isConnected", isConnected);
             call.resolve(res);
         });
     }

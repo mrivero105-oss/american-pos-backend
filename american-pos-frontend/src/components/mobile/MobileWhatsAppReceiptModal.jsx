@@ -222,7 +222,7 @@ export default function MobileWhatsAppReceiptModal({
       link.download = `Ticket_${docNum}.png`;
       document.body.appendChild(link);
       link.click();
-      document.body.removeChild(link);
+      link.remove();
       showToast('🖼️ Ticket guardado como imagen PNG');
     } catch (err) {
       if (err?.name !== 'AbortError') {

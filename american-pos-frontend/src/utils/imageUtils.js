@@ -1,4 +1,4 @@
-import api, { getBaseUrl } from '../services/api';
+import api, { getBaseUrl, isRemotePublicUrl } from '../services/api';
 import { getSupabaseStoragePublicUrl } from '../config/supabaseConfig';
 
 export const getSupabaseProductStorageUrl = () => getSupabaseStoragePublicUrl('product-images');
@@ -126,12 +126,13 @@ export const getImageCandidateUrls = (uri) => {
         const lanUrl = origin ? `${origin}/product_images/${encodedPath}` : '';
 
         const ordered = [];
-        if (isMobileClient()) {
-            // Priorizar servidor PC LAN en móvil cuando no hay Supabase embebido (builds comerciales)
-            // o intentar Supabase + fallback automático a PC LAN cuando Supabase sí está configurado.
+        const isUsingRemoteFunnel = Boolean(origin && isRemotePublicUrl(origin));
+        if (isMobileClient() && isUsingRemoteFunnel) {
+            // En 4G/Tailscale Funnel priorizar CDN Supabase para no saturar el enlace de subida de la PC local
             if (cloudUrl) ordered.push(cloudUrl);
             if (lanUrl) ordered.push(lanUrl);
         } else {
+            // En Wi-Fi LAN local (y Desktop) priorizar el servidor PC local (<20ms incluso sin Internet)
             if (lanUrl) ordered.push(lanUrl);
             if (cloudUrl) ordered.push(cloudUrl);
         }

@@ -21,6 +21,8 @@ class LANSyncService {
     this.printedSaleIds = new Set();
     this._socketBaseUrl = null;
     this._socketAuthToken = null;
+    this._usesExternalSocket = false;
+    this._boundSocketHandlers = null;
     this.isActive = false;
     this.consecutivePeerFailures = 0;
     this.lastPeerErrorMsg = null;
@@ -82,9 +84,16 @@ class LANSyncService {
   }
 
   handleServerUrlChange = () => {
+    // Si el transporte Socket.IO está unificado en SocketProvider, ese proveedor gestiona la reconexión
+    // y volverá a llamar attachExternalSocket() evitando abrir una segunda conexión WebSocket.
+    if (this._usesExternalSocket) {
+      this._socketBaseUrl = this._resolveBaseUrl() || this._socketBaseUrl;
+      return;
+    }
     const nextUrl = this._resolveBaseUrl();
     if (!nextUrl) {
       if (this.socket) {
+        this._detachSocketHandlers(this.socket);
         try { this.socket.disconnect(); } catch { /* Canal o socket ya cerrado previamente */ }
         this.socket = null;
         this.isConnecting = false;
@@ -94,6 +103,7 @@ class LANSyncService {
     }
     if (this._socketBaseUrl !== nextUrl || !this.socket) {
       if (this.socket) {
+        this._detachSocketHandlers(this.socket);
         try { this.socket.disconnect(); } catch { /* Canal o socket ya cerrado previamente */ }
         this.socket = null;
         this.isConnecting = false;
@@ -101,6 +111,51 @@ class LANSyncService {
       this.connectSocket();
     }
   };
+
+  /**
+   * Adjunta el socket único gestionado por SocketProvider para evitar dos conexiones Socket.IO
+   * simultáneas hacia la PC (ahorra handshakes TLS en Funnel, RAM y evita listeners huérfanos).
+   */
+  attachExternalSocket(externalSocket, { baseUrl = '', authToken = null } = {}) {
+    if (!externalSocket) return;
+    if (this.socket === externalSocket && this._usesExternalSocket) {
+      this._socketBaseUrl = baseUrl || this._socketBaseUrl;
+      this._socketAuthToken = authToken || this._socketAuthToken;
+      return;
+    }
+    if (this.socket) {
+      this._detachSocketHandlers(this.socket);
+      if (!this._usesExternalSocket) {
+        try { this.socket.disconnect(); } catch { /* Socket standalone previo ya cerrado */ }
+      }
+    }
+    this.socket = externalSocket;
+    this._usesExternalSocket = true;
+    this._socketBaseUrl = baseUrl || this._resolveBaseUrl();
+    this._socketAuthToken = authToken || null;
+    this.isConnecting = false;
+    this._attachSocketHandlers(externalSocket, this._socketBaseUrl);
+
+    if (externalSocket.connected) {
+      this.consecutivePeerFailures = 0;
+      this.lastPeerErrorMsg = null;
+      this.status.state = navigator.onLine ? 'CLOUD_ONLINE' : 'LAN_P2P_ACTIVE';
+      this.fetchLANPeers();
+      this.notifyListeners();
+    }
+  }
+
+  detachExternalSocket(externalSocket) {
+    if (!externalSocket || this.socket !== externalSocket) return;
+    this._detachSocketHandlers(externalSocket);
+    this.socket = null;
+    this._usesExternalSocket = false;
+    this._socketBaseUrl = null;
+    this._socketAuthToken = null;
+    this.isConnecting = false;
+    this.status.state = 'OFFLINE_ISOLATED';
+    this.notifyListeners();
+  }
 
   markSalePrintedLocally(saleId) {
     if (!saleId) return;
@@ -122,11 +177,29 @@ class LANSyncService {
     }
 
     const nextBaseUrl = this._resolveBaseUrl();
+    if (this._usesExternalSocket && this.socket) {
+      this.isActive = true;
+      if (!this.isListeningNetwork) {
+        window.addEventListener('online', this.handleNetworkChange);
+        window.addEventListener('offline', this.handleNetworkChange);
+        window.addEventListener('server-discovered', this.handleServerUrlChange);
+        window.addEventListener('api-base-url-changed', this.handleServerUrlChange);
+        if (typeof document !== 'undefined') {
+          document.addEventListener('visibilitychange', this.handleVisibilityChange);
+        }
+        this.isListeningNetwork = true;
+      }
+      this.scheduleNextPeerPoll();
+      this.fetchLANPeers();
+      return;
+    }
+
     const tokenChanged = this.socket && this._socketAuthToken !== currentAuthToken;
     const urlChanged = this.socket && this._socketBaseUrl !== nextBaseUrl;
     if (this.socket && (this.socket.connected || this.socket.active || this.isConnecting) && !tokenChanged && !urlChanged) return;
 
     if (tokenChanged || urlChanged) {
+      this._detachSocketHandlers(this.socket);
       try { this.socket.disconnect(); } catch { /* Canal o socket ya cerrado previamente */ }
       this.socket = null;
       this.isConnecting = false;
@@ -174,8 +247,12 @@ class LANSyncService {
 
   connectSocket() {
     try {
+      if (this._usesExternalSocket && this.socket) {
+        return;
+      }
       if (this.socket) {
         if (this.socket.connected || this.socket.active || this.isConnecting) return;
+        this._detachSocketHandlers(this.socket);
         try { this.socket.disconnect(); } catch { /* Canal o socket ya cerrado previamente */ }
         this.socket = null;
       }
@@ -193,6 +270,7 @@ class LANSyncService {
       }
       this._socketAuthToken = authToken || null;
       this._socketBaseUrl = baseUrl;
+      this._usesExternalSocket = false;
       this.socket = io(baseUrl, {
         auth: {
           token: authToken || undefined,
@@ -204,217 +282,252 @@ class LANSyncService {
         timeout: 10000
       });
 
-      this.socket.on('connect', () => {
-        this.isConnecting = false;
-        this.consecutivePeerFailures = 0;
-        this.lastPeerErrorMsg = null;
-        console.log('[LAN_SYNC] 🌐 Socket P2P conectado al servidor LAN:', baseUrl);
-        this.status.state = navigator.onLine ? 'CLOUD_ONLINE' : 'LAN_P2P_ACTIVE';
-
-        try {
-          const cachedProfile = secureMobileStorage.getUserProfile();
-          const legacyStr = !cachedProfile ? (localStorage.getItem('pos_user') || sessionStorage.getItem('pos_user')) : null;
-          const parsedUser = cachedProfile || (legacyStr ? JSON.parse(legacyStr) : null);
-          if (parsedUser?.companyId) {
-            this.socket.emit('join_company', parsedUser.companyId);
-          }
-        } catch (e) {
-          console.warn('[LAN_SYNC] No se pudo leer compañía de usuario al conectar:', e?.message);
-        }
-
-        this.fetchLANPeers();
-        this.notifyListeners();
-
-        // ⚡ Disparar sincronización inmediata de ventas y operaciones offline
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('lan-sync-trigger'));
-        }
-      });
-
-      this.socket.on('disconnect', () => {
-        this.isConnecting = false;
-        console.warn('[LAN_SYNC] ⚠️ Socket P2P desconectado.');
-        this.status.state = 'OFFLINE_ISOLATED';
-        this.notifyListeners();
-      });
-
-      this.socket.on('connect_error', () => {
-        this.isConnecting = false;
-        if (!this.socket?.connected) {
-          this.status.state = 'OFFLINE_ISOLATED';
-          this.notifyListeners();
-        }
-      });
-
-      // Escuchar cambios de topología LAN
-      this.socket.on('lan_peer_list_changed', (clusterData) => {
-        if (clusterData) {
-          this.status.clusterSize = clusterData.clusterSize || 1;
-          this.status.peers = clusterData.peers || [];
-          this.status.localNode = clusterData.localNode || this.status.localNode;
-          if (!navigator.onLine && this.status.peers.length > 0) {
-            this.status.state = 'LAN_P2P_ACTIVE';
-          }
-          this.notifyListeners();
-        }
-      });
-
-      // Escuchar actualizaciones de stock instantáneas propagadas por otras cajas (ignorando eco propio para evitar descuento 2x)
-      this.socket.on('lan_stock_update', async (payload) => {
-        if (!payload || !Array.isArray(payload.items)) return;
-        const myTerminalId = getTerminalId();
-        const legacyTermId = typeof window !== 'undefined' ? localStorage.getItem('pos_terminal_id') : null;
-        if (
-          (payload.sourceSocketId && this.socket?.id && payload.sourceSocketId === this.socket.id) ||
-          (payload.sourceTerminalId && (payload.sourceTerminalId === myTerminalId || (legacyTermId && payload.sourceTerminalId === legacyTermId)))
-        ) {
-          return;
-        }
-        console.log('[LAN_SYNC] 📦 Actualización P2P de stock recibida:', payload.items.length, 'ítems');
-        await this.applyLocalStockUpdate(payload.items);
-        window.dispatchEvent(new CustomEvent('lan-stock-update-received', { detail: payload.items }));
-      });
-
-      // Escuchar notificación de cuarentena resuelta
-      this.socket.on('lan_quarantine_resolved', (data) => {
-        window.dispatchEvent(new CustomEvent('lan-quarantine-resolved', { detail: data }));
-      });
-
-      // 💸 Escuchar ventas registradas por otros nodos del Clúster P2P
-      this.socket.on('lan_sale_sync', async (payload) => {
-        try {
-          if (!payload || !payload.sale) return;
-          const incomingSale = payload.sale;
-          const myTerminalId = getTerminalId();
-          if (incomingSale.terminalId && incomingSale.terminalId === myTerminalId) return;
-
-          // Validar aislamiento multi-tenant antes de guardar ventas P2P en localDb
-          const myCompanyId = typeof window !== 'undefined' ? String(localStorage.getItem('companyId') || '').trim() : '';
-          if (myCompanyId && incomingSale.companyId && String(incomingSale.companyId) !== myCompanyId) {
-            return;
-          }
-
-          console.log('[LAN_SYNC] 💸 Venta P2P sincronizada desde nodo remoto:', incomingSale.id);
-
-          if (db && db.sales) {
-            await db.sales.put({
-              ...incomingSale,
-              status: 'synced',
-              isOffline: false,
-              synced_p2p: true,
-              receivedAt: Date.now()
-            }).catch(() => {});
-          }
-
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('lan-sale-synced-peer', { detail: incomingSale }));
-          }
-        } catch (saleErr) {
-          console.warn('[LAN_SYNC] Error procesando venta P2P:', saleErr);
-        }
-      });
-
-      // Escuchar cambios de configuración de impresión en tiempo real
-      this.socket.on('business_settings_updated', (cfg) => {
-        if (!cfg) return;
-        try {
-          if (cfg.broadcastPrintingEnabled !== undefined) {
-            localStorage.setItem('pos_broadcast_print_enabled', String(cfg.broadcastPrintingEnabled === true));
-          }
-          const savedBiz = JSON.parse(localStorage.getItem('pos_business_settings') || '{}');
-          const updatedBiz = { ...savedBiz, ...cfg };
-          localStorage.setItem('pos_business_settings', JSON.stringify(updatedBiz));
-        } catch (err) {
-          console.warn('[LAN_SYNC] Error guardando configuración local:', err?.message);
-        }
-      });
-
-      // 🖨️ Escuchar réplica de impresión en tiempo real (Modo Multicaja 3 Impresoras)
-      this.socket.on('lan_print_sale', async (data) => {
-        try {
-          if (!data || !data.sale) return;
-          const saleIdStr = String(data.sale.id || '');
-          const isClusterTest = data.originStationId === 'cluster-test-trigger';
-
-          // Verificar si la réplica simultánea está explícitamente habilitada (por defecto DESACTIVADA)
-          if (!isClusterTest) {
-            let isBroadcastEnabled = localStorage.getItem('pos_broadcast_print_enabled') === 'true';
-            if (!isBroadcastEnabled) {
-              try {
-                const savedBiz = JSON.parse(localStorage.getItem('pos_business_settings') || '{}');
-                isBroadcastEnabled = savedBiz.broadcastPrintingEnabled === true;
-              } catch (err) {
-                console.warn('[LAN_SYNC] Error leyendo configuración local de impresión:', err?.message);
-              }
-            }
-            if (!isBroadcastEnabled) return;
-          }
-
-          // Evitar duplicar en la terminal que ya ejecutó o inició la impresión local inmediata
-          const lastLocalSaleId = sessionStorage.getItem('last_local_printed_sale_id');
-          if (
-            (saleIdStr && this.printedSaleIds.has(saleIdStr)) ||
-            (lastLocalSaleId && String(lastLocalSaleId) === saleIdStr)
-          ) {
-            console.log('[LAN_SYNC] 🖨️ Venta ya impresa localmente en esta terminal, omitiendo duplicado.');
-            return;
-          }
-
-          // Proceder a imprimir en la impresora local de esta estación
-          if (window.electronAPI) {
-            const stationPrinter = localStorage.getItem('pos_station_printer');
-            if (!stationPrinter) {
-              console.log('[LAN_SYNC] 🖨️ No hay impresora local asignada en este equipo para réplica.');
-              return;
-            }
-
-            // Marcar inmediatamente para prevenir duplicidad ante posibles retransmisiones
-            if (saleIdStr) {
-              this.markSalePrintedLocally(saleIdStr);
-            }
-
-            let bizSettings = {};
-            try {
-              const res = await api.get('/settings/business');
-              bizSettings = res.data || {};
-              if (!isClusterTest && bizSettings.broadcastPrintingEnabled !== true) {
-                localStorage.setItem('pos_broadcast_print_enabled', 'false');
-                return;
-              }
-            } catch (e) {
-              console.warn('[LAN_SYNC] No se pudo consultar /settings/business para réplica:', e?.message);
-            }
-
-            console.log(`[LAN_SYNC] 🖨️ Imprimiendo réplica simultánea de venta #${data.sale.invoiceNumber || data.sale.id} en ${stationPrinter}`);
-
-            const { formatSaleToEscPos } = await import('../utils/escposFormatter');
-            const globalSettings = await fetchGlobalSettings();
-
-            let payMethods = [];
-            try {
-              const res = await api.get('/settings/payment-methods');
-              payMethods = res.data || [];
-            } catch (e) {
-              console.warn('[LAN_SYNC] No se pudo consultar /settings/business para réplica:', e?.message);
-            }
-
-            const escPosContent = formatSaleToEscPos(
-              data.sale,
-              { ...bizSettings, printerName: stationPrinter },
-              globalSettings.rate || 1,
-              globalSettings.currencyMode || 'BOTH',
-              payMethods
-            );
-
-            await window.electronAPI.printRaw(escPosContent, stationPrinter);
-          }
-        } catch (printErr) {
-          console.error('[LAN_SYNC] Error en réplica de impresión:', printErr);
-        }
-      });
+      this._attachSocketHandlers(this.socket, baseUrl);
     } catch (err) {
+      this.isConnecting = false;
       console.error('[LAN_SYNC] Error iniciando socket P2P:', err);
     }
+  }
+
+  _detachSocketHandlers(sock) {
+    if (!sock || !this._boundSocketHandlers) return;
+    const h = this._boundSocketHandlers;
+    try {
+      sock.off('connect', h.onConnect);
+      sock.off('disconnect', h.onDisconnect);
+      sock.off('connect_error', h.onConnectError);
+      sock.off('lan_peer_list_changed', h.onPeerListChanged);
+      sock.off('lan_stock_update', h.onStockUpdate);
+      sock.off('lan_quarantine_resolved', h.onQuarantineResolved);
+      sock.off('lan_sale_sync', h.onSaleSync);
+      sock.off('business_settings_updated', h.onBusinessSettingsUpdated);
+      sock.off('lan_print_sale', h.onLanPrintSale);
+    } catch { /* socket ya desmontado */ }
+    this._boundSocketHandlers = null;
+  }
+
+  _attachSocketHandlers(sock, baseUrl) {
+    if (!sock) return;
+    this._detachSocketHandlers(sock);
+
+    const onConnect = () => {
+      this.isConnecting = false;
+      this.consecutivePeerFailures = 0;
+      this.lastPeerErrorMsg = null;
+      console.log('[LAN_SYNC] 🌐 Socket P2P conectado al servidor LAN:', baseUrl);
+      this.status.state = navigator.onLine ? 'CLOUD_ONLINE' : 'LAN_P2P_ACTIVE';
+
+      try {
+        const cachedProfile = secureMobileStorage.getUserProfile();
+        const legacyStr = !cachedProfile ? (localStorage.getItem('pos_user') || sessionStorage.getItem('pos_user')) : null;
+        const parsedUser = cachedProfile || (legacyStr ? JSON.parse(legacyStr) : null);
+        if (parsedUser?.companyId && !this._usesExternalSocket) {
+          sock.emit('join_company', parsedUser.companyId);
+        }
+      } catch (e) {
+        console.warn('[LAN_SYNC] No se pudo leer compañía de usuario al conectar:', e?.message);
+      }
+
+      this.fetchLANPeers();
+      this.notifyListeners();
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('lan-sync-trigger'));
+      }
+    };
+
+    const onDisconnect = () => {
+      this.isConnecting = false;
+      console.warn('[LAN_SYNC] ⚠️ Socket P2P desconectado.');
+      this.status.state = 'OFFLINE_ISOLATED';
+      this.notifyListeners();
+    };
+
+    const onConnectError = () => {
+      this.isConnecting = false;
+      if (!sock?.connected) {
+        this.status.state = 'OFFLINE_ISOLATED';
+        this.notifyListeners();
+      }
+    };
+
+    const onPeerListChanged = (clusterData) => {
+      if (clusterData) {
+        this.status.clusterSize = clusterData.clusterSize || 1;
+        this.status.peers = clusterData.peers || [];
+        this.status.localNode = clusterData.localNode || this.status.localNode;
+        if (!navigator.onLine && this.status.peers.length > 0) {
+          this.status.state = 'LAN_P2P_ACTIVE';
+        }
+        this.notifyListeners();
+      }
+    };
+
+    const onStockUpdate = async (payload) => {
+      if (!payload || !Array.isArray(payload.items)) return;
+      const myTerminalId = getTerminalId();
+      const legacyTermId = typeof window !== 'undefined' ? localStorage.getItem('pos_terminal_id') : null;
+      if (
+        (payload.sourceSocketId && sock?.id && payload.sourceSocketId === sock.id) ||
+        (payload.sourceTerminalId && (payload.sourceTerminalId === myTerminalId || (legacyTermId && payload.sourceTerminalId === legacyTermId)))
+      ) {
+        return;
+      }
+      console.log('[LAN_SYNC] 📦 Actualización P2P de stock recibida:', payload.items.length, 'ítems');
+      await this.applyLocalStockUpdate(payload.items);
+      window.dispatchEvent(new CustomEvent('lan-stock-update-received', { detail: payload.items }));
+    };
+
+    const onQuarantineResolved = (data) => {
+      window.dispatchEvent(new CustomEvent('lan-quarantine-resolved', { detail: data }));
+    };
+
+    const onSaleSync = async (payload) => {
+      try {
+        if (!payload || !payload.sale) return;
+        const incomingSale = payload.sale;
+        const myTerminalId = getTerminalId();
+        if (incomingSale.terminalId && incomingSale.terminalId === myTerminalId) return;
+
+        const myCompanyId = typeof window !== 'undefined' ? String(localStorage.getItem('companyId') || '').trim() : '';
+        if (myCompanyId && incomingSale.companyId && String(incomingSale.companyId) !== myCompanyId) {
+          return;
+        }
+
+        console.log('[LAN_SYNC] 💸 Venta P2P sincronizada desde nodo remoto:', incomingSale.id);
+
+        if (db && db.sales) {
+          await db.sales.put({
+            ...incomingSale,
+            status: 'synced',
+            isOffline: false,
+            synced_p2p: true,
+            receivedAt: Date.now()
+          }).catch(() => {});
+        }
+
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('lan-sale-synced-peer', { detail: incomingSale }));
+        }
+      } catch (saleErr) {
+        console.warn('[LAN_SYNC] Error procesando venta P2P:', saleErr);
+      }
+    };
+
+    const onBusinessSettingsUpdated = (cfg) => {
+      if (!cfg) return;
+      try {
+        if (cfg.broadcastPrintingEnabled !== undefined) {
+          localStorage.setItem('pos_broadcast_print_enabled', String(cfg.broadcastPrintingEnabled === true));
+        }
+        const savedBiz = JSON.parse(localStorage.getItem('pos_business_settings') || '{}');
+        const updatedBiz = { ...savedBiz, ...cfg };
+        localStorage.setItem('pos_business_settings', JSON.stringify(updatedBiz));
+      } catch (err) {
+        console.warn('[LAN_SYNC] Error guardando configuración local:', err?.message);
+      }
+    };
+
+    const onLanPrintSale = async (data) => {
+      try {
+        if (!data || !data.sale) return;
+        const saleIdStr = String(data.sale.id || '');
+        const isClusterTest = data.originStationId === 'cluster-test-trigger';
+
+        if (!isClusterTest) {
+          let isBroadcastEnabled = localStorage.getItem('pos_broadcast_print_enabled') === 'true';
+          if (!isBroadcastEnabled) {
+            try {
+              const savedBiz = JSON.parse(localStorage.getItem('pos_business_settings') || '{}');
+              isBroadcastEnabled = savedBiz.broadcastPrintingEnabled === true;
+            } catch (err) {
+              console.warn('[LAN_SYNC] Error leyendo configuración local de impresión:', err?.message);
+            }
+          }
+          if (!isBroadcastEnabled) return;
+        }
+
+        const lastLocalSaleId = sessionStorage.getItem('last_local_printed_sale_id');
+        if (
+          (saleIdStr && this.printedSaleIds.has(saleIdStr)) ||
+          (lastLocalSaleId && String(lastLocalSaleId) === saleIdStr)
+        ) {
+          console.log('[LAN_SYNC] 🖨️ Venta ya impresa localmente en esta terminal, omitiendo duplicado.');
+          return;
+        }
+
+        if (window.electronAPI) {
+          const stationPrinter = localStorage.getItem('pos_station_printer');
+          if (!stationPrinter) {
+            console.log('[LAN_SYNC] 🖨️ No hay impresora local asignada en este equipo para réplica.');
+            return;
+          }
+
+          if (saleIdStr) {
+            this.markSalePrintedLocally(saleIdStr);
+          }
+
+          let bizSettings = {};
+          try {
+            const res = await api.get('/settings/business');
+            bizSettings = res.data || {};
+            if (!isClusterTest && bizSettings.broadcastPrintingEnabled !== true) {
+              localStorage.setItem('pos_broadcast_print_enabled', 'false');
+              return;
+            }
+          } catch (e) {
+            console.warn('[LAN_SYNC] No se pudo consultar /settings/business para réplica:', e?.message);
+          }
+
+          console.log(`[LAN_SYNC] 🖨️ Imprimiendo réplica simultánea de venta #${data.sale.invoiceNumber || data.sale.id} en ${stationPrinter}`);
+
+          const { formatSaleToEscPos } = await import('../utils/escposFormatter');
+          const globalSettings = await fetchGlobalSettings();
+
+          let payMethods = [];
+          try {
+            const res = await api.get('/settings/payment-methods');
+            payMethods = res.data || [];
+          } catch (e) {
+            console.warn('[LAN_SYNC] No se pudo consultar /settings/payment-methods para réplica:', e?.message);
+          }
+
+          const escPosContent = formatSaleToEscPos(
+            data.sale,
+            { ...bizSettings, printerName: stationPrinter },
+            globalSettings.rate || 1,
+            globalSettings.currencyMode || 'BOTH',
+            payMethods
+          );
+
+          await window.electronAPI.printRaw(escPosContent, stationPrinter);
+        }
+      } catch (printErr) {
+        console.error('[LAN_SYNC] Error en réplica de impresión:', printErr);
+      }
+    };
+
+    this._boundSocketHandlers = {
+      onConnect,
+      onDisconnect,
+      onConnectError,
+      onPeerListChanged,
+      onStockUpdate,
+      onQuarantineResolved,
+      onSaleSync,
+      onBusinessSettingsUpdated,
+      onLanPrintSale
+    };
+
+    sock.on('connect', onConnect);
+    sock.on('disconnect', onDisconnect);
+    sock.on('connect_error', onConnectError);
+    sock.on('lan_peer_list_changed', onPeerListChanged);
+    sock.on('lan_stock_update', onStockUpdate);
+    sock.on('lan_quarantine_resolved', onQuarantineResolved);
+    sock.on('lan_sale_sync', onSaleSync);
+    sock.on('business_settings_updated', onBusinessSettingsUpdated);
+    sock.on('lan_print_sale', onLanPrintSale);
   }
 
   async fetchLANPeers() {
@@ -550,7 +663,7 @@ class LANSyncService {
       if (!companyId && userStr) {
         try { companyId = JSON.parse(userStr)?.companyId; } catch (err) { console.warn('[LAN_SYNC] Error leyendo companyId:', err?.message); }
       }
-      const sourceTerminalId = localStorage.getItem('pos_terminal_id') || 'Caja 1';
+      const sourceTerminalId = localStorage.getItem('pos_terminal_id') || getTerminalId() || 'Caja 1';
 
       this.socket.emit('lan_sale_sync', {
         companyId,
@@ -592,9 +705,13 @@ class LANSyncService {
     this.isListeningNetwork = false;
     this._clearPeerPollTimer();
     if (this.socket) {
-      this.socket.disconnect();
+      this._detachSocketHandlers(this.socket);
+      if (!this._usesExternalSocket) {
+        this.socket.disconnect();
+      }
       this.socket = null;
     }
+    this._usesExternalSocket = false;
     this._socketBaseUrl = null;
     this.listeners.clear();
   }

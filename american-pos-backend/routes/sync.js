@@ -78,9 +78,14 @@ router.get('/stats', requirePermission('canManageSettings'), async (req, res) =>
  * GET /cloud-client-config - Configuración pública (solo URL + Anon Key, NUNCA serviceKey)
  * para que Desktop y Android APK descubran en tiempo de ejecución el Supabase propio de esta PC.
  */
-router.get('/cloud-client-config', (_req, res) => {
+router.get('/cloud-client-config', (req, res) => {
     try {
-        return res.json(SupabaseSyncService.getPublicClientConfig());
+        const publicCfg = SupabaseSyncService.getPublicClientConfig();
+        const serverFingerprint = req.app?.get?.('serverFingerprint') || '';
+        return res.json({
+            ...publicCfg,
+            ...(serverFingerprint ? { serverFingerprint } : {})
+        });
     } catch (error) {
         console.error('Get cloud client config error:', error);
         return res.status(500).json({ configured: false, supabaseUrl: '', anonKey: '', branchId: 'principal' });
@@ -125,7 +130,11 @@ router.put('/cloud-config', requirePermission('canManageSettings'), async (req, 
 
         const io = req.app?.get('io');
         if (io && typeof io.emit === 'function') {
-            io.emit('cloud_config_updated', saved.client);
+            const serverFingerprint = req.app?.get?.('serverFingerprint') || '';
+            io.emit('cloud_config_updated', {
+                ...saved.client,
+                ...(serverFingerprint ? { serverFingerprint } : {})
+            });
         }
 
         return res.json({

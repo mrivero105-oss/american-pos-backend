@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Toast;
@@ -16,6 +17,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebViewClient;
 
 public class MainActivity extends BridgeActivity {
     private long lastBackPressTime = 0;
@@ -175,6 +177,27 @@ public class MainActivity extends BridgeActivity {
             // SafeBrowsing activo (protección contra phishing/malware en navegación externa)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 settings.setSafeBrowsingEnabled(true);
+            }
+
+            // Recuperación limpia ante OOM/crash del proceso renderer WebView en dispositivos de baja RAM
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                webView.setWebViewClient(new BridgeWebViewClient(getBridge()) {
+                    @Override
+                    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            Toast.makeText(
+                                MainActivity.this,
+                                "Recuperando pantalla POS tras liberación de memoria...",
+                                Toast.LENGTH_SHORT
+                            ).show();
+                            recreate();
+                        });
+                        return true;
+                    }
+                });
             }
 
             // Descargas permitidas solo por HTTPS público o HTTP hacia LAN privada RFC1918

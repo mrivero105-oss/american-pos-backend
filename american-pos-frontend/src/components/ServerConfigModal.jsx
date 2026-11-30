@@ -24,9 +24,10 @@ import api, {
     formatServerUrl, 
     updateApiBaseUrl, 
     checkServerDetailedHealth, 
-    scanLocalSubnetServers 
+    scanLocalSubnetServers,
+    getPairedServerFingerprint
 } from '../services/api';
-import { db } from '../services/db';
+import { resetLocalTenantWorkspace } from '../utils/mobileResilience';
 
 const isMobileDevice = () => {
     if (typeof window === 'undefined') return false;
@@ -301,35 +302,8 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
             localStorage.setItem('isaac_pos_server_ip_explicitly_cleared', 'true');
             updateApiBaseUrl('');
 
-            // PURGE LOCAL CACHE & INDEXEDDB COMPLETELY
-            try {
-                await db.clear('products');
-                await db.clear('categories');
-                await db.clear('customers');
-                await db.clear('metadata');
-                await db.clear('imageCache');
-                await db.clear('sales');
-                await db.clear('syncQueue');
-                console.log('[ServerConfigModal] Local IndexedDB purged successfully.');
-            } catch (err) {
-                console.warn('[ServerConfigModal] Error clearing IndexedDB:', err);
-            }
-
-            // Purge cached storage items so UI is 100% blank
-            localStorage.removeItem('pos_categories');
-            localStorage.removeItem('pos_stock_intelligence');
-            localStorage.removeItem('pos_data_version');
-            localStorage.removeItem('isaac_pos_initial_sync_done');
-            localStorage.removeItem('initial_mobile_sync_completed');
-            localStorage.removeItem('initial_setup_completed');
-            localStorage.removeItem('last_sync_timestamp');
-            localStorage.removeItem('pos_held_sales');
-            localStorage.removeItem('pos_held_orders');
-            localStorage.removeItem('pos_business_settings');
-            localStorage.removeItem('pos_tax_settings');
-            localStorage.removeItem('pos_payment_methods');
-            localStorage.removeItem('isaac_pos_cached_cashiers');
-            localStorage.setItem('pos_categories', '["Todas"]');
+            // PURGA INTEGRAL DEL WORKSPACE LOCAL (todas las tablas SQLite/IndexedDB + verificadores offline + nube)
+            await resetLocalTenantWorkspace({ force: true });
 
             const clearPayload = {
                 mode: nodeRole,
@@ -359,8 +333,20 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
                 }
             }
         } else {
+            const previousFp = getPairedServerFingerprint();
+            const nextFp = String(telemetry?.serverFingerprint || '').trim();
+            const switchingTenant = Boolean(previousFp && nextFp && previousFp !== nextFp);
+            if (switchingTenant) {
+                const resetRes = await resetLocalTenantWorkspace({ force: false });
+                if (!resetRes.cleared && resetRes.reason === 'PENDING_OPERATIONS') {
+                    toast.error(`Hay ${resetRes.pendingCount} operación(es) sin sincronizar del comercio anterior. Sincronízalas antes de cambiar de tienda.`);
+                    return;
+                }
+            }
             localStorage.removeItem('isaac_pos_server_ip_explicitly_cleared');
-            updateApiBaseUrl(cleanIp);
+            updateApiBaseUrl(cleanIp, {
+                ...(nextFp ? { serverFingerprint: nextFp } : { manualChange: true })
+            });
 
             const hostOnly = cleanIp.replace(/^https?:\/\//, '').split(':')[0] || '127.0.0.1';
             const payload = {

@@ -18,23 +18,41 @@ class ProductService {
     }
 
     /**
-     * Registra un producto eliminado para sincronización delta (?since=)
+     * Registra un producto eliminado para sincronización delta (?since=).
+     * Persiste en tabla PostgreSQL "ProductTombstones" (sobrevive a apagones/reinicios de PC)
+     * además de mantener el registro inmediato en memoria.
      */
     recordDeletedProduct(companyId, productId) {
-        const compKey = String(companyId || 'default');
+        const compKey = String(companyId || 'default').slice(0, 64);
+        const prodKey = String(productId || '').slice(0, 128);
+        if (!prodKey) return;
         const now = Date.now();
         let list = this._deletedProductsLog.get(compKey);
         if (!list) {
             list = [];
             this._deletedProductsLog.set(compKey, list);
         }
-        list.push({ id: String(productId), deletedAtMs: now });
+        list.push({ id: prodKey, deletedAtMs: now });
         // Podar entradas > 24h o exceso de tamaño para mantener memoria acotada
         if (list.length > 500) {
             const cutoff = now - (24 * 60 * 60 * 1000);
             const pruned = list.filter(e => e.deletedAtMs >= cutoff).slice(-2000);
             this._deletedProductsLog.set(compKey, pruned);
         }
+
+        // Persistir tombstone en BD (no bloquea el flujo síncrono ni rompe tests sin tabla)
+        try {
+            const dialect = typeof sequelize?.getDialect === 'function' ? sequelize.getDialect() : 'postgres';
+            if (dialect === 'postgres' && typeof sequelize?.query === 'function') {
+                sequelize.query(
+                    `INSERT INTO "ProductTombstones" ("companyId", "productId", "deletedAt")
+                     VALUES (:companyId, :productId, NOW())
+                     ON CONFLICT ("companyId", "productId")
+                     DO UPDATE SET "deletedAt" = EXCLUDED."deletedAt"`,
+                    { replacements: { companyId: compKey, productId: prodKey } }
+                ).catch(() => {});
+            }
+        } catch (_) {}
     }
 
     getDeletedProductsSince(companyId, sinceMs) {
@@ -46,6 +64,33 @@ class ProductService {
             if (entry.deletedAtMs >= sinceMs) ids.add(entry.id);
         }
         return Array.from(ids);
+    }
+
+    async getPersistentDeletedProductsSince(companyId, sinceDate) {
+        const compKey = String(companyId || 'default').slice(0, 64);
+        const sinceMs = sinceDate instanceof Date ? sinceDate.getTime() : new Date(sinceDate).getTime();
+        const merged = new Set(this.getDeletedProductsSince(compKey, sinceMs));
+        let tableAvailable = false;
+        try {
+            const dialect = typeof sequelize?.getDialect === 'function' ? sequelize.getDialect() : 'postgres';
+            if (dialect === 'postgres' && typeof sequelize?.query === 'function') {
+                const rows = await sequelize.query(
+                    `SELECT "productId" FROM "ProductTombstones"
+                     WHERE "companyId" = :companyId AND "deletedAt" >= :sinceDate`,
+                    {
+                        replacements: { companyId: compKey, sinceDate: new Date(sinceMs) },
+                        type: sequelize.QueryTypes.SELECT
+                    }
+                );
+                tableAvailable = true;
+                for (const row of (rows || [])) {
+                    if (row?.productId) merged.add(String(row.productId));
+                }
+            }
+        } catch (_) {
+            tableAvailable = false;
+        }
+        return { ids: Array.from(merged), persistentBacked: tableAvailable };
     }
 
     /**
@@ -265,10 +310,19 @@ class ProductService {
             (!category || category === 'Todas');
 
         // FAST-PATH DELTA SYNC (?since=<ISO>): Transfiere únicamente los productos modificados/eliminados desde el último sync
+        // Con tombstones persistentes en PostgreSQL ("ProductTombstones") sobrevive a reinicios/apagones de la PC (hasta 30 días).
         if (since && isSimpleCatalogRequest) {
             const parsedSince = new Date(String(since));
             const sinceMs = parsedSince.getTime();
-            const canServeDelta = !Number.isNaN(sinceMs) && sinceMs >= (this._serverBootMs - 5000);
+            const MAX_DELTA_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+            const tombstoneLookup = !Number.isNaN(sinceMs)
+                ? await this.getPersistentDeletedProductsSince(companyId, parsedSince)
+                : { ids: [], persistentBacked: false };
+            const withinMaxAge = !Number.isNaN(sinceMs) && (Date.now() - sinceMs) <= MAX_DELTA_AGE_MS;
+            const canServeDelta = !Number.isNaN(sinceMs) && (
+                (tombstoneLookup.persistentBacked && withinMaxAge) ||
+                sinceMs >= (this._serverBootMs - 5000)
+            );
 
             if (canServeDelta) {
                 const deltaAttrs = [...new Set([...options.attributes, 'status', 'updatedAt'])];
@@ -305,7 +359,7 @@ class ProductService {
 
                 const combinedRows = [...(directChanged || []), ...(extraProducts || [])];
                 const targetStatus = status || 'active';
-                const deletedIdSet = new Set(this.getDeletedProductsSince(companyId, sinceMs));
+                const deletedIdSet = new Set(tombstoneLookup.ids);
                 const activeDeltaProducts = [];
 
                 for (const row of combinedRows) {

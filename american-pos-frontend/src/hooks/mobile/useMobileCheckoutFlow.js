@@ -9,6 +9,7 @@ import { getRegionConfig } from '../../utils/regionConfig';
 import { triggerHaptic } from '../../utils/haptics';
 import { playScanSound, playSuccessSound, playErrorSound } from '../../utils/sounds';
 import { getTerminalId, getActiveMobileRegisterId } from '../../utils/terminalIdentity';
+import { getSynchronizedIsoNow, getActiveServerFingerprint } from '../../utils/mobileResilience';
 import { normalizeMobileCartItems } from '../../store/useMobilePosStore';
 import VortexMathEngine from '../../utils/VortexMathEngine';
 
@@ -1025,13 +1026,15 @@ export function useMobileCheckoutFlow({
       const offlineId = persistentTransactionId;
       const offlineInvoiceNum = `MOV-OFF-${persistentTransactionId.slice(-6).toUpperCase()}`;
 
-      const nowOffline = new Date();
-      const nowOfflineIso = nowOffline.toISOString();
+      const nowOfflineIso = getSynchronizedIsoNow();
+      const nowOffline = new Date(nowOfflineIso);
+      const activeServerFp = getActiveServerFingerprint();
       const offlineSaleRecord = {
         ...salePayload,
         id: String(offlineId),
         clientTransactionId: String(offlineId),
         terminalId: getTerminalId(),
+        ...(activeServerFp ? { serverFingerprint: activeServerFp } : {}),
         invoiceNumber: offlineInvoiceNum,
         date: nowOfflineIso,
         displayTime: nowOffline.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),

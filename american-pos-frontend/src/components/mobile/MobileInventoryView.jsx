@@ -27,6 +27,7 @@ import { VoiceMicButton } from '../../utils/voiceSearch';
 import { useFuzzySearch } from '../../hooks/useFuzzySearch';
 import VirtualProductList from '../common/VirtualProductList';
 import { useOfflineQueueCounts } from '../../hooks/useOfflineQueueCounts';
+import { getSynchronizedIsoNow, getActiveServerFingerprint } from '../../utils/mobileResilience';
 
 const MobileBarcodeScannerModal = lazy(() => import('../MobileBarcodeScannerModal'));
 
@@ -615,14 +616,22 @@ export default function MobileInventoryView({
       };
 
       const theoretical = Number(prod.stockQuantity ?? prod.stock ?? 0);
+      const countedAtIso = getSynchronizedIsoNow();
+      const stockDelta = Number((newStock - theoretical).toFixed(6));
+      const auditIdempotencyKey = `audit_${Date.now()}_${id}_${Math.random().toString(36).slice(2, 6)}`;
       const stockPayload = {
         stockQuantity: newStock,
         previousStock: theoretical,
+        stockDelta,
+        countedAt: countedAtIso,
         reason: 'Conteo físico móvil'
       };
 
       try {
-        await api.patch(`/products/${id}/stock-count`, stockPayload, { timeout: 4500 });
+        await api.patch(`/products/${id}/stock-count`, stockPayload, {
+          timeout: 8000,
+          headers: { 'Idempotency-Key': auditIdempotencyKey }
+        });
         successCount++;
       } catch (err) {
         const httpStatus = err?.response?.status;
@@ -633,11 +642,13 @@ export default function MobileInventoryView({
         console.warn('[MobileInventoryView] Error de red en conteo físico, encolando:', err?.message || err);
         try {
           await primaryDb.put('syncQueue', {
-            id: `audit_${Date.now()}_${id}`,
+            id: auditIdempotencyKey,
+            idempotencyKey: auditIdempotencyKey,
+            serverFingerprint: getActiveServerFingerprint() || undefined,
             endpoint: `/products/${id}/stock-count`,
             method: 'PATCH',
             payload: stockPayload,
-            createdAt: new Date().toISOString()
+            createdAt: countedAtIso
           });
           successCount++;
         } catch (caughtErr) { console.warn('[MobileInventoryView] Error encolando operación en syncQueue:', caughtErr?.message || caughtErr); }

@@ -17,22 +17,10 @@ const MobilePOSSimulator = lazy(() => import('./pages/MobilePOSSimulator'));
 const LockScreen = lazy(() => import('./components/LockScreen'));
 const ActivationPortal = lazy(() => import('./components/ActivationPortal'));
 
-function AutoDismissToast({ toast: t }) {
-  useEffect(() => {
-    const dur = t.duration || (t.type === 'error' ? 4000 : 3000);
-    if (dur !== Infinity) {
-      const timer = setTimeout(() => {
-        toast.dismiss(t.id);
-        setTimeout(() => toast.remove(t.id), 350);
-      }, dur);
-      return () => clearTimeout(timer);
-    }
-  }, [t.id, t.duration, t.type]);
-
+function MobileToastItem({ toast: t }) {
   const handleDismiss = (e) => {
     if (e) e.stopPropagation();
     toast.dismiss(t.id);
-    setTimeout(() => toast.remove(t.id), 250);
   };
 
   return (
@@ -136,13 +124,11 @@ export default function MobileApp() {
     };
   }, []);
 
-  // Confirmar notifyAppReady() ante CapacitorUpdater SOLO tras un render saludable de React
-  // (cuando AuthProvider y licencia concluyeron bootstrap) para preservar rollback real ante pantallas blancas.
+  // Confirmar notifyAppReady() ante CapacitorUpdater apenas el árbol React montó saludablemente,
+  // desacoplado de red (/auth/me y /license/status) para eliminar falsos rollbacks OTA cuando la PC está apagada.
   useEffect(() => {
-    if (!authLoading && !licenseLoading) {
-      otaUpdateService.init().catch(() => {});
-    }
-  }, [authLoading, licenseLoading]);
+    otaUpdateService.init().catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (user) {
@@ -211,7 +197,7 @@ export default function MobileApp() {
           }
         }}
       >
-        {(t) => <AutoDismissToast toast={t} />}
+        {(t) => <MobileToastItem toast={t} />}
       </Toaster>
 
       {showSplash && <SplashScreen onFinished={() => setShowSplash(false)} minDuration={200} />}

@@ -144,10 +144,10 @@ export default function MobilePOSSimulator() {
   });
 
   const [checkoutUi, setCheckoutUi] = useState(() => {
-    let savedAutoPrint = true;
+    let savedAutoPrint = false;
     try {
       const raw = localStorage.getItem('pos_mobile_auto_print');
-      savedAutoPrint = raw === null ? true : raw === 'true';
+      savedAutoPrint = raw === 'true';
     } catch { /* noop */ }
     return {
       documentType: 'factura',

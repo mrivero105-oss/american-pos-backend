@@ -1737,6 +1737,7 @@ class SaleService {
                         return { productId: cleanId, quantity: qty, name: it.name };
                     });
                     LANClusterService.broadcastLANEvent('lan_stock_update', {
+                        companyId: String(companyId || reqUser?.companyId || '2'),
                         items: broadcastItems,
                         sourceTerminalId: saleData.terminalId || null,
                         timestamp: Date.now()
