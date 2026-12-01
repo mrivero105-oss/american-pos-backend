@@ -9,6 +9,60 @@ export const CLIENT_API_MAJOR = Number(
     (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_MAJOR) || 2
 ) || 2;
 
+// Negociación segura de capacidades del servidor PC por origen (retrocompatibilidad CORS):
+// Solo adjuntar el header custom X-Api-Major y enviar /telemetry/* cuando el servidor haya anunciado
+// soporte en GET /hello (evita bloqueos CORS preflight contra servidores PC previos a Fase D).
+const serverApiCapabilities = new Map();
+
+function normalizeCapabilityOrigin(rawUrl) {
+    try {
+        const clean = String(rawUrl || '').trim();
+        if (!clean) return '';
+        return new URL(clean).origin.toLowerCase();
+    } catch {
+        return '';
+    }
+}
+
+export function recordServerApiCapabilities(rawUrl, helloData) {
+    const origin = normalizeCapabilityOrigin(rawUrl);
+    if (!origin) return;
+    const rawMajor = helloData?.apiMajor;
+    const parsedMajor = rawMajor !== undefined && rawMajor !== null ? Number.parseInt(String(rawMajor), 10) : NaN;
+    const supportsApiMajorHeader = Number.isInteger(parsedMajor) && parsedMajor > 0;
+    serverApiCapabilities.set(origin, {
+        supportsApiMajorHeader,
+        serverApiMajor: supportsApiMajorHeader ? parsedMajor : null,
+        supportsTelemetry: supportsApiMajorHeader
+    });
+    if (supportsApiMajorHeader && parsedMajor !== CLIENT_API_MAJOR && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('isaac-api-upgrade-required', {
+            detail: {
+                clientApiMajor: CLIENT_API_MAJOR,
+                serverApiMajor: parsedMajor,
+                minApkVersionCode: Number(helloData?.minApkVersionCode || 0) || null,
+                message: `Versión de protocolo API incompatible (cliente v${CLIENT_API_MAJOR}, servidor v${parsedMajor}). Actualiza Isaac POS para continuar.`
+            }
+        }));
+    }
+}
+
+export function doesServerSupportApiMajorHeader(rawUrl) {
+    const origin = normalizeCapabilityOrigin(rawUrl);
+    if (!origin) return false;
+    return Boolean(serverApiCapabilities.get(origin)?.supportsApiMajorHeader);
+}
+
+export function doesServerSupportTelemetry(rawUrl) {
+    const origin = normalizeCapabilityOrigin(rawUrl);
+    if (!origin) return false;
+    return Boolean(serverApiCapabilities.get(origin)?.supportsTelemetry);
+}
+
+export function clearServerApiCapabilities() {
+    serverApiCapabilities.clear();
+}
+
 export const PosNativeHardware = (typeof window !== 'undefined' && window.__posNativeHardwarePlugin)
     ? window.__posNativeHardwarePlugin
     : (() => {
@@ -261,6 +315,7 @@ export const checkServerHealth = async (customUrl = null, options = {}) => {
         if (res.status === 200) {
             const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
             recordNetworkLatency(elapsed);
+            recordServerApiCapabilities(targetUrl, res.data);
             if (res.data && res.data.dbReady === false) return false;
             if (options.requireMasterHost && res.data?.role === 'LAN_SPOKE') return false;
             const remoteFp = String(res.data?.serverFingerprint || '').trim();
@@ -296,6 +351,7 @@ export const checkServerDetailedHealth = async (customUrl = null, timeoutMs = 30
         const latencyMs = Math.round(performance.now() - t0);
         if (res.status === 200 && res.data) {
             recordNetworkLatency(latencyMs);
+            recordServerApiCapabilities(targetUrl, res.data);
             const isDbReady = res.data.dbReady !== false;
             return {
                 healthy: isDbReady,
@@ -881,7 +937,9 @@ api.interceptors.request.use((config) => {
     if (!config.headers['x-company-id'] && !config.headers['X-Company-Id']) {
         config.headers['x-company-id'] = activeCompanyId;
     }
-    if (!config.headers['X-Api-Major'] && !config.headers['x-api-major']) {
+    // Solo enviar el header CORS custom X-Api-Major a servidores que anunciaron soporte en /hello
+    // (evita bloqueos CORS preflight al actualizar el móvil por OTA antes de actualizar la PC del negocio).
+    if (!config.headers['X-Api-Major'] && !config.headers['x-api-major'] && doesServerSupportApiMajorHeader(targetUrl)) {
         config.headers['X-Api-Major'] = String(CLIENT_API_MAJOR);
     }
     try {

@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
+  clearServerApiCapabilities,
+  doesServerSupportApiMajorHeader,
+  doesServerSupportTelemetry,
+  recordServerApiCapabilities
+} from '../../src/services/api';
+import {
   assertSafeOtaDownloadUrl,
   evaluateOtaCompatibilityContract,
   getOtaChannel,
@@ -175,5 +181,25 @@ describe('Phase D — Contrato OTA v2, Telemetría PII-Safe, Play Store y R8 ReT
 
     const restored = deobfuscateStacktrace(obfTrace, sampleMapping);
     expect(restored).toContain('at com.isaacpos.app.NativeSqliteManager.decryptPayload(NativeSqliteManager.java:147)');
+  });
+
+  it('api.js mantiene retrocompatibilidad CORS: NO envía X-Api-Major ni telemetría a servidores PC previos a Fase D y SÍ los habilita tras /hello con apiMajor', () => {
+    clearServerApiCapabilities();
+    const legacyUrl = 'http://192.168.1.50:3005';
+    const modernUrl = 'http://192.168.1.60:3005';
+
+    // Por defecto (antes de /hello) no se envía header custom CORS
+    expect(doesServerSupportApiMajorHeader(legacyUrl)).toBe(false);
+    expect(doesServerSupportTelemetry(legacyUrl)).toBe(false);
+
+    // Servidor PC antiguo (sin apiMajor en /hello): sigue en modo compatible CORS
+    recordServerApiCapabilities(legacyUrl, { status: 'ready', server: 'isaac-pos', dbReady: true });
+    expect(doesServerSupportApiMajorHeader(legacyUrl)).toBe(false);
+    expect(doesServerSupportTelemetry(legacyUrl)).toBe(false);
+
+    // Servidor PC Fase D+ (con apiMajor: 2 en /hello): habilita X-Api-Major y telemetría
+    recordServerApiCapabilities(modernUrl, { status: 'ready', server: 'isaac-pos', apiMajor: 2, dbReady: true });
+    expect(doesServerSupportApiMajorHeader(modernUrl)).toBe(true);
+    expect(doesServerSupportTelemetry(modernUrl)).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import { Capacitor } from '@capacitor/core';
-import api, { PosNativeHardware } from './api';
+import api, { doesServerSupportTelemetry, getBaseUrl, PosNativeHardware } from './api';
 import { getTerminalId } from '../utils/terminalIdentity';
 import { recordDiagnosticEvent } from './mobileDiagnosticsService';
 
@@ -135,6 +135,10 @@ function getBuildMeta() {
 }
 
 export async function reportOtaTelemetry(stats = {}) {
+    const activeUrl = api.defaults.baseURL || getBaseUrl();
+    if (!doesServerSupportTelemetry(activeUrl)) {
+        return false;
+    }
     const meta = getBuildMeta();
     const payload = scrubPiiPayload({
         ...meta,
@@ -168,6 +172,11 @@ export async function reportMobileTelemetryEvents(events = []) {
         if (['crash', 'anr', 'lmk', 'js_error'].includes(evt.eventType)) {
             sendToSentryEnvelopeIfConfigured(evt).catch(() => {});
         }
+    }
+
+    const activeUrl = api.defaults.baseURL || getBaseUrl();
+    if (!doesServerSupportTelemetry(activeUrl)) {
+        return false;
     }
 
     const queued = readQueuedEvents();
@@ -280,10 +289,9 @@ export async function initFleetTelemetry() {
 
             await runDeviceSecurityCheck();
 
-            // Reintentar vaciar cola pendiente offline
+            // Reintentar vaciar cola pendiente offline solo si el servidor PC soporta telemetría
             const pending = readQueuedEvents();
-            if (pending.length > 0) {
-                reportMobileTelemetryEvents([]).catch(() => {});
+            if (pending.length > 0 && doesServerSupportTelemetry(api.defaults.baseURL || getBaseUrl())) {
                 api.post('/telemetry/mobile-events', { events: pending }, { timeout: 5000 })
                     .then(() => saveQueuedEvents([]))
                     .catch(() => {});
