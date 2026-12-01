@@ -237,20 +237,21 @@ jobs:
         run: |
           mkdir -p /tmp/ci-android-keys
           keytool -genkeypair -v \
-            -keystore /tmp/ci-android-keys/ci-release.jks \
+            -storetype PKCS12 \
+            -keystore /tmp/ci-android-keys/ci-release.p12 \
             -alias isaacpos-ci \
             -keyalg RSA -keysize 2048 -validity 30 \
-            -storepass ci_release_store_pass_2026 \
-            -keypass ci_release_key_pass_2026 \
+            -storepass ci_release_pkcs12_pass_2026 \
+            -keypass ci_release_pkcs12_pass_2026 \
             -dname "CN=Isaac POS CI, OU=Mobile, O=IsaacPOS, C=VE"
 
       - name: Run Android JUnit, Dual-Flavor Lint, Release APK (enterpriseDirect) & Play Store AAB
         working-directory: american-pos-frontend/android
         env:
-          KEYSTORE_FILE: /tmp/ci-android-keys/ci-release.jks
-          KEYSTORE_PASSWORD: ci_release_store_pass_2026
+          KEYSTORE_FILE: /tmp/ci-android-keys/ci-release.p12
+          KEYSTORE_PASSWORD: ci_release_pkcs12_pass_2026
           KEY_ALIAS: isaacpos-ci
-          KEY_PASSWORD: ci_release_key_pass_2026
+          KEY_PASSWORD: ci_release_pkcs12_pass_2026
         run: |
           chmod +x gradlew
           ./gradlew \
