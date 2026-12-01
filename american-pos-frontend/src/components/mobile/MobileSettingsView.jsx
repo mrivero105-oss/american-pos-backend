@@ -15,7 +15,8 @@ import {
   CheckCircle2,
   UserCheck,
   Smartphone,
-  Download
+  Download,
+  LogOut
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import mobilePrinterService from '../../services/mobilePrinterService';
@@ -47,6 +48,7 @@ export default function MobileSettingsView({
   onOpenBiometrics,
   onOpenSyncCenter,
   onOpenQuickCashierSwitch,
+  onLogout,
   showToast = () => {}
 }) {
   const [autoPrint, setAutoPrint] = useState(() => {
@@ -81,14 +83,14 @@ export default function MobileSettingsView({
       setPrinterSummary(mobilePrinterService.getActivePrinterSummary());
     });
     if (Capacitor.isNativePlatform()) {
-      PosNativeHardware?.setScreenSecure?.({ enabled: true }).catch(() => {});
+      PosNativeHardware?.setScreenSecure?.({ secure: true, enabled: true }).catch(() => {});
       getNativeDistributionInfo().then(setDistInfo).catch(() => {});
       runDeviceSecurityCheck().then(setDeviceSecurity).catch(() => {});
     }
     return () => {
       unsub();
       if (Capacitor.isNativePlatform()) {
-        PosNativeHardware?.setScreenSecure?.({ enabled: false }).catch(() => {});
+        PosNativeHardware?.setScreenSecure?.({ secure: false, enabled: false }).catch(() => {});
       }
     };
   }, []);
@@ -338,6 +340,20 @@ export default function MobileSettingsView({
               </span>
               <span className={`text-[10px] font-black uppercase ${T.textMuted}`}>Configurar</span>
             </button>
+
+            {onLogout && (
+              <button
+                type="button"
+                onClick={() => onLogout()}
+                className="min-h-[44px] px-3 rounded-xl border border-rose-500/35 bg-rose-500/12 hover:bg-rose-500/20 text-rose-500 flex items-center justify-between text-xs font-black cursor-pointer active:scale-[0.99]"
+              >
+                <span className="flex items-center gap-2">
+                  <LogOut size={15} />
+                  <span>Cerrar Sesión</span>
+                </span>
+                <span className="text-[10px] font-black uppercase">Salir</span>
+              </button>
+            )}
           </div>
         </section>
 

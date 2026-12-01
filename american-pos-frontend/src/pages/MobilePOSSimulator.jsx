@@ -197,13 +197,27 @@ export default function MobilePOSSimulator() {
   }, [user, isBiometricsModalOpen]);
 
   const hasRefreshedInitialUserRef = useRef(false);
+  const prevUserIdRef = useRef(user?.id ?? null);
   useEffect(() => {
+    if (!user) {
+      hasRefreshedInitialUserRef.current = false;
+      if (prevUserIdRef.current !== null) {
+        prevUserIdRef.current = null;
+        setIsQuickCashierSwitchOpen(false);
+        modalSetters.setIsSideNavOpen(false);
+        modalSetters.setIsMobileCartOpen(false);
+        modalSetters.setIsCheckoutOpen(false);
+        setActiveModule('pos');
+      }
+      return;
+    }
+    prevUserIdRef.current = user.id ?? user.username ?? 'active';
     if (hasRefreshedInitialUserRef.current) return;
-    if (user && refreshUser) {
+    if (refreshUser) {
       hasRefreshedInitialUserRef.current = true;
       refreshUser().catch(() => {});
     }
-  }, [user, refreshUser]);
+  }, [user, refreshUser, modalSetters, setActiveModule]);
 
   useEffect(() => {
     const activeSock = socketContext?.socket;
@@ -729,6 +743,7 @@ export default function MobilePOSSimulator() {
               onOpenExchangeRate={() => modalSetters.setIsExchangeRateModalOpen(true)}
               onOpenBiometrics={() => modalSetters.setIsBiometricsModalOpen(true)}
               onOpenQuickCashierSwitch={() => setIsQuickCashierSwitchOpen(true)}
+              onLogout={() => logout(false)}
               isAudioMuted={syncDomain.isAudioMuted}
               setIsAudioMuted={syncDomain.setIsAudioMuted}
               toggleSoundMute={toggleSoundMute}

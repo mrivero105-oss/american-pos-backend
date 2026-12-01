@@ -28,7 +28,7 @@ export default function MobileQuickCashierSwitchModal({
   useEffect(() => {
     if (!isOpen) return;
     if (Capacitor.isNativePlatform()) {
-      PosNativeHardware?.setScreenSecure?.({ enabled: true }).catch(() => {});
+      PosNativeHardware?.setScreenSecure?.({ secure: true, enabled: true }).catch(() => {});
     }
     setPin('');
     setError('');
@@ -54,7 +54,7 @@ export default function MobileQuickCashierSwitchModal({
 
     return () => {
       if (Capacitor.isNativePlatform()) {
-        PosNativeHardware?.setScreenSecure?.({ enabled: false }).catch(() => {});
+        PosNativeHardware?.setScreenSecure?.({ secure: false, enabled: false }).catch(() => {});
       }
     };
   }, [isOpen]);

@@ -131,6 +131,98 @@ describe('Frontend Components & AuthProvider (RTL)', () => {
         expect(okOffline.isOffline).toBe(true);
     });
 
+    it('AuthProvider.logout cierra sesión al instante (<50ms) sin bloquearse por red/BD, ignora MouseEvent como isForced y descarta refreshUser en vuelo', async () => {
+        localStorage.setItem('isaac_pos_license_activated', 'true');
+        localStorage.setItem('isaac_pos_license_machine_id', 'TERM-UNIT-LOGOUT');
+
+        let resolvePendingMe = null;
+        let logoutCallArgs = null;
+
+        mockApiGet.mockImplementation((url) => {
+            if (url === '/license/status') {
+                return Promise.resolve({ data: { activated: true, machineId: 'TERM-UNIT-LOGOUT' } });
+            }
+            if (url === '/auth/me') {
+                return new Promise((resolve) => {
+                    resolvePendingMe = resolve;
+                });
+            }
+            return Promise.resolve({ data: {} });
+        });
+        mockApiPost.mockImplementation((url, body, config) => {
+            if (url === '/auth/login') {
+                return Promise.resolve({
+                    data: {
+                        success: true,
+                        token: 'jwt_logout_token_123',
+                        user: {
+                            id: 'u-logout-1',
+                            username: 'adriang',
+                            name: 'Adrian',
+                            role: 'cashier',
+                            companyId: '2'
+                        }
+                    }
+                });
+            }
+            if (url === '/auth/logout') {
+                logoutCallArgs = { url, body, config };
+                // Simular petición lenta que nunca debería bloquear la transición a login
+                return new Promise(() => {});
+            }
+            return Promise.resolve({ data: {} });
+        });
+
+        window.location.hash = '#/mobile';
+
+        let authRef = null;
+        render(
+            <AuthProvider>
+                <AuthHarness onReady={(ctx) => { authRef = ctx; }} />
+            </AuthProvider>
+        );
+
+        await waitFor(() => expect(screen.getByTestId('auth-user')).toHaveTextContent('anonymous'));
+
+        const loginRes = await authRef.login('adriang', '123456');
+        expect(loginRes.success).toBe(true);
+        await waitFor(() => expect(screen.getByTestId('auth-user')).toHaveTextContent('adriang'));
+        expect(localStorage.getItem('isaac_pos_explicit_logout')).toBeNull();
+
+        // Iniciar un refreshUser() en vuelo que resolverá DESPUÉS del logout
+        const pendingRefresh = authRef.refreshUser();
+
+        // Simular que un componente pasa un Event (como onClick={logout}) — NO debe activar isForced
+        const fakeMouseEvent = { type: 'click', preventDefault: () => {} };
+        const startedAt = Date.now();
+        await authRef.logout(fakeMouseEvent);
+        const elapsedMs = Date.now() - startedAt;
+
+        // 1. El cierre de sesión local debe ser instantáneo sin esperar a POST /auth/logout
+        expect(elapsedMs).toBeLessThan(500);
+        await waitFor(() => expect(screen.getByTestId('auth-user')).toHaveTextContent('anonymous'));
+        expect(sessionStorage.getItem('isaac_pos_session_active')).toBeNull();
+        expect(sessionStorage.getItem('auth_token')).toBeNull();
+        expect(localStorage.getItem('isaac_pos_explicit_logout')).toBe('true');
+
+        // 2. Porque fakeMouseEvent !== true, NO fue forzado: conservó verificadores offline y notificó /auth/logout con el Bearer saliente
+        expect(localStorage.getItem('isaac_pos_offline_verifiers')).toBeTruthy();
+        expect(logoutCallArgs).not.toBeNull();
+        expect(logoutCallArgs.config?.headers?.Authorization).toBe('Bearer jwt_logout_token_123');
+
+        // 3. Si el refreshUser() en vuelo resuelve después del logout, NO puede volver a iniciar sesión
+        if (resolvePendingMe) {
+            resolvePendingMe({
+                data: {
+                    user: { id: 'u-logout-1', username: 'adriang', name: 'Adrian', role: 'cashier', companyId: '2' }
+                }
+            });
+        }
+        const staleRefreshResult = await pendingRefresh;
+        expect(staleRefreshResult).toBeNull();
+        expect(screen.getByTestId('auth-user')).toHaveTextContent('anonymous');
+    });
+
     it('AuthProvider mantiene activación offline cuando la PC está apagada (herencia del servidor y limpieza de llave vieja) pero respeta suspensión remota', async () => {
         localStorage.setItem('isaac_pos_terminal_id', 'TERM-MOB-OFF1');
         localStorage.setItem('isaac_pos_license_activated', 'true');

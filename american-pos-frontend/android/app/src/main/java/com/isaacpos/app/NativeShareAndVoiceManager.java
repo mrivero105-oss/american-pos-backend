@@ -307,7 +307,9 @@ final class NativeShareAndVoiceManager {
     }
 
     void setScreenSecure(Activity act, PluginCall call) {
-        boolean secure = Boolean.TRUE.equals(call.getBoolean("secure", true));
+        Boolean secureParam = call.getBoolean("secure");
+        Boolean enabledParam = call.getBoolean("enabled");
+        boolean secure = secureParam != null ? secureParam : (enabledParam != null ? enabledParam : true);
         if (!isActivityAlive(act)) {
             call.reject("Actividad no disponible para FLAG_SECURE");
             return;

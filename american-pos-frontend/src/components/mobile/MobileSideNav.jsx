@@ -393,6 +393,7 @@ export default function MobileSideNav({
 
             {/* Pie del Menú con Controles de Hardware y Arquitectura Visual */}
             <div
+              onPointerDown={(e) => e.stopPropagation()}
               className={`p-3 border-t shrink-0 space-y-2 ${
                 isCarbonSidebar ? 'border-[#1e242e] bg-[#080a0e]' : 'border-[#d8dee8] bg-[#f8fafc]'
               }`}
@@ -483,14 +484,17 @@ export default function MobileSideNav({
 
                 {user && (
                   <button
+                    type="button"
                     onClick={() => {
                       onClose();
-                      logout();
+                      logout(false);
                     }}
-                    className="p-2 rounded-[6px] bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 transition-all cursor-pointer"
+                    className="min-w-[44px] min-h-[44px] px-3 py-2 rounded-[6px] bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 flex items-center justify-center gap-1.5 text-[11px] font-black transition-all cursor-pointer active:scale-95 shrink-0"
                     title="Cerrar sesión"
+                    aria-label="Cerrar sesión"
                   >
                     <LogOut size={15} />
+                    <span>Salir</span>
                   </button>
                 )}
               </div>

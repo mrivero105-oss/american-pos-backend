@@ -14,6 +14,7 @@ const OFFLINE_VERIFIERS_KEY = 'isaac_pos_offline_verifiers';
 const LEGACY_OFFLINE_BIO_HASHES_KEY = 'isaac_pos_offline_bio_hashes';
 const OFFLINE_LOGIN_LOCKOUT_KEY = 'isaac_pos_offline_login_attempts';
 const SESSION_REVOKED_KEY = 'isaac_pos_session_revoked';
+const EXPLICIT_LOGOUT_KEY = 'isaac_pos_explicit_logout';
 const LAST_ONLINE_AUTH_KEY = 'isaac_pos_last_online_auth_at';
 const MAX_OFFLINE_SESSION_MS = 24 * 60 * 60 * 1000;
 const MAX_OFFLINE_LOGIN_ATTEMPTS = 5;
@@ -24,6 +25,7 @@ function markOnlineAuthSuccess() {
     try {
         if (typeof localStorage !== 'undefined') {
             localStorage.removeItem(SESSION_REVOKED_KEY);
+            localStorage.removeItem(EXPLICIT_LOGOUT_KEY);
             localStorage.setItem(LAST_ONLINE_AUTH_KEY, String(Date.now()));
         }
     } catch (_storageErr) {
@@ -338,6 +340,7 @@ export const AuthProvider = ({ children }) => {
     const [loading, setLoading] = useState(true);
     const [isLocked, setIsLocked] = useState(false);
     const sessionExpiredRef = useRef(false);
+    const authEpochRef = useRef(0);
     const [licenseInfo, setLicenseInfo] = useState(() => readStoredLicenseInfo());
     const [isActivated, setIsActivated] = useState(() => {
         if (typeof window === 'undefined') return false;
@@ -474,68 +477,103 @@ export const AuthProvider = ({ children }) => {
     };
 
     const logout = useCallback(async (isForced = false) => {
-        if (!isForced) {
-            try {
-                await api.post('/auth/logout', {}, { timeout: 1500 });
-            } catch (e) {
-                console.error('Error during logout:', e);
-            }
-        }
+        // Estrictamente booleano: evita que un MouseEvent pasado por onClick={logout} active modo forzado
+        const forceFlag = isForced === true;
+        authEpochRef.current += 1;
+        const outgoingToken = secureMobileStorage.getToken();
+
         const isMobileClient = typeof window !== 'undefined' && (
             Boolean(window.Capacitor?.isNativePlatform?.()) ||
             window.location.hash.includes('/mobile') ||
             /Android|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '')
         );
+
+        // 1. Limpieza síncrona inmediata de estado y credenciales (cierre de sesión < 50 ms sin esperar red ni disco)
+        secureMobileStorage.setSessionActive(false);
         sessionStorage.removeItem('isaac_pos_session_active');
         secureMobileStorage.removeToken();
+        sessionStorage.removeItem('stockAlertDismissed');
         try {
             localStorage.removeItem('isaac_pos_is_offline_mode');
-            if (isForced) {
+            localStorage.setItem(EXPLICIT_LOGOUT_KEY, 'true');
+            if (forceFlag) {
                 localStorage.removeItem(OFFLINE_VERIFIERS_KEY);
                 localStorage.removeItem('isaac_pos_cached_cashiers');
                 localStorage.removeItem(LAST_ONLINE_AUTH_KEY);
             }
-            // En móvil durante cambio de turno manual (!isForced), conservar el catálogo compartido del comercio
-            // para permitir ventas offline si hay corte de luz/red. En revocación forzada o escritorio, limpiar productos.
-            const shouldClearProducts = isForced || !isMobileClient;
-            if (primaryDb && typeof primaryDb.clear === 'function') {
-                if (shouldClearProducts) {
-                    await primaryDb.clear('products').catch(() => {});
-                }
-                if (typeof primaryDb.getAll === 'function' && typeof primaryDb.delete === 'function') {
-                    const cachedSales = await primaryDb.getAll('sales').catch(() => []);
-                    for (const s of (cachedSales || [])) {
-                        if (s?.id && s.status !== 'pending_sync' && !String(s.id).startsWith('off_')) {
-                            await primaryDb.delete('sales', s.id).catch(() => {});
-                        }
-                    }
-                }
-            }
-            if (shouldClearProducts && localDb?.products?.clear) {
-                await localDb.products.clear().catch(() => {});
-            }
-            if (localDb?.sales?.where) {
-                const dexieSales = await localDb.sales.toArray().catch(() => []);
-                const syncedIds = (dexieSales || [])
-                    .filter((s) => s?.id && s.status !== 'pending_sync' && !String(s.id).startsWith('off_'))
-                    .map((s) => s.id);
-                if (syncedIds.length > 0 && typeof localDb.sales.bulkDelete === 'function') {
-                    await localDb.sales.bulkDelete(syncedIds).catch(() => {});
-                }
-            }
-        } catch (_purgeErr) {
-            // Limpieza best-effort en entornos sin IndexedDB/SQLite
-        }
-        if (!isMobileClient || isForced) {
+        } catch (_lsErr) { /* noop */ }
+
+        if (!isMobileClient || forceFlag) {
             secureMobileStorage.removeUserProfile();
         }
-        sessionStorage.removeItem('stockAlertDismissed');
         if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('auth-logout'));
         }
-        setUser(null);
         setIsLocked(false);
-        window.location.replace(isMobileClient ? '#/mobile' : '#/login');
+        setUser(null);
+        if (typeof window !== 'undefined') {
+            const targetHash = isMobileClient ? '#/mobile' : '#/login';
+            if (window.location.hash !== targetHash) {
+                window.location.replace(targetHash);
+            }
+        }
+
+        // 2. Notificar al servidor en segundo plano (con el token saliente explícito y timeout corto)
+        if (!forceFlag) {
+            api.post(
+                '/auth/logout',
+                {},
+                {
+                    timeout: 1500,
+                    headers: outgoingToken ? { Authorization: `Bearer ${outgoingToken}` } : undefined
+                }
+            ).catch((e) => {
+                console.warn('[Auth] Aviso cerrando sesión en servidor (ya cerrada localmente):', e?.message || e);
+            });
+        }
+
+        // 3. Purga de caché local en segundo plano (atómica en SQLite, nunca bloquea la UI ni la transición a login)
+        const shouldClearProducts = forceFlag || !isMobileClient;
+        (async () => {
+            try {
+                if (primaryDb && typeof primaryDb.clear === 'function') {
+                    if (shouldClearProducts) {
+                        await primaryDb.clear('products').catch(() => {});
+                    }
+                    if (typeof primaryDb.getAll === 'function') {
+                        const cachedSales = await primaryDb.getAll('sales').catch(() => []);
+                        const pendingOnly = (cachedSales || []).filter(
+                            (s) => s?.id && (s.status === 'pending_sync' || String(s.id).startsWith('off_'))
+                        );
+                        if (pendingOnly.length < (cachedSales || []).length) {
+                            if (typeof primaryDb.replaceAllAtomic === 'function') {
+                                await primaryDb.replaceAllAtomic('sales', pendingOnly).catch(() => {});
+                            } else if (typeof primaryDb.delete === 'function') {
+                                for (const s of (cachedSales || [])) {
+                                    if (s?.id && s.status !== 'pending_sync' && !String(s.id).startsWith('off_')) {
+                                        await primaryDb.delete('sales', s.id).catch(() => {});
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (shouldClearProducts && localDb?.products?.clear) {
+                    await localDb.products.clear().catch(() => {});
+                }
+                if (localDb?.sales?.where) {
+                    const dexieSales = await localDb.sales.toArray().catch(() => []);
+                    const syncedIds = (dexieSales || [])
+                        .filter((s) => s?.id && s.status !== 'pending_sync' && !String(s.id).startsWith('off_'))
+                        .map((s) => s.id);
+                    if (syncedIds.length > 0 && typeof localDb.sales.bulkDelete === 'function') {
+                        await localDb.sales.bulkDelete(syncedIds).catch(() => {});
+                    }
+                }
+            } catch (_purgeErr) {
+                // Limpieza best-effort en entornos sin IndexedDB/SQLite
+            }
+        })();
     }, []);
 
     const checkLicense = useCallback(async () => {
@@ -757,13 +795,15 @@ export const AuthProvider = ({ children }) => {
             let isSessionActive = secureMobileStorage.isSessionActive();
             const isNativeCapacitor = typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.());
             const wasSessionRevoked = localStorage.getItem(SESSION_REVOKED_KEY) === 'true';
+            const wasExplicitLogout = localStorage.getItem(EXPLICIT_LOGOUT_KEY) === 'true';
 
             if (isNativeCapacitor) {
                 secureMobileStorage.restoreSyncKeyFromNative().catch(() => {});
             }
 
-            if (wasSessionRevoked) {
-                // Si el servidor revocó la sesión (401/force_logout), nunca restaurar sesión desde Keystore ni modo offline
+            if (wasSessionRevoked || wasExplicitLogout) {
+                // Si el servidor revocó la sesión (401/force_logout) o el cajero cerró sesión manualmente,
+                // nunca restaurar sesión desde AndroidKeyStore ni modo offline
                 secureMobileStorage.removeToken();
                 secureMobileStorage.setSessionActive(false);
                 isSessionActive = false;
@@ -771,7 +811,7 @@ export const AuthProvider = ({ children }) => {
 
             // En Android nativo, restaurar el JWT desde Android Keystore (AES-256-GCM) exigiendo desbloqueo por PIN/biometría
             let restoredFromColdStart = false;
-            if (!isSessionActive && !wasSessionRevoked && isNativeCapacitor) {
+            if (!isSessionActive && !wasSessionRevoked && !wasExplicitLogout && isNativeCapacitor) {
                 const restoredNativeToken = await secureMobileStorage.restoreTokenFromNative();
                 if (restoredNativeToken) {
                     secureMobileStorage.setSessionActive(true);
@@ -867,7 +907,9 @@ export const AuthProvider = ({ children }) => {
                 const isSessionActive = typeof window !== 'undefined' && sessionStorage.getItem('isaac_pos_session_active') === 'true';
                 if (!isSessionActive) return;
 
+                const reqEpoch = authEpochRef.current;
                 const res = await api.get('/auth/me');
+                if (reqEpoch !== authEpochRef.current || !secureMobileStorage.isSessionActive()) return;
                 if (res.data?.user) {
                     setUser(res.data.user);
                     if (res.data.user.companyId) {
@@ -1068,6 +1110,7 @@ export const AuthProvider = ({ children }) => {
             secureMobileStorage.setSessionActive(true);
             setUser(userWithOffline);
             secureMobileStorage.setUserProfile(userWithOffline);
+            localStorage.removeItem(EXPLICIT_LOGOUT_KEY);
             localStorage.setItem('isaac_pos_is_offline_mode', 'true');
 
             return { success: true, isOffline: true };
@@ -1176,8 +1219,13 @@ export const AuthProvider = ({ children }) => {
     }, []);
 
     const refreshUser = useCallback(async () => {
+        if (!secureMobileStorage.isSessionActive()) return null;
+        const reqEpoch = authEpochRef.current;
         try {
             const res = await api.get('/auth/me');
+            if (reqEpoch !== authEpochRef.current || !secureMobileStorage.isSessionActive()) {
+                return null;
+            }
             if (res.data?.user) {
                 setUser(res.data.user);
                 secureMobileStorage.setUserProfile(res.data.user);

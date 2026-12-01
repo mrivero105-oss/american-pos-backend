@@ -150,7 +150,7 @@ export default function MobileApp() {
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     const isSensitiveScreen = Boolean(isLocked || !isActivated);
-    PosNativeHardware?.setScreenSecure?.({ enabled: isSensitiveScreen }).catch(() => {});
+    PosNativeHardware?.setScreenSecure?.({ secure: isSensitiveScreen, enabled: isSensitiveScreen }).catch(() => {});
     PosNativeHardware?.setKeepScreenOn?.({ enabled: !isSensitiveScreen }).catch(() => {});
   }, [isLocked, isActivated]);
 

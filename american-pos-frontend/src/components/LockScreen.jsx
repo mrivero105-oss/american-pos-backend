@@ -231,9 +231,10 @@ const LockScreen = ({ user, onUnlock, onLogout }) => {
           </form>
 
           <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-center">
-            <button 
-              onClick={onLogout}
-              className="flex items-center gap-1.5 p-1.5 text-xs font-semibold uppercase text-slate-500 hover:text-rose-600 rounded-md transition-colors cursor-pointer"
+            <button
+              type="button"
+              onClick={() => onLogout?.(false)}
+              className="flex items-center gap-1.5 min-h-[44px] px-3 text-xs font-semibold uppercase text-slate-500 hover:text-rose-600 rounded-md transition-colors cursor-pointer"
             >
               <LogOut size={13} /> Cerrar Sesión
             </button>

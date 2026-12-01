@@ -82,6 +82,7 @@ export default function MobileEmbeddedModuleHost({
   onOpenExchangeRate,
   onOpenBiometrics,
   onOpenQuickCashierSwitch,
+  onLogout,
   isAudioMuted,
   setIsAudioMuted,
   toggleSoundMute,
@@ -136,6 +137,7 @@ export default function MobileEmbeddedModuleHost({
           onOpenBiometrics={() => onOpenBiometrics?.()}
           onOpenSyncCenter={() => setActiveModule('sync')}
           onOpenQuickCashierSwitch={onOpenQuickCashierSwitch}
+          onLogout={onLogout}
           showToast={showToast}
         />
       </NativeViewContainer>
