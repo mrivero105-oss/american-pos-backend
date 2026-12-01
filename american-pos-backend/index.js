@@ -504,12 +504,15 @@ const startServer = (ports, userDataPath = null) => {
                     'x-admin-token', 'X-Admin-Token', 'Accept', 'Origin', 'X-Requested-With',
                     'x-sync-key', 'X-Sync-Key',
                     'x-terminal-id', 'X-Terminal-Id',
+                    'X-Api-Major', 'x-api-major',
+                    'X-Apk-Version-Code', 'x-apk-version-code',
+                    'X-Distribution-Channel', 'x-distribution-channel',
                     'Idempotency-Key', 'idempotency-key', 'x-idempotency-key', 'X-Idempotency-Key',
                     'x-sync-timestamp', 'X-Sync-Timestamp', 'x-sync-signature', 'X-Sync-Signature',
                     'x-signature', 'X-Signature', 'x-timestamp', 'X-Timestamp',
                     'x-signature-timestamp', 'X-Signature-Timestamp'
                 ],
-                exposedHeaders: ['Content-Disposition', 'X-Idempotency-Replayed'],
+                exposedHeaders: ['Content-Disposition', 'X-Idempotency-Replayed', 'X-Api-Major'],
                 optionsSuccessStatus: 200
             };
 
@@ -531,6 +534,43 @@ const startServer = (ports, userDataPath = null) => {
             app.use(cookieParser());
             const { createCompressionOptions } = require('./utils/httpCompression');
             app.use(compression(createCompressionOptions()));
+
+            // Contrato de versión de API mayor (X-Api-Major) → 426 Upgrade Required ante desfase cliente/servidor
+            const SERVER_API_MAJOR = Number(process.env.ISAAC_API_MAJOR || 2) || 2;
+            const MIN_MOBILE_APK_VERSION_CODE = Number(process.env.ISAAC_MIN_MOBILE_APK_VERSION_CODE || 240408) || 240408;
+            const API_MAJOR_EXEMPT_PATHS = new Set([
+                '/hello',
+                '/version.json',
+                '/version-canary.json',
+                '/dist.zip',
+                '/api/app-update-info',
+                '/Isaac-POS-Mobile.apk',
+                '/Isaac-POS.apk',
+                '/api/time',
+                '/time',
+                '/telemetry/ota-stats'
+            ]);
+            app.use((req, res, next) => {
+                res.setHeader('X-Api-Major', String(SERVER_API_MAJOR));
+                if (req.method === 'OPTIONS' || API_MAJOR_EXEMPT_PATHS.has(req.path)) {
+                    return next();
+                }
+                const rawClientMajor = req.headers['x-api-major'];
+                if (rawClientMajor !== undefined && String(rawClientMajor).trim() !== '') {
+                    const parsedMajor = Number.parseInt(String(rawClientMajor).trim(), 10);
+                    if (!Number.isInteger(parsedMajor) || parsedMajor !== SERVER_API_MAJOR) {
+                        return res.status(426).json({
+                            error: 'api_version_mismatch',
+                            code: 'UPGRADE_REQUIRED',
+                            clientApiMajor: Number.isNaN(parsedMajor) ? String(rawClientMajor) : parsedMajor,
+                            serverApiMajor: SERVER_API_MAJOR,
+                            minApkVersionCode: MIN_MOBILE_APK_VERSION_CODE,
+                            message: `Versión de protocolo API incompatible (cliente v${rawClientMajor}, servidor v${SERVER_API_MAJOR}). Actualiza Isaac POS para continuar.`
+                        });
+                    }
+                }
+                return next();
+            });
 
             const isLocalOrLanIp = (ip) => isPrivateLanIp(ip);
 
@@ -682,6 +722,15 @@ const startServer = (ports, userDataPath = null) => {
                 const target = resolveMobileDistributionFile('version.json', { staticPath, baseDir: __dirname });
                 if (target) return res.sendFile(target);
                 res.status(404).json({ error: 'version.json no encontrado' });
+            });
+
+            app.get('/version-canary.json', (req, res) => {
+                res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+                res.setHeader('Pragma', 'no-cache');
+                res.setHeader('Expires', '0');
+                const target = resolveMobileDistributionFile('version-canary.json', { staticPath, baseDir: __dirname });
+                if (target) return res.sendFile(target);
+                res.status(404).json({ error: 'version-canary.json no encontrado' });
             });
 
             app.get('/dist.zip', (req, res) => {
@@ -913,12 +962,18 @@ const startServer = (ports, userDataPath = null) => {
 
             app.get('/hello', (req, res) => {
                 const meta = getServerIdentityMetadata();
+                const apiMajor = Number(process.env.ISAAC_API_MAJOR || 2) || 2;
+                const minApkVersionCode = Number(process.env.ISAAC_MIN_MOBILE_APK_VERSION_CODE || 240408) || 240408;
+                const otaChannel = String(process.env.OTA_CHANNEL || 'stable').trim().toLowerCase() === 'canary' ? 'canary' : 'stable';
                 if (!isPrivateLanClient(req)) {
                     return res.json({
                         status: 'ready',
                         server: 'isaac-pos',
                         serverFingerprint: meta.serverFingerprint,
                         role: process.env.POS_NODE_ROLE || 'MASTER_CLOUD_HUB',
+                        apiMajor,
+                        minApkVersionCode,
+                        otaChannel,
                         dbReady,
                         timestamp: meta.timestamp
                     });
@@ -931,6 +986,9 @@ const startServer = (ports, userDataPath = null) => {
                     serverFingerprint: meta.serverFingerprint,
                     identitySignature: meta.identitySignature,
                     role: process.env.POS_NODE_ROLE || 'MASTER_CLOUD_HUB',
+                    apiMajor,
+                    minApkVersionCode,
+                    otaChannel,
                     ips: meta.localIps,
                     dbDialect: process.env.DB_DIALECT || 'postgres',
                     dbReady,
@@ -994,6 +1052,16 @@ const startServer = (ports, userDataPath = null) => {
                 }
                 res.json({ success: true, ...topology });
             });
+
+            // Telemetría enterprise de flota móvil y adopción OTA (sin PII, con rate-limit dedicado)
+            const telemetryLimiter = createIpRateLimiter({
+                windowMs: 15 * 60 * 1000,
+                max: 240,
+                message: { error: 'Límite de telemetría alcanzado temporalmente.' },
+                skipDirectLoopback: true
+            });
+            const telemetryRoutes = require('./routes/telemetry');
+            app.use('/telemetry', telemetryLimiter, waitForDb, verifySyncOrToken, telemetryRoutes);
 
             // Helper para resolver estrictamente la empresa autorizada del usuario sin cruzar datos de otros tenants
             const resolveActiveCompanyId = async (explicitCompanyId) => {

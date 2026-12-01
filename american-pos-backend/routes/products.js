@@ -1028,12 +1028,28 @@ router.post('/upload-image', requirePermission('canCreateProducts'), async (req,
         }
         
         const data = Buffer.from(matches[2], 'base64');
-        let extension = type.split('/')[1] || 'jpg';
-        
-        // Bloquear extensiones que no sean imágenes (por si intentan saltarse el filtro)
-        const safeExtensions = ['jpeg', 'jpg', 'png', 'webp', 'gif'];
-        if (!safeExtensions.includes(extension.toLowerCase())) {
-            return res.status(403).json({ error: 'Formato de imagen no permitido.' });
+        const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+        if (!data || data.length < 12 || data.length > MAX_IMAGE_BYTES) {
+            return res.status(400).json({ error: 'Tamaño de imagen inválido (máximo 10 MB).' });
+        }
+
+        // Validación estricta de magic bytes reales (impide payloads HTML/SVG/EXE disfrazados de imagen)
+        const isJpeg = data[0] === 0xFF && data[1] === 0xD8 && data[2] === 0xFF;
+        const isPng = data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4E && data[3] === 0x47
+            && data[4] === 0x0D && data[5] === 0x0A && data[6] === 0x1A && data[7] === 0x0A;
+        const isGif = data[0] === 0x47 && data[1] === 0x49 && data[2] === 0x46 && data[3] === 0x38
+            && (data[4] === 0x37 || data[4] === 0x39) && data[5] === 0x61;
+        const isWebp = data[0] === 0x52 && data[1] === 0x49 && data[2] === 0x46 && data[3] === 0x46
+            && data[8] === 0x57 && data[9] === 0x45 && data[10] === 0x42 && data[11] === 0x50;
+
+        let extension = null;
+        if (isJpeg) extension = 'jpg';
+        else if (isPng) extension = 'png';
+        else if (isWebp) extension = 'webp';
+        else if (isGif) extension = 'gif';
+
+        if (!extension) {
+            return res.status(403).json({ error: 'Contenido binario de imagen inválido o no permitido (magic bytes rechazados).' });
         }
         
         const filename = `product_${Date.now()}_${Math.floor(Math.random() * 1000)}.${extension}`;

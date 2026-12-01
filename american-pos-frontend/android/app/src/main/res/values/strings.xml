@@ -2,6 +2,13 @@
 <resources>
     <string name="app_name">Isaac POS Mobile</string>
     <string name="title_activity_main">Isaac POS Mobile</string>
-    <string name="package_name">com.isaacpos.app</string>
-    <string name="custom_url_scheme">com.isaacpos.app</string>
+    <string name="scanner_last_code_single">✓ %1$s</string>
+    <string name="scanner_last_code_burst">✓ %1$s  (+%2$d)</string>
+    <string name="scanner_torch_on">Luz ON</string>
+    <string name="scanner_torch_off">Luz</string>
+    <string name="scanner_burst_badge">RÁFAGA (%1$d)</string>
+    <string name="scanner_burst_on">Ráfaga ON</string>
+    <string name="scanner_burst_off">Ráfaga +1</string>
+    <string name="scanner_done">Listo</string>
+    <string name="scanner_done_count">Listo (%1$d)</string>
 </resources>

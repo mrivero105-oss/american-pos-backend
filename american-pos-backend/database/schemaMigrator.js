@@ -6,7 +6,7 @@
  * estadísticas extendidas e índices B-Tree/GIN.
  */
 
-const TARGET_SCHEMA_VERSION = 240417;
+const TARGET_SCHEMA_VERSION = 240418;
 const POST_CONNECT_SCHEMA_MARKER = `post_connect:${TARGET_SCHEMA_VERSION}`;
 
 // Conservado por compatibilidad de exportación; el esquema en PostgreSQL se gestiona vía runPostConnectMigrations
@@ -265,6 +265,7 @@ async function canUsePostConnectFastPath(sequelize, marker) {
                     AND to_regclass('public."BusinessSettings"') IS NOT NULL
                     AND to_regclass('public."IdempotencyKeys"') IS NOT NULL
                     AND to_regclass('public."ProductTombstones"') IS NOT NULL
+                    AND to_regclass('public.mobile_telemetry_events') IS NOT NULL
                     AND to_regclass('public."product_presentaciones"') IS NOT NULL
                     AND to_regclass('public.mv_daily_sales_summary') IS NOT NULL) AS has_objects,
                 EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'isaac_app') AS has_role,
@@ -585,6 +586,29 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             await sequelize.query(`
                 CREATE INDEX IF NOT EXISTS idx_product_tombstones_company_deleted
                 ON "ProductTombstones"("companyId", "deletedAt");
+            `);
+            await sequelize.query(`
+                CREATE TABLE IF NOT EXISTS mobile_telemetry_events (
+                    id BIGSERIAL PRIMARY KEY,
+                    "companyId" VARCHAR(64) NOT NULL DEFAULT '2',
+                    "terminalId" VARCHAR(128) NOT NULL DEFAULT 'unknown',
+                    "eventType" VARCHAR(48) NOT NULL,
+                    severity VARCHAR(16) NOT NULL DEFAULT 'info',
+                    "apkVersionCode" INTEGER NOT NULL DEFAULT 0,
+                    "otaVersion" VARCHAR(64) NOT NULL DEFAULT '',
+                    "otaChannel" VARCHAR(24) NOT NULL DEFAULT 'stable',
+                    distribution VARCHAR(32) NOT NULL DEFAULT 'enterpriseDirect',
+                    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+            `);
+            await sequelize.query(`
+                CREATE INDEX IF NOT EXISTS idx_mobile_telemetry_company_created
+                ON mobile_telemetry_events ("companyId", "createdAt" DESC);
+            `);
+            await sequelize.query(`
+                CREATE INDEX IF NOT EXISTS idx_mobile_telemetry_company_type
+                ON mobile_telemetry_events ("companyId", "eventType", "createdAt" DESC);
             `);
         } catch (bsErr) {
             console.warn('[Schema] Warning ensuring BusinessSettings / IdempotencyKeys tables:', bsErr.message);

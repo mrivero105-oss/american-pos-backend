@@ -169,6 +169,7 @@ jobs:
             tests/test_phase_a_funnel_and_finance.test.mjs \
             tests/test_phase_b_resilience_and_sync.test.mjs \
             tests/test_phase_c_pairing_and_ux.test.mjs \
+            tests/test_phase_d_enterprise_and_playstore.test.mjs \
             tests/test_mobile_audit_remediation.test.mjs \
             tests/test_cloud_isolation_level2.test.mjs \
             tests/test_e2e_api_and_socket.test.mjs \
@@ -181,7 +182,7 @@ jobs:
             tests/test_phase3_modern_stack.test.mjs
 
   android-native-ci:
-    name: Android Native CI (Capacitor Sync, JUnit, LintRelease & Debug APK)
+    name: Android Native CI (Dual Flavor Release APK/AAB, JUnit, Lint & 8/8 Gates)
     runs-on: ubuntu-latest
     needs: [frontend-lint-and-build]
     steps:
@@ -201,6 +202,9 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Setup Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Setup Android SDK (accept licenses & ensure API 36)
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -219,17 +223,51 @@ jobs:
         with:
           name: frontend-dist
 
-      - name: Install frontend dependencies & sync Capacitor Android
+      - name: Install frontend dependencies, sign ephemeral CI OTA v2 & sync Capacitor Android
         working-directory: american-pos-frontend
         run: |
           npm ci
+          mkdir -p /tmp/ci-ota-keys
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /tmp/ci-ota-keys/ota_priv.pem
+          openssl rsa -pubout -in /tmp/ci-ota-keys/ota_priv.pem -out /tmp/ci-ota-keys/ota_pub.pem
+          OTA_SIGNING_PRIVATE_KEY_PATH=/tmp/ci-ota-keys/ota_priv.pem node sync-mobile-ota.cjs
           npx cap sync android
 
-      - name: Run Android JUnit, LintRelease & Debug APK compilation
+      - name: Generate ephemeral CI Android signing keystore
+        run: |
+          mkdir -p /tmp/ci-android-keys
+          keytool -genkeypair -v \
+            -keystore /tmp/ci-android-keys/ci-release.jks \
+            -alias isaacpos-ci \
+            -keyalg RSA -keysize 2048 -validity 30 \
+            -storepass ci_release_store_pass_2026 \
+            -keypass ci_release_key_pass_2026 \
+            -dname "CN=Isaac POS CI, OU=Mobile, O=IsaacPOS, C=VE"
+
+      - name: Run Android JUnit, Dual-Flavor Lint, Release APK (enterpriseDirect) & Play Store AAB
         working-directory: american-pos-frontend/android
+        env:
+          KEYSTORE_FILE: /tmp/ci-android-keys/ci-release.jks
+          KEYSTORE_PASSWORD: ci_release_store_pass_2026
+          KEY_ALIAS: isaacpos-ci
+          KEY_PASSWORD: ci_release_key_pass_2026
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest lintRelease assembleDebug --no-daemon
+          ./gradlew \
+            testEnterpriseDirectDebugUnitTest \
+            testPlayStoreDebugUnitTest \
+            lintPlayStoreRelease \
+            lintEnterpriseDirectRelease \
+            assembleEnterpriseDirectRelease \
+            bundlePlayStoreRelease \
+            --no-daemon
+
+      - name: Run 8/8 Mobile Release Gates (APK v2+v3, 16KB ELF, OTA v2 RSA, R8 Mapping)
+        run: |
+          mkdir -p dist_installers
+          cp american-pos-frontend/android/app/build/outputs/apk/enterpriseDirect/release/app-enterpriseDirect-release.apk dist_installers/Isaac-POS-Mobile.apk
+          cp american-pos-frontend/android/app/build/outputs/bundle/playStoreRelease/app-playStore-release.aab dist_installers/Isaac-POS-Mobile.aab
+          OTA_PUBLIC_KEY_PEM_OVERRIDE="$(cat /tmp/ci-ota-keys/ota_pub.pem)" node scripts/verify_mobile_release.mjs --artifacts-only
 
   e2e-playwright:
     name: Full-Stack Real Browser E2E (Playwright + PG16)

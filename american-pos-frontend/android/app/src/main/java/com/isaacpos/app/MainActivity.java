@@ -17,10 +17,12 @@ import android.webkit.WebView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.graphics.Insets;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
+import java.util.Locale;
 
 public class MainActivity extends BridgeActivity {
     private long lastBackPressTime = 0;
@@ -36,6 +38,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        SplashScreen.installSplashScreen(this);
+        NativeCrashTelemetryManager.installUncaughtHandlerOnce(this);
         registerPlugin(PosNativeHardwarePlugin.class);
         super.onCreate(savedInstanceState);
 
@@ -244,8 +248,13 @@ public class MainActivity extends BridgeActivity {
             settings.setAllowContentAccess(false);
             settings.setGeolocationEnabled(false);
 
-            // Permitir peticiones a servidores LAN RFC1918 desde origen HTTPS local de Capacitor
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+            // En distribución Play Store exigir HTTPS estricto (MIXED_CONTENT_NEVER_ALLOW);
+            // en distribución enterpriseDirect permitir servidores LAN RFC1918 locales.
+            settings.setMixedContentMode(
+                BuildConfig.HTTPS_ONLY
+                    ? WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    : WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            );
 
             // SafeBrowsing activo (protección contra phishing/malware en navegación externa)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -273,8 +282,26 @@ public class MainActivity extends BridgeActivity {
                 });
             }
 
-            // Descargas permitidas solo por HTTPS público o HTTP hacia LAN privada RFC1918
+            // Descargas permitidas solo por HTTPS público o HTTP hacia LAN privada RFC1918;
+            // en flavor playStore bloquear descargas directas de .apk (cumplimiento políticas Google Play)
             webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+                String lowerUrl = url != null ? url.toLowerCase(Locale.ROOT) : "";
+                if (!BuildConfig.ALLOW_DIRECT_APK_DOWNLOAD && (lowerUrl.endsWith(".apk") || lowerUrl.contains(".apk?"))) {
+                    Toast.makeText(
+                        MainActivity.this,
+                        "Actualiza Isaac POS directamente desde Google Play Store.",
+                        Toast.LENGTH_SHORT
+                    ).show();
+                    return;
+                }
+                if (BuildConfig.HTTPS_ONLY && !lowerUrl.startsWith("https://")) {
+                    Toast.makeText(
+                        MainActivity.this,
+                        "Descarga bloqueada: esta versión exige HTTPS obligatorio.",
+                        Toast.LENGTH_SHORT
+                    ).show();
+                    return;
+                }
                 if (!NativeHardwareUtils.isAllowedDownloadOrExternalUrl(url)) {
                     Toast.makeText(
                         MainActivity.this,

@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.view.WindowManager;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.pm.PackageInfoCompat;
@@ -76,6 +77,7 @@ public class PosNativeHardwarePlugin extends Plugin {
     private NativeSqliteManager sqliteManager;
     private NativeNetworkManager networkManager;
     private NativeShareAndVoiceManager shareAndVoiceManager;
+    private NativeCrashTelemetryManager crashTelemetryManager;
     // Referencia fuerte al listener mientras CameraX está abierto (evita recolección GC de WeakReference en ráfaga)
     private NativeVisionScannerActivity.LiveScanListener activeLiveScanListener;
 
@@ -89,6 +91,7 @@ public class PosNativeHardwarePlugin extends Plugin {
         sqliteManager = new NativeSqliteManager(getContext());
         networkManager = new NativeNetworkManager(getContext(), printerNetworkExecutor);
         shareAndVoiceManager = new NativeShareAndVoiceManager(getContext(), ioExecutor);
+        crashTelemetryManager = new NativeCrashTelemetryManager(getContext(), ioExecutor);
     }
 
     // ==================== PERMISOS NATIVOS ====================
@@ -540,10 +543,61 @@ public class PosNativeHardwarePlugin extends Plugin {
             res.put("versionCode", versionCode);
             res.put("versionName", pInfo.versionName != null ? pInfo.versionName : "");
             res.put("packageName", pkg);
+            res.put("distribution", BuildConfig.DISTRIBUTION_CHANNEL);
+            res.put("httpsOnly", BuildConfig.HTTPS_ONLY);
+            res.put("allowDirectApkDownload", BuildConfig.ALLOW_DIRECT_APK_DOWNLOAD);
             call.resolve(res);
         } catch (Exception e) {
             call.reject("No se pudo leer información de compilación del APK: " + e.getMessage());
         }
+    }
+
+    @PluginMethod
+    public void getDistributionInfo(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("distribution", BuildConfig.DISTRIBUTION_CHANNEL);
+        res.put("httpsOnly", BuildConfig.HTTPS_ONLY);
+        res.put("allowDirectApkDownload", BuildConfig.ALLOW_DIRECT_APK_DOWNLOAD);
+        res.put("versionCode", BuildConfig.VERSION_CODE);
+        res.put("versionName", BuildConfig.VERSION_NAME);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void checkPlayStoreUpdate(PluginCall call) {
+        PlayStoreUpdateBridge.checkAndStartUpdate(getActivity(), call);
+    }
+
+    @PluginMethod
+    public void consumeNativeCrashReports(PluginCall call) {
+        crashTelemetryManager.consumeNativeCrashReports(call);
+    }
+
+    @PluginMethod
+    public void setKeepScreenOn(PluginCall call) {
+        final boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
+        final Activity activity = getActivity();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            JSObject res = new JSObject();
+            res.put("success", false);
+            call.resolve(res);
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                if (enabled) {
+                    activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+                JSObject res = new JSObject();
+                res.put("success", true);
+                res.put("enabled", enabled);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Error ajustando FLAG_KEEP_SCREEN_ON: " + e.getMessage());
+            }
+        });
     }
 
     // ==================== CICLO DE VIDA ====================

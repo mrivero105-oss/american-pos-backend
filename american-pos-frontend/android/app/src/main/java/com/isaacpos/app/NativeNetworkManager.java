@@ -79,7 +79,7 @@ final class NativeNetworkManager {
             try {
                 // 1. Priorizar red Wi-Fi / Ethernet activa mediante ConnectivityManager + LinkProperties
                 ConnectivityManager cm = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
-                if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                if (cm != null) {
                     Network activeNet = cm.getActiveNetwork();
                     NetworkCapabilities caps = activeNet != null ? cm.getNetworkCapabilities(activeNet) : null;
                     if (caps != null) {

@@ -17,9 +17,46 @@ const getOnlineLicenseService = () => {
     return OnlineLicenseServiceRef;
 };
 
-// Memory Cache for Terminal Licenses
+// Memory Cache for Terminal Licenses & active remote registers enforcement (maxRegisters)
 const terminalLicenseCache = new Map();
+const activeRemoteRegistersByLicense = new Map();
 const CACHE_TTL = 1000 * 60 * 5; // 5 minutos
+const REMOTE_REGISTER_TTL = 1000 * 60 * 60 * 24; // 24 horas
+
+function enforceMaxRegistersLimit(licenseIdKey, terminalId, maxRegisters, now) {
+    const maxRegs = Number(maxRegisters);
+    if (!Number.isFinite(maxRegs) || maxRegs <= 0) {
+        return { allowed: true };
+    }
+    // 1 caja pertenece al servidor principal PC; el resto son terminales remotos (móviles/LAN)
+    const allowedRemoteSlots = Math.max(0, Math.floor(maxRegs) - 1);
+    const key = String(licenseIdKey || 'default');
+    let activeMap = activeRemoteRegistersByLicense.get(key);
+    if (!activeMap) {
+        activeMap = new Map();
+        activeRemoteRegistersByLicense.set(key, activeMap);
+    }
+    // Purgar terminales inactivos expirados
+    for (const [tid, lastSeen] of activeMap.entries()) {
+        if ((now - lastSeen) > REMOTE_REGISTER_TTL) {
+            activeMap.delete(tid);
+        }
+    }
+    if (activeMap.has(terminalId)) {
+        activeMap.set(terminalId, now);
+        return { allowed: true, activeRemoteCount: activeMap.size, allowedRemoteSlots };
+    }
+    if (activeMap.size >= allowedRemoteSlots) {
+        return {
+            allowed: false,
+            activeRemoteCount: activeMap.size,
+            allowedRemoteSlots,
+            maxRegisters: Math.floor(maxRegs)
+        };
+    }
+    activeMap.set(terminalId, now);
+    return { allowed: true, activeRemoteCount: activeMap.size, allowedRemoteSlots };
+}
 
 /**
  * Middleware to verify license status per terminal
@@ -27,8 +64,13 @@ const CACHE_TTL = 1000 * 60 * 5; // 5 minutos
  * Features: Regex-based strict exemption, per-terminal isolation and TTL Memoization.
  */
 const verifyLicense = async (req, res, next) => {
-    // Exempt routes (activation, health check, business info, OTA artifacts and public catalog read-only)
-    const isExactExempt = ['/license/status', '/license/activate', '/license/sync-online', '/hello', '/settings/business', '/settings/is-setup', '/version.json', '/dist.zip', '/api/app-update-info', '/Isaac-POS-Mobile.apk', '/settings/rate', '/sync/cloud-client-config'].includes(req.path);
+    // Exempt routes (activation, health check, business info, OTA artifacts, telemetry and public catalog read-only)
+    const isExactExempt = [
+        '/license/status', '/license/activate', '/license/sync-online', '/hello',
+        '/settings/business', '/settings/is-setup', '/version.json', '/version-canary.json',
+        '/dist.zip', '/api/app-update-info', '/Isaac-POS-Mobile.apk', '/settings/rate',
+        '/sync/cloud-client-config', '/telemetry/ota-stats', '/telemetry/mobile-events'
+    ].includes(req.path);
     const isAuthRoute = req.path.startsWith('/auth/') && !req.path.endsWith('/public-cashiers'); 
     // Allowlist explícita mínima (eliminada exención blanket /*/public-* para que public-sync y pagos respeten la licencia)
     const isExplicitPublicCatalog = req.method === 'GET' && req.path === '/products/public-catalog';
@@ -186,7 +228,7 @@ const verifyLicense = async (req, res, next) => {
             validatedClaims = validation.claims || null;
         }
 
-        // 3b. Enforcement real de plan/tier firmado en la licencia RSA v2 (si la llave define restricciones)
+        // 3b. Enforcement real de plan/tier y cupo de cajas (maxRegisters) firmado en la licencia RSA v2
         if (!isServerHost && validatedClaims) {
             const planStr = String(validatedClaims.plan || '').toLowerCase();
             if (validatedClaims.allowMobile === false || planStr === 'pc_only' || planStr === 'single_pc') {
@@ -198,6 +240,22 @@ const verifyLicense = async (req, res, next) => {
                     machineId: terminalId,
                     serverMachineId
                 });
+            }
+
+            if (Number(validatedClaims.maxRegisters) > 0) {
+                const licenseKeyId = activeLicense.id || activeLicense.machineId || serverMachineId;
+                const slotEval = enforceMaxRegistersLimit(licenseKeyId, terminalId, validatedClaims.maxRegisters, now);
+                if (!slotEval.allowed) {
+                    terminalLicenseCache.delete(cacheKey);
+                    return res.status(403).json({
+                        error: 'max_registers_exceeded',
+                        message: `Límite de cajas activas alcanzado (${slotEval.maxRegisters} cajas totales permitidas por tu licencia). Desvincula un terminal o amplía tu plan.`,
+                        maxRegisters: slotEval.maxRegisters,
+                        activeRemoteRegisters: slotEval.activeRemoteCount,
+                        machineId: terminalId,
+                        serverMachineId
+                    });
+                }
             }
         }
 
@@ -245,9 +303,13 @@ const clearLicenseCache = (terminalId = null) => {
         terminalLicenseCache.delete(terminalId);
         terminalLicenseCache.delete(`HOST:${terminalId}`);
         terminalLicenseCache.delete(`CLIENT:${terminalId}`);
+        for (const activeMap of activeRemoteRegistersByLicense.values()) {
+            activeMap.delete(terminalId);
+        }
     } else {
         terminalLicenseCache.clear();
+        activeRemoteRegistersByLicense.clear();
     }
 };
 
-module.exports = { verifyLicense, clearLicenseCache };
+module.exports = { verifyLicense, clearLicenseCache, enforceMaxRegistersLimit };

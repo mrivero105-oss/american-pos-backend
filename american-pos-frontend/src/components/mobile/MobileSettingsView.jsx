@@ -17,9 +17,11 @@ import {
   Smartphone,
   Download
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import mobilePrinterService from '../../services/mobilePrinterService';
-import { otaUpdateService } from '../../services/otaUpdateService';
-import { getRemoteServerUrl, getSavedLanServerIp } from '../../services/api';
+import { getNativeDistributionInfo, otaUpdateService } from '../../services/otaUpdateService';
+import { getLastDeviceSecuritySnapshot, runDeviceSecurityCheck } from '../../services/fleetTelemetryService';
+import { getRemoteServerUrl, getSavedLanServerIp, PosNativeHardware } from '../../services/api';
 
 /**
  * Ajustes Móviles Nativos (reemplaza el monolito Settings.jsx de escritorio de 293 KB en el APK).
@@ -64,10 +66,13 @@ export default function MobileSettingsView({
   const [printerSummary, setPrinterSummary] = useState(() => mobilePrinterService.getActivePrinterSummary());
   const [spoolerStatus, setSpoolerStatus] = useState(() => mobilePrinterService.getQueueStatus());
   const [checkingOta, setCheckingOta] = useState(false);
+  const [otaChannel, setOtaChannelState] = useState(() => otaUpdateService.getChannel());
+  const [distInfo, setDistInfo] = useState({ distribution: 'enterpriseDirect', httpsOnly: false, allowDirectApkDownload: true });
+  const [deviceSecurity, setDeviceSecurity] = useState(() => getLastDeviceSecuritySnapshot());
 
   const lanIp = getSavedLanServerIp();
   const funnelUrl = getRemoteServerUrl();
-  const appVersion = String(import.meta.env.VITE_MOBILE_BUILD_VERSION || '24.4.1');
+  const appVersion = String(import.meta.env.VITE_MOBILE_BUILD_VERSION || '24.4.2');
 
   useEffect(() => {
     setPrinterSummary(mobilePrinterService.getActivePrinterSummary());
@@ -75,7 +80,17 @@ export default function MobileSettingsView({
       setSpoolerStatus(st);
       setPrinterSummary(mobilePrinterService.getActivePrinterSummary());
     });
-    return unsub;
+    if (Capacitor.isNativePlatform()) {
+      PosNativeHardware?.setScreenSecure?.({ enabled: true }).catch(() => {});
+      getNativeDistributionInfo().then(setDistInfo).catch(() => {});
+      runDeviceSecurityCheck().then(setDeviceSecurity).catch(() => {});
+    }
+    return () => {
+      unsub();
+      if (Capacitor.isNativePlatform()) {
+        PosNativeHardware?.setScreenSecure?.({ enabled: false }).catch(() => {});
+      }
+    };
   }, []);
 
   const handleToggleAutoPrint = () => {
@@ -98,8 +113,10 @@ export default function MobileSettingsView({
   const handleCheckOtaNow = async () => {
     setCheckingOta(true);
     try {
-      const res = await otaUpdateService.checkForUpdates(true);
-      if (res?.updateAvailable) {
+      const res = await otaUpdateService.checkForUpdates({ silent: false });
+      if (res?.apkUpgradeRequired) {
+        showToast('⬆️ Esta versión requiere actualizar la app nativa (APK/Play Store)');
+      } else if (res?.updateAvailable) {
         showToast('🚀 Nueva actualización descargada y lista para aplicar');
       } else {
         showToast('✅ Ya tienes la última versión instalada');
@@ -109,6 +126,12 @@ export default function MobileSettingsView({
     } finally {
       setCheckingOta(false);
     }
+  };
+
+  const handleToggleOtaChannel = (nextChannel) => {
+    const saved = otaUpdateService.setChannel(nextChannel);
+    setOtaChannelState(saved);
+    showToast(saved === 'canary' ? '🧪 Canal OTA cambiado a Canary (pilotos)' : '🛡️ Canal OTA cambiado a Estable');
   };
 
   const handleRetryFailedPrints = async () => {
@@ -349,20 +372,65 @@ export default function MobileSettingsView({
             </button>
           </div>
 
-          <div className="flex items-center justify-between pt-1 text-[11px]">
-            <span className={`font-mono ${T.textMuted} flex items-center gap-1`}>
-              <CheckCircle2 size={12} className="text-emerald-500" />
-              v{appVersion}
+          <div className="flex items-center justify-between pt-1 gap-2">
+            <span className={`text-[11px] font-bold ${T.textSecondary}`}>Canal de Rollout OTA</span>
+            <div className="flex items-center gap-1.5">
+              {['stable', 'canary'].map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => handleToggleOtaChannel(ch)}
+                  className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-black cursor-pointer ${
+                    otaChannel === ch
+                      ? 'bg-indigo-600 text-white'
+                      : `border ${T.border} ${T.btnGhost}`
+                  }`}
+                >
+                  {ch === 'stable' ? 'Estable' : 'Canary'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {deviceSecurity?.checked && (
+            <div className={`text-[11px] px-2.5 py-1.5 rounded-xl border ${
+              deviceSecurity.isSecureEnvironment
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                : 'bg-amber-500/10 border-amber-500/30 text-amber-500'
+            }`}>
+              {deviceSecurity.isSecureEnvironment
+                ? `🛡️ Integridad verificada${deviceSecurity.strongBoxSupported ? ' · StrongBox' : ' · Keystore TEE'} · SQLite AES-256`
+                : '⚠️ Entorno modificado detectado (root/depuración). Refuerza seguridad del terminal.'}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between pt-1 text-[11px] gap-2">
+            <span className={`font-mono ${T.textMuted} flex items-center gap-1 truncate`}>
+              <CheckCircle2 size={12} className="text-emerald-500 shrink-0" />
+              v{appVersion} · {distInfo.distribution === 'playStore' ? 'Play Store' : 'Directo'}
             </span>
-            <button
-              type="button"
-              disabled={checkingOta}
-              onClick={handleCheckOtaNow}
-              className="min-h-[38px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-500 text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              {checkingOta ? <RefreshCw size={12} className="animate-spin" /> : <Download size={12} />}
-              <span>Buscar OTA</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {distInfo.distribution === 'playStore' && (
+                <button
+                  type="button"
+                  onClick={() => otaUpdateService.checkPlayStoreUpdate({ immediate: false }).then((r) => {
+                    showToast(r?.updateAvailable ? '📲 Actualización disponible en Google Play' : '✅ App al día en Google Play');
+                  })}
+                  className="min-h-[38px] px-2.5 rounded-xl bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-500 text-xs font-black cursor-pointer"
+                >
+                  Play Store
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={checkingOta}
+                onClick={handleCheckOtaNow}
+                className="min-h-[38px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-500 text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {checkingOta ? <RefreshCw size={12} className="animate-spin" /> : <Download size={12} />}
+                <span>Buscar OTA</span>
+              </button>
+            </div>
           </div>
         </section>
       </div>

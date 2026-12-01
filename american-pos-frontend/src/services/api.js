@@ -5,6 +5,10 @@ import secureMobileStorage from '../utils/secureMobileStorage';
 import { recordNetworkLatency } from './mobileDiagnosticsService';
 import { clearRuntimeCloudConfig, syncRuntimeCloudConfigFromServer } from '../config/supabaseConfig';
 
+export const CLIENT_API_MAJOR = Number(
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_MAJOR) || 2
+) || 2;
+
 export const PosNativeHardware = (typeof window !== 'undefined' && window.__posNativeHardwarePlugin)
     ? window.__posNativeHardwarePlugin
     : (() => {
@@ -877,6 +881,9 @@ api.interceptors.request.use((config) => {
     if (!config.headers['x-company-id'] && !config.headers['X-Company-Id']) {
         config.headers['x-company-id'] = activeCompanyId;
     }
+    if (!config.headers['X-Api-Major'] && !config.headers['x-api-major']) {
+        config.headers['X-Api-Major'] = String(CLIENT_API_MAJOR);
+    }
     try {
         const termId = getTerminalId();
         if (termId && !config.headers['x-terminal-id'] && !config.headers['X-Terminal-Id']) {
@@ -923,13 +930,28 @@ api.interceptors.response.use(
                 if (!isLogout && !isLogin && !isMe && !isLoginPage && !isLockScreen) {
                     window.dispatchEvent(new CustomEvent('auth-unauthorized'));
                 }
+            } else if (error.response.status === 426) {
+                const data = error.response.data || {};
+                console.warn('[API] Contrato de versión incompatible (426 Upgrade Required):', data);
+                if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                    window.dispatchEvent(new CustomEvent('isaac-api-upgrade-required', {
+                        detail: {
+                            clientApiMajor: data.clientApiMajor || CLIENT_API_MAJOR,
+                            serverApiMajor: data.serverApiMajor || null,
+                            minApkVersionCode: data.minApkVersionCode || null,
+                            message: data.message || 'Se requiere actualizar la aplicación para continuar.'
+                        }
+                    }));
+                }
             } else if (error.response.status === 403) {
                 const data = error.response.data;
                 if (data && (
                     data.error === 'licencia_requerida' ||
                     data.error === 'licencia_invalida' ||
                     data.error === 'licencia_suspendida' ||
-                    data.error === 'licencia_verificacion_requerida'
+                    data.error === 'licencia_verificacion_requerida' ||
+                    data.error === 'plan_no_permite_terminales' ||
+                    data.error === 'max_registers_exceeded'
                 )) {
                     console.warn('[API] Requerimiento de licencia detectado:', data.message || data.reason || data.error);
                     window.dispatchEvent(new CustomEvent('license-required', { detail: data }));

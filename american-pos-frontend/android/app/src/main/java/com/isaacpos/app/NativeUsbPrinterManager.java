@@ -108,12 +108,8 @@ final class NativeUsbPrinterManager {
                     item.put("deviceName", dev.getDeviceName());
                     item.put("vendorId", dev.getVendorId());
                     item.put("productId", dev.getProductId());
-                    String product = null;
-                    String mfg = null;
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        product = dev.getProductName();
-                        mfg = dev.getManufacturerName();
-                    }
+                    String product = dev.getProductName();
+                    String mfg = dev.getManufacturerName();
                     String displayName = (product != null && !product.trim().isEmpty())
                         ? product.trim()
                         : ((mfg != null && !mfg.trim().isEmpty()) ? mfg.trim() + " USB" : "Impresora USB OTG");

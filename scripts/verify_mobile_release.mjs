@@ -22,6 +22,23 @@ const AdmZip = require(path.join(FRONTEND, 'node_modules', 'adm-zip'));
 const SKIP_BUILD_CHECKS = process.argv.includes('--artifacts-only');
 const MAX_APK_MB = Number(process.env.MOBILE_MAX_APK_MB || 16);
 const MAX_OTA_MB = Number(process.env.MOBILE_MAX_OTA_MB || 3.8);
+const MAX_DIST_MOBILE_MB = Number(process.env.MOBILE_MAX_DIST_MB || 2.25);
+
+function readGradleVersionCode() {
+  const gradleSrc = fs.readFileSync(path.join(FRONTEND, 'android', 'app', 'build.gradle'), 'utf8');
+  const m = gradleSrc.match(/\bversionCode\s+(\d+)/);
+  return m ? Number(m[1]) : 0;
+}
+
+function getFolderSizeBytes(dirPath) {
+  let total = 0;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) total += getFolderSizeBytes(full);
+    else if (entry.isFile()) total += fs.statSync(full).size;
+  }
+  return total;
+}
 
 function compareSemverParts(a, b) {
   const pa = String(a || '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -149,26 +166,41 @@ async function main() {
         ? { JAVA_HOME: javaHome, PATH: `${path.join(javaHome, 'bin')}${path.delimiter}${process.env.PATH || ''}` }
         : {};
       const gradleCmd = process.platform === 'win32' ? '.\\gradlew.bat' : './gradlew';
-      runShell(gradleCmd, ['testDebugUnitTest', 'lintRelease'], path.join(FRONTEND, 'android'), envPatch);
-      pass('Gate 3/8 Gradle JUnit + lintRelease', 'BUILD SUCCESSFUL (0 errores Lint)');
+      runShell(
+        gradleCmd,
+        ['testEnterpriseDirectDebugUnitTest', 'testPlayStoreDebugUnitTest', 'lintPlayStoreRelease', 'lintEnterpriseDirectRelease'],
+        path.join(FRONTEND, 'android'),
+        envPatch
+      );
+      pass('Gate 3/8 Gradle JUnit + Lint (Dual Flavor)', 'BUILD SUCCESSFUL (playStore + enterpriseDirect, 0 errores Lint)');
     } catch (err) {
-      fail('Gate 3/8 Gradle JUnit + lintRelease', err.message);
+      fail('Gate 3/8 Gradle JUnit + Lint (Dual Flavor)', err.message);
     }
   } else {
     pass('Gate 1-3/8 (modo --artifacts-only)', 'Omitidos en modo validación rápida de artefactos');
   }
 
-  // Gate 4: capacitor.config.json sincronizado en Android assets
+  // Gate 4: capacitor.config.json sincronizado en ambos flavors (enterpriseDirect y playStore)
   try {
     const assetCfgPath = path.join(FRONTEND, 'android', 'app', 'src', 'main', 'assets', 'capacitor.config.json');
     const cfg = JSON.parse(fs.readFileSync(assetCfgPath, 'utf8'));
     const updater = cfg?.plugins?.CapacitorUpdater || {};
     if (updater.httpsOnly !== false || updater.statsUrl !== '' || updater.resetWhenUpdate !== true) {
-      throw new Error(`Configuración inválida en assets/capacitor.config.json: ${JSON.stringify(updater)}`);
+      throw new Error(`Configuración inválida en main/assets/capacitor.config.json: ${JSON.stringify(updater)}`);
     }
-    pass('Gate 4/8 CapacitorUpdater Config', 'httpsOnly=false, statsUrl="", resetWhenUpdate=true');
+    const playCfgPath = path.join(FRONTEND, 'android', 'app', 'src', 'playStore', 'assets', 'capacitor.config.json');
+    const playCfg = JSON.parse(fs.readFileSync(playCfgPath, 'utf8'));
+    if (
+      playCfg?.server?.androidScheme !== 'https' ||
+      playCfg?.server?.cleartext !== false ||
+      playCfg?.android?.allowMixedContent !== false ||
+      playCfg?.plugins?.CapacitorUpdater?.httpsOnly !== true
+    ) {
+      throw new Error(`Configuración playStore insegura en playStore/assets/capacitor.config.json: ${JSON.stringify(playCfg)}`);
+    }
+    pass('Gate 4/8 Capacitor Config (Dual Flavor)', 'enterpriseDirect (LAN) + playStore (HTTPS estricto) verificados');
   } catch (err) {
-    fail('Gate 4/8 CapacitorUpdater Config', err.message);
+    fail('Gate 4/8 Capacitor Config (Dual Flavor)', err.message);
   }
 
   // Gate 5: Alineación 16 KB ELF64 en arm64-v8a dentro del APK
@@ -189,16 +221,32 @@ async function main() {
     fail('Gate 5/8 ELF64 16 KB', err.message);
   }
 
-  // Gate 6: Paridad estricta VITE_MOBILE_BUILD_VERSION === version.json.version
+  // Gate 6: Paridad estricta VITE_MOBILE_BUILD_VERSION === version.json.version === APK assets/public/version.json + Contrato v2
   try {
     const marker = JSON.parse(fs.readFileSync(path.join(DIST_MOBILE, '.build-version'), 'utf8'));
     const backendManifest = JSON.parse(fs.readFileSync(path.join(BACKEND_PUBLIC, 'version.json'), 'utf8'));
     const gradleVersionName = readGradleVersionName();
+    const gradleVersionCode = readGradleVersionCode();
     if (!marker.version || marker.version !== backendManifest.version) {
       throw new Error(`Desfase: .build-version=${marker.version} vs backend version.json=${backendManifest.version}`);
     }
     if (gradleVersionName && compareSemverParts(marker.version, gradleVersionName) < 0) {
       throw new Error(`Desfase OTA/APK: build OTA (${marker.version}) es menor que versionName del APK (${gradleVersionName}); el APK bloquearía futuras OTAs como downgrade`);
+    }
+    if (Number(backendManifest.otaManifestVersion) !== 2 || !Number(backendManifest.minApkVersionCode) || !Number(backendManifest.apiMajor)) {
+      throw new Error(`Contrato OTA v2 incompleto en backend/public/version.json: ${JSON.stringify(backendManifest)}`);
+    }
+    if (gradleVersionCode > 0 && Number(backendManifest.minApkVersionCode) > gradleVersionCode) {
+      throw new Error(`minApkVersionCode (${backendManifest.minApkVersionCode}) supera el versionCode actual (${gradleVersionCode})`);
+    }
+    const apkZip = new AdmZip(APK_PATH);
+    const apkVerEntry = apkZip.getEntry('assets/public/version.json');
+    if (!apkVerEntry) {
+      throw new Error('Falta assets/public/version.json dentro del APK');
+    }
+    const apkManifest = JSON.parse(apkVerEntry.getData().toString('utf8'));
+    if (apkManifest.version !== backendManifest.version || apkManifest.checksum !== backendManifest.checksum) {
+      throw new Error(`Desfase APK interno vs backend: apk=${apkManifest.version}/${apkManifest.checksum?.slice(0,8)} vs backend=${backendManifest.version}/${backendManifest.checksum?.slice(0,8)}`);
     }
     if (LOCAL_OTA_DIR && fs.existsSync(path.join(LOCAL_OTA_DIR, 'version.json'))) {
       const localManifest = JSON.parse(fs.readFileSync(path.join(LOCAL_OTA_DIR, 'version.json'), 'utf8'));
@@ -206,24 +254,29 @@ async function main() {
         throw new Error(`Desfase con PC local: local=${localManifest.version} vs build=${marker.version}`);
       }
     }
-    pass('Gate 6/8 Paridad Build/OTA', `Versión exacta sincronizada: ${marker.version}`);
+    pass('Gate 6/8 Paridad Build/OTA/APK + Contrato v2', `v${marker.version} | minAPK=${backendManifest.minApkVersionCode} | apiMajor=${backendManifest.apiMajor} | APK interno sincronizado`);
   } catch (err) {
-    fail('Gate 6/8 Paridad Build/OTA', err.message);
+    fail('Gate 6/8 Paridad Build/OTA/APK + Contrato v2', err.message);
   }
 
-  // Gate 7: Firma RSA-SHA256 + SHA-256 de OTA y firma APK con apksigner
+  // Gate 7: Firma RSA-SHA256 (ZIP + Manifiesto v1 + Contrato v2) y firma APK v2+v3 con apksigner
   try {
     const { OTA_PUBLIC_KEY_PEM } = await import(new URL('../american-pos-frontend/src/config/otaPublicKey.js', import.meta.url));
+    const publicKeyPem = process.env.OTA_PUBLIC_KEY_PEM_OVERRIDE
+      ? process.env.OTA_PUBLIC_KEY_PEM_OVERRIDE.replace(/\\n/g, '\n')
+      : OTA_PUBLIC_KEY_PEM;
     const dirsToVerify = [BACKEND_PUBLIC, ...(LOCAL_OTA_DIR && fs.existsSync(path.join(LOCAL_OTA_DIR, 'version.json')) ? [LOCAL_OTA_DIR] : [])];
     for (const dir of dirsToVerify) {
       const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8'));
       const zipBuf = fs.readFileSync(path.join(dir, 'dist.zip'));
       const actualSha = crypto.createHash('sha256').update(zipBuf).digest('hex');
       if (actualSha !== manifest.checksum) throw new Error(`SHA-256 inválido en ${dir}`);
-      const zipSigOk = crypto.verify('RSA-SHA256', zipBuf, OTA_PUBLIC_KEY_PEM, Buffer.from(manifest.otaSignature, 'base64'));
-      const canonical = `${manifest.version}|${manifest.checksum}|${manifest.buildTime}`;
-      const manSigOk = crypto.verify('RSA-SHA256', Buffer.from(canonical, 'utf8'), OTA_PUBLIC_KEY_PEM, Buffer.from(manifest.otaManifestSignature, 'base64'));
-      if (!zipSigOk || !manSigOk) throw new Error(`Firma RSA-SHA256 inválida en ${dir}`);
+      const zipSigOk = crypto.verify('RSA-SHA256', zipBuf, publicKeyPem, Buffer.from(manifest.otaSignature, 'base64'));
+      const canonicalV1 = `${manifest.version}|${manifest.checksum}|${manifest.buildTime}`;
+      const manSigOk = crypto.verify('RSA-SHA256', Buffer.from(canonicalV1, 'utf8'), publicKeyPem, Buffer.from(manifest.otaManifestSignature, 'base64'));
+      const canonicalV2 = `${manifest.version}|${manifest.checksum}|${manifest.buildTime}|${manifest.minApkVersionCode}|${manifest.apiMajor}|${manifest.channel || 'stable'}`;
+      const manSigV2Ok = Boolean(manifest.otaManifestSignatureV2) && crypto.verify('RSA-SHA256', Buffer.from(canonicalV2, 'utf8'), publicKeyPem, Buffer.from(manifest.otaManifestSignatureV2, 'base64'));
+      if (!zipSigOk || !manSigOk || !manSigV2Ok) throw new Error(`Firma RSA-SHA256 v1/v2 inválida en ${dir} (zip=${zipSigOk}, v1=${manSigOk}, v2=${manSigV2Ok})`);
     }
     const apksigner = findApkSigner();
     if (!apksigner) throw new Error('apksigner no encontrado en Android SDK build-tools');
@@ -240,15 +293,16 @@ async function main() {
     } else {
       execFileSync(apksigner, ['verify', '--print-certs', APK_PATH], { stdio: 'pipe' });
     }
-    pass('Gate 7/8 Criptografía OTA + APK', `RSA-SHA256 + SHA-256 verificados en ${dirsToVerify.length} destino(s) y apksigner OK`);
+    pass('Gate 7/8 Criptografía OTA v2 + APK', `RSA-SHA256 (ZIP + v1 + v2) verificado en ${dirsToVerify.length} destino(s) y apksigner OK`);
   } catch (err) {
-    fail('Gate 7/8 Criptografía OTA + APK', err.message);
+    fail('Gate 7/8 Criptografía OTA v2 + APK', err.message);
   }
 
-  // Gate 8: Presupuesto de tamaño y ausencia de chunks pesados en modulepreload inicial
+  // Gate 8: Presupuesto de tamaño (APK, OTA, dist-mobile), preload limpio y archivo mapping.txt R8
   try {
     const apkMB = fs.statSync(APK_PATH).size / 1048576;
     const otaMB = fs.statSync(path.join(BACKEND_PUBLIC, 'dist.zip')).size / 1048576;
+    const distMobileMB = getFolderSizeBytes(DIST_MOBILE) / 1048576;
     const html = fs.readFileSync(path.join(DIST_MOBILE, 'index.html'), 'utf8');
     const preloads = html.match(/<link[^>]+rel="modulepreload"[^>]*>/g) || [];
     const forbiddenPreloads = preloads.filter((tag) => /vendor-charts|vendor-zxing|vendor-docs/i.test(tag));
@@ -261,9 +315,18 @@ async function main() {
     if (otaMB > MAX_OTA_MB) {
       throw new Error(`OTA dist.zip excede presupuesto: ${otaMB.toFixed(2)} MB > ${MAX_OTA_MB} MB`);
     }
-    pass('Gate 8/8 Presupuesto y Preload', `APK=${apkMB.toFixed(2)} MB (<= ${MAX_APK_MB} MB) | OTA=${otaMB.toFixed(2)} MB (<= ${MAX_OTA_MB} MB) | 0 chunks pesados en preload`);
+    if (distMobileMB > MAX_DIST_MOBILE_MB) {
+      throw new Error(`dist-mobile excede presupuesto: ${distMobileMB.toFixed(2)} MB > ${MAX_DIST_MOBILE_MB} MB`);
+    }
+    const vCode = readGradleVersionCode();
+    const mappingPath = path.join(ROOT, 'dist_installers', 'mappings', `mapping-enterpriseDirect-v${vCode}.txt`);
+    const hasMapping = fs.existsSync(mappingPath);
+    if (!hasMapping) {
+      throw new Error(`Falta mapping.txt R8 archivado en ${mappingPath}`);
+    }
+    pass('Gate 8/8 Presupuesto, Preload & R8 Mapping', `APK=${apkMB.toFixed(2)} MB | OTA=${otaMB.toFixed(2)} MB | dist-mobile=${distMobileMB.toFixed(2)} MB | mapping-v${vCode}.txt OK`);
   } catch (err) {
-    fail('Gate 8/8 Presupuesto y Preload', err.message);
+    fail('Gate 8/8 Presupuesto, Preload & R8 Mapping', err.message);
   }
 
   const failed = results.filter((r) => r.status === 'FAIL');

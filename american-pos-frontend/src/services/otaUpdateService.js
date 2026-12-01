@@ -2,21 +2,124 @@ import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 import axios from 'axios';
 import toast from 'react-hot-toast';
-import { getBaseUrl, isPrivateLanOrLocalHost } from './api';
+import { CLIENT_API_MAJOR, getBaseUrl, isPrivateLanOrLocalHost } from './api';
 import { getSupabaseStoragePublicUrl } from '../config/supabaseConfig';
 import { OTA_PUBLIC_KEY_PEM } from '../config/otaPublicKey';
 import { computeSha256Hex, verifyRsaSha256Bytes } from '../utils/clientLicenseValidator';
 import { recordDiagnosticEvent } from './mobileDiagnosticsService';
+import { reportOtaTelemetry } from './fleetTelemetryService';
 
 const NATIVE_APK_VERSION_CODE_KEY = 'isaac_pos_native_apk_version_code';
 const OTA_READY_EVENT = 'isaac-ota-update-ready';
+const OTA_APK_UPGRADE_EVENT = 'isaac-apk-upgrade-required';
 const OTA_STAGED_SESSION_KEY = 'isaac_pos_ota_staged_version';
+const OTA_CHANNEL_STORAGE_KEY = 'isaac_pos_ota_channel';
+const OTA_RECHECK_COOLDOWN_MS = 30 * 60 * 1000;
 
 let isChecking = false;
 let isInitialized = false;
 let updateReady = false;
 let newVersionDownloaded = null;
+let lastOtaCheckTimestamp = 0;
+let cachedDistributionInfo = null;
 const updateReadyListeners = new Set();
+
+export function getOtaChannel() {
+    try {
+        const stored = String(localStorage.getItem(OTA_CHANNEL_STORAGE_KEY) || 'stable').trim().toLowerCase();
+        return stored === 'canary' ? 'canary' : 'stable';
+    } catch {
+        return 'stable';
+    }
+}
+
+export function setOtaChannel(channel) {
+    const normalized = String(channel || '').trim().toLowerCase() === 'canary' ? 'canary' : 'stable';
+    try {
+        localStorage.setItem(OTA_CHANNEL_STORAGE_KEY, normalized);
+    } catch {
+        // Entornos sin storage
+    }
+    return normalized;
+}
+
+export async function getNativeDistributionInfo() {
+    if (cachedDistributionInfo) return cachedDistributionInfo;
+    const fallback = {
+        distribution: 'enterpriseDirect',
+        httpsOnly: false,
+        allowDirectApkDownload: true
+    };
+    try {
+        const plugin = typeof window !== 'undefined' ? window.Capacitor?.Plugins?.PosNativeHardware : null;
+        if (plugin?.getDistributionInfo) {
+            const info = await plugin.getDistributionInfo();
+            cachedDistributionInfo = {
+                distribution: info?.distribution || 'enterpriseDirect',
+                httpsOnly: Boolean(info?.httpsOnly),
+                allowDirectApkDownload: info?.allowDirectApkDownload !== false
+            };
+            return cachedDistributionInfo;
+        }
+    } catch {
+        // Fallback seguro para versiones anteriores del APK
+    }
+    return fallback;
+}
+
+/**
+ * Evalúa el contrato de compatibilidad firmado entre el manifiesto OTA remoto y el APK/API local.
+ * Fail-closed: bloquea OTA si el APK instalado es más antiguo que minApkVersionCode o si apiMajor difiere.
+ */
+export function evaluateOtaCompatibilityContract(remoteManifest, options = {}) {
+    if (!remoteManifest || typeof remoteManifest !== 'object') {
+        return { compatible: false, reason: 'INVALID_MANIFEST' };
+    }
+    const minApkCode = Number(remoteManifest.minApkVersionCode || 0) || 0;
+    const remoteApiMajor = Number(remoteManifest.apiMajor || 0) || 0;
+    const remoteChannel = String(remoteManifest.channel || 'stable').trim().toLowerCase();
+
+    const currentApkCode = Number(options.currentApkVersionCode ?? getEmbeddedNativeApkVersionCode()) || 0;
+    const clientApiMajor = Number(options.clientApiMajor ?? CLIENT_API_MAJOR) || 2;
+    const allowedChannel = String(options.allowedChannel ?? getOtaChannel()).trim().toLowerCase();
+
+    if (minApkCode > 0 && currentApkCode > 0 && currentApkCode < minApkCode) {
+        return {
+            compatible: false,
+            reason: 'APK_UPGRADE_REQUIRED',
+            requiredApkVersionCode: minApkCode,
+            currentApkVersionCode: currentApkCode,
+            message: `Esta actualización requiere el APK v${minApkCode} o superior (instalado: v${currentApkCode}).`
+        };
+    }
+
+    if (remoteApiMajor > 0 && remoteApiMajor !== clientApiMajor) {
+        return {
+            compatible: false,
+            reason: 'API_MAJOR_MISMATCH',
+            remoteApiMajor,
+            clientApiMajor,
+            message: `Incompatibilidad de protocolo API (OTA v${remoteApiMajor} vs app v${clientApiMajor}). Actualiza la aplicación completa.`
+        };
+    }
+
+    if (remoteChannel === 'canary' && allowedChannel !== 'canary') {
+        return {
+            compatible: false,
+            reason: 'CHANNEL_MISMATCH',
+            remoteChannel,
+            allowedChannel,
+            message: 'Paquete del canal canary ignorado en canal estable.'
+        };
+    }
+
+    return {
+        compatible: true,
+        minApkVersionCode: minApkCode,
+        apiMajor: remoteApiMajor || clientApiMajor,
+        channel: remoteChannel
+    };
+}
 
 function getEmbeddedNativeApkVersionCode() {
     try {
@@ -138,7 +241,7 @@ export function selectBestOtaCandidate(candidates = []) {
  * - Solo permite HTTP sin TLS para servidores POS PC en red privada local (RFC1918 / loopback / .local),
  *   donde la integridad y autenticidad se garantizan mediante firma criptográfica RSA-SHA256 + SHA-256.
  */
-export function assertSafeOtaDownloadUrl(rawUrl) {
+export function assertSafeOtaDownloadUrl(rawUrl, options = {}) {
     let parsed;
     try {
         parsed = new URL(String(rawUrl || '').trim());
@@ -149,17 +252,21 @@ export function assertSafeOtaDownloadUrl(rawUrl) {
     if (parsed.protocol === 'https:') {
         return parsed.toString();
     }
-    if (parsed.protocol === 'http:' && isPrivateLanOrLocalHost(parsed.hostname)) {
+    if (!options.httpsOnly && parsed.protocol === 'http:' && isPrivateLanOrLocalHost(parsed.hostname)) {
         return parsed.toString();
     }
-    throw new Error('URL de descarga OTA insegura: solo se permite HTTPS en Internet o HTTP en red local privada.');
+    throw new Error(
+        options.httpsOnly
+            ? 'URL de descarga OTA rechazada: esta distribución exige HTTPS obligatorio.'
+            : 'URL de descarga OTA insegura: solo se permite HTTPS en Internet o HTTP en red local privada.'
+    );
 }
 
 /**
  * Verifica integridad criptográfica estricta (fallo cerrado) de un paquete OTA descargado.
  * - Exige checksum SHA-256 válido (64 hex chars) y coincidencia exacta con los bytes descargados.
  * - Exige firma digital RSA-SHA256 obligatoria contra la clave pública OTA dedicada embebida.
- * - Si el manifiesto incluye otaManifestSignature, valida también version|checksum|buildTime.
+ * - Valida otaManifestSignature (v1) y, si existen campos v2 (minApkVersionCode/apiMajor/channel), exige otaManifestSignatureV2.
  */
 export async function verifyOtaPackageIntegrity(bundleBytes, remoteManifest, options = {}) {
     if (!bundleBytes) {
@@ -210,6 +317,35 @@ export async function verifyOtaPackageIntegrity(bundleBytes, remoteManifest, opt
     );
     if (!isManifestValid) {
         throw new Error('Firma criptográfica del manifiesto OTA inválida. Actualización rechazada.');
+    }
+
+    // Contrato v2 firmado: si el manifiesto declara otaManifestVersion >= 2 o campos de compatibilidad,
+    // exigir firma otaManifestSignatureV2 para prevenir manipulación MITM de minApkVersionCode/apiMajor/channel.
+    const hasV2Contract =
+        Number(remoteManifest?.otaManifestVersion || 0) >= 2 ||
+        remoteManifest?.minApkVersionCode !== undefined ||
+        remoteManifest?.apiMajor !== undefined ||
+        remoteManifest?.channel !== undefined ||
+        Boolean(remoteManifest?.otaManifestSignatureV2);
+
+    if (hasV2Contract) {
+        const sigV2 = String(remoteManifest?.otaManifestSignatureV2 || '').trim();
+        if (!sigV2) {
+            throw new Error('Manifiesto OTA v2 sin firma criptográfica otaManifestSignatureV2 obligatoria. Actualización rechazada.');
+        }
+        const minApk = Number(remoteManifest?.minApkVersionCode || 0) || 0;
+        const apiMajor = Number(remoteManifest?.apiMajor || 0) || 0;
+        const channel = String(remoteManifest?.channel || 'stable').trim().toLowerCase();
+        const canonicalV2 = `${manifestVersion}|${expectedChecksum}|${manifestBuildTime}|${minApk}|${apiMajor}|${channel}`;
+        const isV2Valid = await verifyRsaSha256Bytes(
+            new TextEncoder().encode(canonicalV2),
+            sigV2,
+            publicKeyPem
+        );
+        if (!isV2Valid) {
+            throw new Error('Firma criptográfica v2 del contrato OTA (minApkVersionCode/apiMajor/channel) inválida. Actualización rechazada.');
+        }
+        return { verified: true, mode: 'rsa-sha256-v2', checksum: actualChecksum, minApkVersionCode: minApk, apiMajor, channel };
     }
 
     return { verified: true, mode: 'rsa-sha256', checksum: actualChecksum };
@@ -316,6 +452,18 @@ export const otaUpdateService = {
                 console.warn('[OTA_UPDATE] Error en verificación inicial:', err?.message || err);
             });
         }, 4500);
+
+        // Re-chequeo periódico al regresar a primer plano (cooldown de 30 min para ahorrar batería/datos)
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'visible' && !isChecking && !updateReady) {
+                    const elapsed = Date.now() - lastOtaCheckTimestamp;
+                    if (elapsed >= OTA_RECHECK_COOLDOWN_MS) {
+                        this.checkForUpdates({ silent: true }).catch(() => {});
+                    }
+                }
+            });
+        }
     },
 
     async getCurrentVersion() {
@@ -370,19 +518,50 @@ export const otaUpdateService = {
         }
 
         isChecking = true;
+        lastOtaCheckTimestamp = Date.now();
         const toastId = !options.silent ? toast.loading('Buscando actualizaciones...') : null;
 
         let baseUrl = '';
+        const activeChannel = getOtaChannel();
+        const distInfo = await getNativeDistributionInfo();
+        const manifestFile = activeChannel === 'canary' ? 'version-canary.json' : 'version.json';
+        let currentApkVersionCode = getEmbeddedNativeApkVersionCode();
+        try {
+            const plugin = typeof window !== 'undefined' ? window.Capacitor?.Plugins?.PosNativeHardware : null;
+            if (plugin?.getAppBuildInfo) {
+                const buildInfo = await plugin.getAppBuildInfo();
+                if (Number(buildInfo?.versionCode) > 0) {
+                    currentApkVersionCode = Number(buildInfo.versionCode);
+                }
+            }
+        } catch {
+            // Fallback a valor embebido
+        }
+
         try {
             baseUrl = getBaseUrl() || '';
-            const cloudManifestUrl = getSupabaseStoragePublicUrl('app-updates', 'version.json');
+            const cloudManifestUrl = getSupabaseStoragePublicUrl('app-updates', manifestFile);
+            const cloudStableUrl = activeChannel === 'canary'
+                ? getSupabaseStoragePublicUrl('app-updates', 'version.json')
+                : null;
 
             const fetchLanManifest = async () => {
                 if (!baseUrl) return null;
+                if (distInfo.httpsOnly && !baseUrl.toLowerCase().startsWith('https://')) {
+                    return null;
+                }
                 try {
-                    const r = await axios.get(`${baseUrl}/version.json?_t=${Date.now()}`, { timeout: 4000 });
+                    const r = await axios.get(`${baseUrl}/${manifestFile}?_t=${Date.now()}`, { timeout: 4000 });
                     return r?.data ? { source: 'lan', baseUrl, manifest: r.data } : null;
                 } catch {
+                    if (manifestFile !== 'version.json') {
+                        try {
+                            const rStable = await axios.get(`${baseUrl}/version.json?_t=${Date.now()}`, { timeout: 4000 });
+                            return rStable?.data ? { source: 'lan', baseUrl, manifest: rStable.data } : null;
+                        } catch {
+                            // Seguir a fallback
+                        }
+                    }
                     try {
                         const rFallback = await axios.get(`${baseUrl}/api/app-update-info`, { timeout: 4000 });
                         return rFallback?.data ? { source: 'lan', baseUrl, manifest: rFallback.data } : null;
@@ -398,6 +577,14 @@ export const otaUpdateService = {
                     const r = await axios.get(`${cloudManifestUrl}?_t=${Date.now()}`, { timeout: 5000 });
                     return r?.data ? { source: 'cloud', baseUrl: '', manifest: r.data } : null;
                 } catch (cloudErr) {
+                    if (cloudStableUrl) {
+                        try {
+                            const rStable = await axios.get(`${cloudStableUrl}?_t=${Date.now()}`, { timeout: 5000 });
+                            return rStable?.data ? { source: 'cloud', baseUrl: '', manifest: rStable.data } : null;
+                        } catch {
+                            // Ignorar
+                        }
+                    }
                     console.warn('[OTA_UPDATE] Supabase Storage no disponible:', cloudErr?.message);
                     return null;
                 }
@@ -419,7 +606,7 @@ export const otaUpdateService = {
             }
 
             const currentVer = await this.getCurrentVersion();
-            console.log(`[OTA_UPDATE] Origen elegido: ${selected.source.toUpperCase()} | Actual: ${currentVer} | Remota: ${remote.version}`);
+            console.log(`[OTA_UPDATE] Origen elegido: ${selected.source.toUpperCase()} (${activeChannel}) | Actual: ${currentVer} | Remota: ${remote.version}`);
 
             // Protección anti-downgrade monotónica
             const cmp = compareOtaVersions(remote.version, currentVer);
@@ -428,7 +615,61 @@ export const otaUpdateService = {
                     console.warn(`[OTA_UPDATE] 🛡️ Downgrade bloqueado: remota ${remote.version} < actual ${currentVer}`);
                 }
                 if (toastId) toast.success('La aplicación ya está en la última versión.', { id: toastId });
+                reportOtaTelemetry({
+                    status: 'up_to_date',
+                    currentVersion: currentVer,
+                    targetVersion: remote.version,
+                    source: selected.source,
+                    channel: activeChannel,
+                    distribution: distInfo.distribution
+                }).catch(() => {});
                 return { updateAvailable: false, currentVersion: currentVer, downgradeBlocked: cmp < 0, source: selected.source };
+            }
+
+            // Contrato de compatibilidad APK/API/Canal (fail-closed)
+            const compat = evaluateOtaCompatibilityContract(remote, {
+                currentApkVersionCode,
+                clientApiMajor: CLIENT_API_MAJOR,
+                allowedChannel: activeChannel
+            });
+            if (!compat.compatible) {
+                recordDiagnosticEvent('warn', 'ota', `OTA v${remote.version} bloqueada por contrato: ${compat.reason}`, compat);
+                reportOtaTelemetry({
+                    status: compat.reason === 'APK_UPGRADE_REQUIRED' ? 'blocked_min_apk' : 'blocked_api_major',
+                    currentVersion: currentVer,
+                    targetVersion: remote.version,
+                    source: selected.source,
+                    channel: activeChannel,
+                    distribution: distInfo.distribution,
+                    requiredApkVersionCode: compat.requiredApkVersionCode || 0,
+                    errorCode: compat.reason,
+                    message: compat.message || ''
+                }).catch(() => {});
+                if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                    window.dispatchEvent(new CustomEvent(OTA_APK_UPGRADE_EVENT, {
+                        detail: {
+                            ...compat,
+                            remoteVersion: remote.version,
+                            distribution: distInfo.distribution,
+                            allowDirectApkDownload: distInfo.allowDirectApkDownload
+                        }
+                    }));
+                }
+                if (toastId) {
+                    toast.error(
+                        distInfo.distribution === 'playStore'
+                            ? 'Actualiza Isaac POS desde Google Play para recibir esta versión.'
+                            : (compat.message || 'Se requiere actualizar el APK instalado.'),
+                        { id: toastId, duration: 6000 }
+                    );
+                }
+                return {
+                    updateAvailable: false,
+                    apkUpgradeRequired: compat.reason === 'APK_UPGRADE_REQUIRED',
+                    apiMajorMismatch: compat.reason === 'API_MAJOR_MISMATCH',
+                    compatibility: compat,
+                    distribution: distInfo.distribution
+                };
             }
 
             // Evitar redescargar en bucle si esta versión ya está en cola (staged) esperando reinicio
@@ -477,7 +718,7 @@ export const otaUpdateService = {
             const rawDownloadUrl = remote.bundleUrl.startsWith('http')
                 ? remote.bundleUrl
                 : `${effectiveBase}${remote.bundleUrl}`;
-            const downloadUrl = assertSafeOtaDownloadUrl(rawDownloadUrl);
+            const downloadUrl = assertSafeOtaDownloadUrl(rawDownloadUrl, { httpsOnly: distInfo.httpsOnly });
 
             if (toastId) {
                 toast.loading('Verificando firma digital RSA-SHA256...', { id: toastId });
@@ -540,6 +781,14 @@ export const otaUpdateService = {
             updateReady = true;
             newVersionDownloaded = remote.version;
             notifyUpdateReadyListeners(remote.version);
+            reportOtaTelemetry({
+                status: 'staged',
+                currentVersion: currentVer,
+                targetVersion: remote.version,
+                source: selected.source,
+                channel: activeChannel,
+                distribution: distInfo.distribution
+            }).catch(() => {});
 
             if (toastId) toast.dismiss(toastId);
 
@@ -568,6 +817,13 @@ export const otaUpdateService = {
                 code: err?.code,
                 status: err?.response?.status
             });
+            reportOtaTelemetry({
+                status: 'failed',
+                channel: activeChannel,
+                distribution: distInfo.distribution,
+                errorCode: err?.code || String(err?.response?.status || 'OTA_ERROR'),
+                message: err?.message || 'Error durante actualización OTA'
+            }).catch(() => {});
             let userMsg = 'Error al verificar actualización.';
             if (err.response?.status === 503) {
                 userMsg = 'Servidor PC no disponible temporalmente (503). Reintenta en unos instantes.';
@@ -608,7 +864,35 @@ export const otaUpdateService = {
         };
     },
 
+    getChannel() {
+        return getOtaChannel();
+    },
+
+    setChannel(channel) {
+        return setOtaChannel(channel);
+    },
+
+    async checkPlayStoreUpdate(options = { immediate: false }) {
+        if (!Capacitor.isNativePlatform()) {
+            return { supported: false, updateAvailable: false };
+        }
+        try {
+            const plugin = typeof window !== 'undefined' ? window.Capacitor?.Plugins?.PosNativeHardware : null;
+            if (!plugin?.checkPlayStoreUpdate) {
+                return { supported: false, updateAvailable: false };
+            }
+            return await plugin.checkPlayStoreUpdate({ immediate: Boolean(options?.immediate) });
+        } catch (err) {
+            return { supported: false, updateAvailable: false, error: err?.message || String(err) };
+        }
+    },
+
     async applyAndReload() {
+        reportOtaTelemetry({
+            status: 'applied',
+            targetVersion: newVersionDownloaded || '',
+            channel: getOtaChannel()
+        }).catch(() => {});
         if (Capacitor.isNativePlatform()) {
             await CapacitorUpdater.reload();
         } else {

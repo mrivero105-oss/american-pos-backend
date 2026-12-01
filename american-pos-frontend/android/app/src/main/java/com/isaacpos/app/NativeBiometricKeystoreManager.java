@@ -3,6 +3,8 @@ package com.isaacpos.app;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
@@ -22,6 +24,7 @@ import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.spec.ECGenParameterSpec;
+import java.util.Locale;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import javax.crypto.AEADBadTagException;
@@ -185,12 +188,33 @@ final class NativeBiometricKeystoreManager {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 specBuilder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                specBuilder.setInvalidatedByBiometricEnrollment(true);
-            }
+            specBuilder.setInvalidatedByBiometricEnrollment(true);
 
-            kpg.initialize(specBuilder.build());
-            KeyPair keyPair = kpg.generateKeyPair();
+            KeyPair keyPair = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    KeyGenParameterSpec.Builder strongBoxSpec = new KeyGenParameterSpec.Builder(
+                        targetAlias,
+                        KeyProperties.PURPOSE_SIGN
+                    )
+                        .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
+                        .setDigests(KeyProperties.DIGEST_SHA256)
+                        .setUserAuthenticationRequired(true)
+                        .setInvalidatedByBiometricEnrollment(true)
+                        .setIsStrongBoxBacked(true);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        strongBoxSpec.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
+                    }
+                    kpg.initialize(strongBoxSpec.build());
+                    keyPair = kpg.generateKeyPair();
+                } catch (Exception ignored) {
+                    // Fallback transparente a TEE cuando StrongBox no está disponible
+                }
+            }
+            if (keyPair == null) {
+                kpg.initialize(specBuilder.build());
+                keyPair = kpg.generateKeyPair();
+            }
             final String publicKeySpki = Base64.encodeToString(keyPair.getPublic().getEncoded(), Base64.NO_WRAP);
 
             Signature verifySignature = Signature.getInstance("SHA256withECDSA");
@@ -409,9 +433,25 @@ final class NativeBiometricKeystoreManager {
                 }
             }
 
+            boolean isDebuggable = (appContext.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            String fingerprint = Build.FINGERPRINT != null ? Build.FINGERPRINT.toLowerCase(Locale.ROOT) : "";
+            String model = Build.MODEL != null ? Build.MODEL.toLowerCase(Locale.ROOT) : "";
+            String hardware = Build.HARDWARE != null ? Build.HARDWARE.toLowerCase(Locale.ROOT) : "";
+            boolean isEmulator = fingerprint.startsWith("generic")
+                || fingerprint.contains("emulator")
+                || model.contains("emulator")
+                || model.contains("android sdk built for")
+                || hardware.contains("goldfish")
+                || hardware.contains("ranchu");
+            boolean strongBoxSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                && appContext.getPackageManager().hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE);
+
             JSObject res = new JSObject();
             res.put("isRooted", isRooted);
-            res.put("isSecureEnvironment", !isRooted);
+            res.put("isDebuggable", isDebuggable);
+            res.put("isEmulator", isEmulator);
+            res.put("strongBoxSupported", strongBoxSupported);
+            res.put("isSecureEnvironment", !isRooted && !isDebuggable);
             call.resolve(res);
         } catch (Exception e) {
             call.reject("Error verificando seguridad del dispositivo: " + e.getMessage());
@@ -428,6 +468,24 @@ final class NativeBiometricKeystoreManager {
             }
         }
         KeyGenerator keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                KeyGenParameterSpec strongBoxSpec = new KeyGenParameterSpec.Builder(
+                    KEYSTORE_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .setRandomizedEncryptionRequired(true)
+                    .setIsStrongBoxBacked(true)
+                    .build();
+                keyGenerator.init(strongBoxSpec);
+                return keyGenerator.generateKey();
+            } catch (Exception ignored) {
+                // Fallback a TEE estándar si el dispositivo no posee chip StrongBox
+            }
+        }
         KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
             KEYSTORE_ALIAS,
             KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT

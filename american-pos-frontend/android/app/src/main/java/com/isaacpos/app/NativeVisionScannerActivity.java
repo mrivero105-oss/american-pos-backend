@@ -249,7 +249,9 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
 
         playBeepAndHaptic();
 
-        lastCodeView.setText("✓ " + code + (burstMode ? "  (+" + total + ")" : ""));
+        lastCodeView.setText(burstMode
+            ? getString(R.string.scanner_last_code_burst, code, total)
+            : getString(R.string.scanner_last_code_single, code));
         lastCodeView.setVisibility(View.VISIBLE);
         updateBurstUi();
 
@@ -285,23 +287,23 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
         if (camera == null || !camera.getCameraInfo().hasFlashUnit()) return;
         torchOn = !torchOn;
         camera.getCameraControl().enableTorch(torchOn);
-        torchBtn.setText(torchOn ? "Luz ON" : "Luz");
+        torchBtn.setText(torchOn ? R.string.scanner_torch_on : R.string.scanner_torch_off);
         torchBtn.setTextColor(torchOn ? Color.parseColor("#FBBF24") : Color.WHITE);
     }
 
     private void updateBurstUi() {
         int count = scannedCodes.size();
         if (burstMode) {
-            burstBadgeView.setText("RÁFAGA (" + count + ")");
+            burstBadgeView.setText(getString(R.string.scanner_burst_badge, count));
             burstBadgeView.setVisibility(View.VISIBLE);
-            burstBtn.setText("Ráfaga ON");
+            burstBtn.setText(R.string.scanner_burst_on);
             burstBtn.setTextColor(Color.parseColor("#34D399"));
         } else {
             burstBadgeView.setVisibility(View.GONE);
-            burstBtn.setText("Ráfaga +1");
+            burstBtn.setText(R.string.scanner_burst_off);
             burstBtn.setTextColor(Color.parseColor("#CBD5E1"));
         }
-        doneBtn.setText(count > 0 ? "Listo (" + count + ")" : "Listo");
+        doneBtn.setText(count > 0 ? getString(R.string.scanner_done_count, count) : getString(R.string.scanner_done));
     }
 
     private void finishWithResult(boolean fallbackToWeb, String fallbackReason) {

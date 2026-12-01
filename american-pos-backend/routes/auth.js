@@ -23,6 +23,12 @@ const {
     verifyEcdsaBiometricChallenge
 } = require('../utils/biometricChallengeStore');
 const validate = require('../middleware/validate');
+
+function isHttpsRequest(req) {
+    if (!req) return false;
+    const xfProto = String(req.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    return Boolean(req.secure || xfProto === 'https');
+}
 const {
     loginSchema,
     quickUnlockSchema,
@@ -268,7 +274,7 @@ router.post('/login', validate(loginSchema), async (req, res) => {
                 
                 res.cookie('authToken', token, {
                     httpOnly: true,
-                    secure: process.env.NODE_ENV === 'production',
+                    secure: isHttpsRequest(req),
                     sameSite: 'lax',
                     path: '/'
                 });
@@ -429,7 +435,7 @@ router.post('/logout', async (req, res) => {
 
     res.clearCookie('authToken', {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
+        secure: isHttpsRequest(req),
         sameSite: 'lax',
         path: '/'
     });
@@ -1052,7 +1058,7 @@ router.post('/biometrics/login', async (req, res) => {
 
         res.cookie('authToken', token, {
             httpOnly: true,
-            secure: process.env.NODE_ENV === 'production',
+            secure: isHttpsRequest(req),
             sameSite: 'lax',
             path: '/'
         });

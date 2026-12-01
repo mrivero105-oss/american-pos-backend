@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Distribución enterpriseDirect (APK directo LAN + Tailscale Funnel):
+         permite servidores POS PC en LAN RFC1918 (Android no admite CIDR en domain-config),
+         mientras exige HTTPS obligatorio para Funnel (.ts.net) y toda la nube pública. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">ts.net</domain>
+        <domain includeSubdomains="true">supabase.co</domain>
+        <domain includeSubdomains="true">supabase.in</domain>
+        <domain includeSubdomains="true">bcv.org.ve</domain>
+        <domain includeSubdomains="true">googleapis.com</domain>
+        <domain includeSubdomains="true">google.com</domain>
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">railway.app</domain>
+        <domain includeSubdomains="true">wa.me</domain>
+        <domain includeSubdomains="true">whatsapp.com</domain>
+    </domain-config>
+</network-security-config>

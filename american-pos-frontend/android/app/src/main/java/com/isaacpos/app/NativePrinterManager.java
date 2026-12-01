@@ -651,11 +651,7 @@ final class NativePrinterManager {
 
         BluetoothGatt gatt = null;
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                gatt = device.connectGatt(appContext, false, callback, BluetoothDevice.TRANSPORT_LE);
-            } else {
-                gatt = device.connectGatt(appContext, false, callback);
-            }
+            gatt = device.connectGatt(appContext, false, callback, BluetoothDevice.TRANSPORT_LE);
             if (gatt == null) {
                 throw new Exception("No se pudo iniciar la sesión BLE GATT");
             }
