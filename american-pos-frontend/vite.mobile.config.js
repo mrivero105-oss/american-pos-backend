@@ -37,16 +37,26 @@ function mobileEntrypointHtmlPlugin() {
     },
     closeBundle() {
       const distDir = path.resolve(process.cwd(), 'dist-mobile');
-      // Limpiar APK anidado y duplicados de public/ innecesarios en el APK/OTA (logos importados como WebP vía src/assets)
+      // Limpiar APK anidado, logos redundantes y fuentes Inter (Android usa Roboto nativo) y pesos redundantes de Outfit
       const redundantMobileFiles = [
         'Isaac-POS-Mobile.apk',
         'isaac-logo-horizontal.png',
         'isaac-logo-horizontal-dark.png',
         'isaac-emblem.png',
         'isaac-emblem-dark.png',
+        'logo.png',
         'favicon.ico',
         'splash.html',
-        path.join('assets', 'icon.png')
+        path.join('assets', 'icon.png'),
+        path.join('fonts', 'Inter-400.woff2'),
+        path.join('fonts', 'Inter-500.woff2'),
+        path.join('fonts', 'Inter-600.woff2'),
+        path.join('fonts', 'Inter-700.woff2'),
+        path.join('fonts', 'Inter-800.woff2'),
+        path.join('fonts', 'Inter-900.woff2'),
+        path.join('fonts', 'Outfit-500.woff2'),
+        path.join('fonts', 'Outfit-700.woff2'),
+        path.join('fonts', 'Outfit-900.woff2')
       ];
       for (const rel of redundantMobileFiles) {
         const target = path.join(distDir, rel);
@@ -112,6 +122,53 @@ function patchTailwindPrimaryOpacity(css) {
   return css;
 }
 
+function mobileCssScopeAndFontTrimPlugin() {
+  return {
+    name: 'isaac-pos-mobile-css-trim',
+    enforce: 'pre',
+    transform(code, id) {
+      const normalized = id.replace(/\\/g, '/');
+      if (!normalized.endsWith('/src/index.css')) return null;
+
+      // Restringir el escaneo de Tailwind v4 únicamente al árbol móvil (evita empaquetar clases de los 16 módulos ERP PC)
+      const mobileTailwindSources = [
+        '@import "tailwindcss" source(none);',
+        '@source "./MobileApp.jsx";',
+        '@source "./mobile-main.jsx";',
+        '@source "./pages/MobilePOSSimulator.jsx";',
+        '@source "./components/mobile";',
+        '@source "./components/LockScreen.jsx";',
+        '@source "./components/ActivationPortal.jsx";',
+        '@source "./components/SplashScreen.jsx";',
+        '@source "./components/BiometricEnrollModal.jsx";',
+        '@source "./components/ExchangeRateModal.jsx";',
+        '@source "./components/MobileBarcodeScannerModal.jsx";',
+        '@source "./components/MobileInitialSyncWizard.jsx";',
+        '@source "./components/ServerConfigModal.jsx";',
+        '@source "./components/CachedImage.jsx";',
+        '@source "./components/IsaacWebLogo.jsx";',
+        '@source "./components/ErrorBoundary.jsx";',
+        '@source "./components/BaseModal.jsx";',
+        '@source "./hooks";',
+        '@source "./utils";',
+        '@source "./providers";'
+      ].join('\n');
+
+      // Reemplazar @font-face de Inter por fuentes nativas Android/iOS (ahorra 650 KB, cero 404 y 0ms de FOUT)
+      let out = code.replace('@import "tailwindcss";', mobileTailwindSources);
+      out = out.replace(/@font-face\s*\{[^}]*font-family:\s*['"]Inter['"][^}]*\}/g, '');
+      return { code: out, map: null };
+    }
+  };
+}
+
+function remapPrunedMobileFontsCss(css) {
+  return css
+    .replace(/Outfit-500\.woff2/g, 'Outfit-400.woff2')
+    .replace(/Outfit-700\.woff2/g, 'Outfit-800.woff2')
+    .replace(/Outfit-900\.woff2/g, 'Outfit-800.woff2');
+}
+
 function webViewColorFixPlugin() {
   return {
     name: 'mobile-webview-chromium-108-color-fix',
@@ -121,7 +178,7 @@ function webViewColorFixPlugin() {
         if (fileName.endsWith('.css')) {
           const chunk = bundle[fileName];
           if (chunk && chunk.source) {
-            chunk.source = patchTailwindPrimaryOpacity(chunk.source.toString());
+            chunk.source = remapPrunedMobileFontsCss(patchTailwindPrimaryOpacity(chunk.source.toString()));
           }
         }
       }
@@ -220,6 +277,7 @@ export default defineConfig(({ command }) => {
   define: baseDefine,
   plugins: [
     mobileEntrypointHtmlPlugin(),
+    mobileCssScopeAndFontTrimPlugin(),
     react(),
     babel({ presets: [reactCompilerPreset()] }),
     tailwindcss(),
@@ -227,6 +285,11 @@ export default defineConfig(({ command }) => {
     ...(command === 'build' ? [writeBuildVersionMarkerPlugin(mobileBuildVersion)] : [])
   ],
   resolve: {
+    alias: [
+      { find: '@zxing/library', replacement: path.resolve(process.cwd(), 'src/utils/zxingMobileStub.js') },
+      { find: /^.*\/isaac-logo-horizontal\.webp$/, replacement: path.resolve(process.cwd(), 'src/assets/isaac-logo-horizontal-mobile.webp') },
+      { find: /^.*\/isaac-logo-horizontal-dark\.webp$/, replacement: path.resolve(process.cwd(), 'src/assets/isaac-logo-horizontal-dark-mobile.webp') }
+    ],
     dedupe: ['react', 'react-dom'],
     preserveSymlinks: true
   },

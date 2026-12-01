@@ -6,8 +6,11 @@ import api, {
   autoDiscoverServer,
   getRemoteServerUrl,
   setRemoteServerUrl,
-  getSavedLanServerIp
+  getSavedLanServerIp,
+  getPairedServerFingerprint
 } from '../../services/api';
+import { parseMobilePairingPayload, scanPairingQrNative } from '../../utils/mobilePairingQr';
+import { resetLocalTenantWorkspace } from '../../utils/mobileResilience';
 import localDb from '../../db/localDb';
 import { db as primaryDb } from '../../services/db';
 import lanSyncService from '../../services/lanSyncService';
@@ -138,13 +141,26 @@ export function useMobileCatalogAndSync({
     return () => { isMounted = false; };
   }, []);
 
-  const handleTestAndSaveServer = useCallback(async (ipToTest, remoteUrlToSave = undefined) => {
+  const handleTestAndSaveServer = useCallback(async (ipToTest, remoteUrlToSave = undefined, extraOptions = {}) => {
     const targetLan = String(ipToTest !== undefined ? ipToTest : mobileServerIp || '').trim();
     const rawRemote = remoteUrlToSave !== undefined ? remoteUrlToSave : mobileRemoteServerUrl;
     const targetRemote = String(rawRemote || '').trim();
+    const targetFingerprint = String(extraOptions?.serverFingerprint || '').trim();
     setIsTestingServer(true);
     setServerFeedback(null);
     try {
+      const previousFp = getPairedServerFingerprint();
+      if (previousFp && targetFingerprint && previousFp !== targetFingerprint) {
+        const resetRes = await resetLocalTenantWorkspace({ force: false });
+        if (!resetRes.cleared && resetRes.reason === 'PENDING_OPERATIONS') {
+          setServerFeedback({
+            ok: false,
+            msg: `Hay ${resetRes.pendingCount} operación(es) sin sincronizar del comercio anterior. Sincronízalas antes de cambiar de tienda.`
+          });
+          return false;
+        }
+      }
+
       let savedRemoteUrl = '';
       if (targetRemote) {
         savedRemoteUrl = setRemoteServerUrl(targetRemote);
@@ -158,17 +174,17 @@ export function useMobileCatalogAndSync({
         const formattedLan = formatServerUrl(targetLan);
         const lanOk = await checkServerHealth(formattedLan);
         if (lanOk) {
-          updateApiBaseUrl(targetLan);
+          updateApiBaseUrl(targetLan, targetFingerprint ? { serverFingerprint: targetFingerprint } : {});
           setMobileServerIp(targetLan);
           setServerHealth(true);
           setServerFeedback({
             ok: true,
             msg: savedRemoteUrl
-              ? '¡Conectado por LAN! Acceso remoto Tailscale Funnel guardado.'
+              ? '¡Vinculado por LAN + Tailscale Funnel 4G!'
               : '¡Conectado exitosamente al servidor PC!'
           });
-          setTimeout(() => setShowServerModal(false), 1200);
-          return;
+          setTimeout(() => setShowServerModal(false), 1100);
+          return true;
         }
       }
 
@@ -179,11 +195,14 @@ export function useMobileCatalogAndSync({
             try { localStorage.setItem('isaac_pos_lan_server_ip', targetLan); } catch { /* noop */ }
             setMobileServerIp(targetLan);
           }
-          updateApiBaseUrl(savedRemoteUrl, { preserveLanIp: Boolean(targetLan) });
+          updateApiBaseUrl(savedRemoteUrl, {
+            preserveLanIp: Boolean(targetLan),
+            ...(targetFingerprint ? { serverFingerprint: targetFingerprint } : {})
+          });
           setServerHealth(true);
           setServerFeedback({ ok: true, msg: '¡Conectado vía Tailscale Funnel (HTTPS remoto)!' });
-          setTimeout(() => setShowServerModal(false), 1200);
-          return;
+          setTimeout(() => setShowServerModal(false), 1100);
+          return true;
         }
       }
 
@@ -194,13 +213,49 @@ export function useMobileCatalogAndSync({
           ? 'No se pudo conectar ni por Wi-Fi LAN ni por Tailscale Funnel. Verifica que la PC esté encendida.'
           : 'No se pudo conectar. Verifica que la PC esté en la misma red Wi-Fi.'
       });
+      return false;
     } catch (err) {
       setServerHealth(false);
       setServerFeedback({ ok: false, msg: err?.message || 'Error de red al conectar.' });
+      return false;
     } finally {
       setIsTestingServer(false);
     }
   }, [mobileServerIp, mobileRemoteServerUrl, setShowServerModal]);
+
+  const handlePairFromQrText = useCallback(async (rawQrText) => {
+    const parsed = parseMobilePairingPayload(rawQrText);
+    if (!parsed.ok) {
+      setServerFeedback({ ok: false, msg: parsed.error || 'Código QR inválido.' });
+      showToast?.(`⚠️ ${parsed.error || 'Código QR inválido'}`);
+      return false;
+    }
+    if (parsed.lanHostPort) setMobileServerIp(parsed.lanHostPort);
+    if (parsed.funnelUrl) setMobileRemoteServerUrl(parsed.funnelUrl);
+    showToast?.(`🔗 Vinculando con ${parsed.businessName || parsed.lanHostPort || 'servidor PC'}...`);
+    return await handleTestAndSaveServer(
+      parsed.lanHostPort || '',
+      parsed.funnelUrl || '',
+      { serverFingerprint: parsed.serverFingerprint || '' }
+    );
+  }, [handleTestAndSaveServer, showToast]);
+
+  const handleScanServerQr = useCallback(async () => {
+    try {
+      const scanRes = await scanPairingQrNative();
+      if (scanRes.cancelled) return { ok: false, cancelled: true };
+      if (scanRes.ok && scanRes.rawText) {
+        const paired = await handlePairFromQrText(scanRes.rawText);
+        return { ok: paired, cancelled: false };
+      }
+      return { ok: false, needsManualOrWeb: Boolean(scanRes.needsWebFallback) };
+    } catch (err) {
+      const msg = err?.message || 'No se pudo abrir la cámara para escanear el QR.';
+      setServerFeedback({ ok: false, msg });
+      showToast?.(`⚠️ ${msg}`);
+      return { ok: false, error: msg };
+    }
+  }, [handlePairFromQrText, showToast]);
 
   const handleAutoDiscoverServer = useCallback(async () => {
     setIsTestingServer(true);
@@ -943,6 +998,8 @@ export function useMobileCatalogAndSync({
     serverFeedback,
     setServerFeedback,
     handleTestAndSaveServer,
+    handlePairFromQrText,
+    handleScanServerQr,
     handleAutoDiscoverServer,
     businessInfo,
     setBusinessInfo,

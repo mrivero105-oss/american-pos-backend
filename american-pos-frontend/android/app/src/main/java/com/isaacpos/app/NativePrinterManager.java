@@ -476,7 +476,7 @@ final class NativePrinterManager {
                     boolean forceBle = "ble".equals(mode) || ("auto".equals(mode) && devType == BluetoothDevice.DEVICE_TYPE_LE);
                     if (forceBle) {
                         closeCachedBtSocket();
-                        int chunkUsed = printViaBleGatt(device, bytes);
+                        int chunkUsed = printViaBleGattWithRetry(device, bytes);
                         JSObject res = new JSObject();
                         res.put("success", true);
                         res.put("printedBytes", bytes.length);
@@ -512,7 +512,7 @@ final class NativePrinterManager {
                             closeCachedBtSocket();
                             // Si el equipo es DUAL o UNKNOWN y estamos en modo auto, intentar BLE GATT nativo
                             if ("auto".equals(mode) && devType != BluetoothDevice.DEVICE_TYPE_CLASSIC) {
-                                int chunkUsed = printViaBleGatt(device, bytes);
+                                int chunkUsed = printViaBleGattWithRetry(device, bytes);
                                 JSObject res = new JSObject();
                                 res.put("success", true);
                                 res.put("printedBytes", bytes.length);
@@ -563,7 +563,7 @@ final class NativePrinterManager {
                     closeCachedBtSocket();
                     byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
                     BluetoothDevice device = adapter.getRemoteDevice(targetAddress);
-                    int chunkUsed = printViaBleGatt(device, bytes);
+                    int chunkUsed = printViaBleGattWithRetry(device, bytes);
                     JSObject res = new JSObject();
                     res.put("success", true);
                     res.put("printedBytes", bytes.length);
@@ -578,8 +578,23 @@ final class NativePrinterManager {
     }
 
     @SuppressLint("MissingPermission")
+    private int printViaBleGattWithRetry(BluetoothDevice device, byte[] payload) throws Exception {
+        try {
+            return printViaBleGatt(device, payload);
+        } catch (Exception firstErr) {
+            String msg = String.valueOf(firstErr.getMessage());
+            if (msg.contains("status=133") || msg.contains("status=8") || msg.contains("GATT")) {
+                try { Thread.sleep(380L); } catch (InterruptedException ignored) {}
+                return printViaBleGatt(device, payload);
+            }
+            throw firstErr;
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     private int printViaBleGatt(BluetoothDevice device, byte[] payload) throws Exception {
         final CountDownLatch connectedLatch = new CountDownLatch(1);
+        final CountDownLatch disconnectedLatch = new CountDownLatch(1);
         final CountDownLatch mtuLatch = new CountDownLatch(1);
         final CountDownLatch servicesLatch = new CountDownLatch(1);
         final AtomicReference<CountDownLatch> writeLatchRef = new AtomicReference<>();
@@ -597,6 +612,9 @@ final class NativePrinterManager {
                 } else {
                     lastStatus.set(status);
                     isConnected.set(false);
+                    if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                        disconnectedLatch.countDown();
+                    }
                     connectedLatch.countDown();
                     mtuLatch.countDown();
                     servicesLatch.countDown();
@@ -705,7 +723,14 @@ final class NativePrinterManager {
             return chunkSize;
         } finally {
             if (gatt != null) {
-                try { gatt.disconnect(); } catch (Exception ignored) {}
+                try {
+                    if (isConnected.get()) {
+                        gatt.disconnect();
+                        disconnectedLatch.await(850L, TimeUnit.MILLISECONDS);
+                    } else {
+                        gatt.disconnect();
+                    }
+                } catch (Exception ignored) {}
                 try { gatt.close(); } catch (Exception ignored) {}
             }
         }

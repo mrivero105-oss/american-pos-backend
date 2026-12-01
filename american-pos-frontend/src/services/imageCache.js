@@ -385,6 +385,7 @@ export const cacheImage = async (uri) => {
                 if (!blob || blob.size === 0) continue;
 
                 // Guardar en Cache Storage API bajo clave canónica (independiente de IP/host)
+                let storedInBrowserCache = false;
                 const cache = await getBrowserCache();
                 if (cache) {
                     try {
@@ -394,18 +395,22 @@ export const cacheImage = async (uri) => {
                             headers: { 'Content-Type': blob.type || contentType || 'image/jpeg' }
                         });
                         await cache.put(canonicalUrl, cacheResp);
+                        storedInBrowserCache = true;
                     } catch (putErr) {
                         console.warn('[ImageCache] Error guardando imagen en Cache Storage:', putErr?.message);
                     }
                 }
 
-                // Persistir DataURL compacto en SQLite Nativo Android / IndexedDB (100% persistente offline)
-                const dataUrl = await blobToCompactDataUrl(blob);
-                if (dataUrl) {
-                    await persistDataUrlToDb(canonicalKey, dataUrl);
-                    setMemoryCache(canonicalKey, dataUrl);
-                    failedFetchCooldown.delete(canonicalKey);
-                    return dataUrl;
+                // Evitar doble escritura Base64 en SQLite cuando CacheStorage ya persistió el blob binario;
+                // solo escribir DataURL en SQLite/IndexedDB como respaldo cuando CacheStorage no está disponible.
+                if (!storedInBrowserCache) {
+                    const dataUrl = await blobToCompactDataUrl(blob);
+                    if (dataUrl) {
+                        await persistDataUrlToDb(canonicalKey, dataUrl);
+                        setMemoryCache(canonicalKey, dataUrl);
+                        failedFetchCooldown.delete(canonicalKey);
+                        return dataUrl;
+                    }
                 }
 
                 if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
@@ -413,6 +418,13 @@ export const cacheImage = async (uri) => {
                     setMemoryCache(canonicalKey, objectUrl);
                     failedFetchCooldown.delete(canonicalKey);
                     return objectUrl;
+                }
+
+                const fallbackDataUrl = await blobToCompactDataUrl(blob);
+                if (fallbackDataUrl) {
+                    setMemoryCache(canonicalKey, fallbackDataUrl);
+                    failedFetchCooldown.delete(canonicalKey);
+                    return fallbackDataUrl;
                 }
             } catch (_) {
                 hadNetworkError = true;

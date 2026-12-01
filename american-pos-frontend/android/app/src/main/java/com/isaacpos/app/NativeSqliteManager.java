@@ -461,6 +461,124 @@ final class NativeSqliteManager {
         });
     }
 
+    void queryPage(PluginCall call) {
+        final String storeName = call.getString("storeName");
+        if (storeName == null) {
+            call.reject("storeName requerido en sqliteQueryPage");
+            return;
+        }
+        final String rawQuery = call.getString("query", "");
+        final String rawStatus = call.getString("status", "");
+        final int rawLimit = call.getInt("limit", 100);
+        final int rawOffset = call.getInt("offset", 0);
+        final int limit = Math.max(1, Math.min(500, rawLimit));
+        final int offset = Math.max(0, rawOffset);
+
+        sqliteExecutor.execute(() -> {
+            Cursor cursor = null;
+            Cursor countCursor = null;
+            try {
+                SQLiteDatabase db = getSqliteHelper(appContext).getReadableDatabase();
+                StringBuilder where = new StringBuilder("store_name = ?");
+                java.util.ArrayList<String> args = new java.util.ArrayList<>();
+                args.add(storeName);
+
+                if (rawStatus != null && !rawStatus.trim().isEmpty()) {
+                    where.append(" AND status = ?");
+                    args.add(rawStatus.trim());
+                }
+                if (rawQuery != null && !rawQuery.trim().isEmpty()) {
+                    where.append(" AND (search_text LIKE ? OR record_id = ?)");
+                    String qLower = rawQuery.trim().toLowerCase(Locale.ROOT);
+                    args.add("%" + qLower + "%");
+                    args.add(rawQuery.trim());
+                }
+
+                String[] baseArgs = args.toArray(new String[0]);
+                countCursor = db.rawQuery("SELECT COUNT(*) FROM kv_records WHERE " + where + ";", baseArgs);
+                int total = countCursor.moveToFirst() ? countCursor.getInt(0) : 0;
+
+                String[] pageArgs = new String[baseArgs.length + 2];
+                System.arraycopy(baseArgs, 0, pageArgs, 0, baseArgs.length);
+                pageArgs[baseArgs.length] = String.valueOf(limit);
+                pageArgs[baseArgs.length + 1] = String.valueOf(offset);
+
+                cursor = db.rawQuery(
+                    "SELECT json_payload FROM kv_records WHERE " + where + " ORDER BY updated_at DESC LIMIT ? OFFSET ?;",
+                    pageArgs
+                );
+                StringBuilder sb = new StringBuilder(Math.max(64, cursor.getCount() * 160));
+                sb.append('[');
+                boolean first = true;
+                int returned = 0;
+                while (cursor.moveToNext()) {
+                    String payload = cursor.getString(0);
+                    if (payload == null || payload.isEmpty()) continue;
+                    if (!first) sb.append(',');
+                    sb.append(payload);
+                    first = false;
+                    returned++;
+                }
+                sb.append(']');
+
+                JSObject res = new JSObject();
+                res.put("jsonArray", sb.toString());
+                res.put("count", returned);
+                res.put("total", total);
+                res.put("limit", limit);
+                res.put("offset", offset);
+                res.put("hasMore", (offset + returned) < total);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Error en sqliteQueryPage: " + e.getMessage());
+            } finally {
+                if (countCursor != null) {
+                    try { countCursor.close(); } catch (Exception ignored) {}
+                }
+                if (cursor != null) {
+                    try { cursor.close(); } catch (Exception ignored) {}
+                }
+            }
+        });
+    }
+
+    void count(PluginCall call) {
+        final String storeName = call.getString("storeName");
+        if (storeName == null) {
+            call.reject("storeName requerido en sqliteCount");
+            return;
+        }
+        final String rawStatus = call.getString("status", "");
+
+        sqliteExecutor.execute(() -> {
+            Cursor cursor = null;
+            try {
+                SQLiteDatabase db = getSqliteHelper(appContext).getReadableDatabase();
+                if (rawStatus != null && !rawStatus.trim().isEmpty()) {
+                    cursor = db.rawQuery(
+                        "SELECT COUNT(*) FROM kv_records WHERE store_name = ? AND status = ?;",
+                        new String[] { storeName, rawStatus.trim() }
+                    );
+                } else {
+                    cursor = db.rawQuery(
+                        "SELECT COUNT(*) FROM kv_records WHERE store_name = ?;",
+                        new String[] { storeName }
+                    );
+                }
+                int total = cursor.moveToFirst() ? cursor.getInt(0) : 0;
+                JSObject res = new JSObject();
+                res.put("count", total);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Error en sqliteCount: " + e.getMessage());
+            } finally {
+                if (cursor != null) {
+                    try { cursor.close(); } catch (Exception ignored) {}
+                }
+            }
+        });
+    }
+
     void shutdown() {
         try {
             sqliteExecutor.shutdownNow();

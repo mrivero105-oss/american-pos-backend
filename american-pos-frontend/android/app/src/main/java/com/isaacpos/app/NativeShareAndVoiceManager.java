@@ -59,23 +59,52 @@ final class NativeShareAndVoiceManager {
 
     void shareImageToWhatsApp(Activity act, PluginCall call) {
         final String rawBase64 = call.getString("imageBase64");
+        if (rawBase64 == null || rawBase64.isEmpty()) {
+            call.reject("No se proporcionó la imagen en base64");
+            return;
+        }
+        final String base64Image = NativeHardwareUtils.stripDataUrlPrefix(rawBase64);
+        shareBinaryReceipt(act, call, base64Image, "image/png", "factura_" + System.currentTimeMillis() + ".png", false);
+    }
+
+    void sharePdfToWhatsApp(Activity act, PluginCall call) {
+        final String rawBase64 = call.getString("pdfBase64");
+        if (rawBase64 == null || rawBase64.isEmpty()) {
+            call.reject("No se proporcionó el PDF en base64");
+            return;
+        }
+        final String rawFilename = call.getString("filename", "Comprobante.pdf");
+        final String safeName = rawFilename != null
+            ? rawFilename.replaceAll("[^a-zA-Z0-9._-]", "_")
+            : ("Comprobante_" + System.currentTimeMillis() + ".pdf");
+        final String finalName = safeName.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf") ? safeName : (safeName + ".pdf");
+        final String base64Pdf = NativeHardwareUtils.stripDataUrlPrefix(rawBase64);
+        shareBinaryReceipt(act, call, base64Pdf, "application/pdf", finalName, true);
+    }
+
+    private void shareBinaryReceipt(
+            Activity act,
+            PluginCall call,
+            String base64Payload,
+            String mimeType,
+            String outputFileName,
+            boolean isPdf
+    ) {
         final String text = call.getString("text", "");
         final String phone = call.getString("phone", "");
         final String title = call.getString("title", "Factura Digital");
         final String preferredApp = call.getString("preferredApp", "auto");
 
-        if (rawBase64 == null || rawBase64.isEmpty()) {
-            call.reject("No se proporcionó la imagen en base64");
-            return;
-        }
-
-        final String base64Image = NativeHardwareUtils.stripDataUrlPrefix(rawBase64);
-
         ioExecutor.execute(() -> {
             try {
-                byte[] imageBytes = Base64.decode(base64Image, Base64.DEFAULT);
-                if (!NativeHardwareUtils.isValidPngPayload(imageBytes)) {
-                    call.reject("La imagen del comprobante no es un PNG válido o supera el límite de 10 MB.");
+                byte[] fileBytes = Base64.decode(base64Payload, Base64.DEFAULT);
+                boolean valid = isPdf
+                    ? NativeHardwareUtils.isValidPdfPayload(fileBytes)
+                    : NativeHardwareUtils.isValidPngPayload(fileBytes);
+                if (!valid) {
+                    call.reject(isPdf
+                        ? "El comprobante PDF generado no es válido o supera el límite permitido."
+                        : "La imagen del comprobante no es un PNG válido o supera el límite de 10 MB.");
                     return;
                 }
 
@@ -96,17 +125,17 @@ final class NativeShareAndVoiceManager {
                     } catch (Exception ignored) {}
                 }
 
-                File imageFile = new File(cacheDir, "factura_" + System.currentTimeMillis() + ".png");
-                try (FileOutputStream fos = new FileOutputStream(imageFile)) {
-                    fos.write(imageBytes);
+                File targetFile = new File(cacheDir, outputFileName);
+                try (FileOutputStream fos = new FileOutputStream(targetFile)) {
+                    fos.write(fileBytes);
                     fos.flush();
                 }
 
                 String authority = appContext.getPackageName() + ".fileprovider";
-                Uri contentUri = FileProvider.getUriForFile(appContext, authority, imageFile);
+                Uri contentUri = FileProvider.getUriForFile(appContext, authority, targetFile);
 
                 Intent intent = new Intent(Intent.ACTION_SEND);
-                intent.setType("image/png");
+                intent.setType(mimeType);
                 intent.putExtra(Intent.EXTRA_STREAM, contentUri);
                 intent.setClipData(ClipData.newRawUri("", contentUri));
                 if (text != null && !text.isEmpty()) {
@@ -139,7 +168,6 @@ final class NativeShareAndVoiceManager {
                     } else if (hasWhatsApp && !hasWhatsAppBusiness) {
                         targetPackage = "com.whatsapp";
                     } else if (hasWhatsApp && hasWhatsAppBusiness) {
-                        // Si el comercio tiene WhatsApp y WhatsApp Business instalados y no fijó preferencia, mostrar selector
                         forceChooser = true;
                     }
                 }
@@ -153,13 +181,13 @@ final class NativeShareAndVoiceManager {
                 }
 
                 if (!isActivityAlive(act)) {
-                    call.reject("Actividad cerrada antes de compartir la imagen");
+                    call.reject("Actividad cerrada antes de compartir el comprobante");
                     return;
                 }
                 final boolean openWithChooser = forceChooser || targetPackage == null;
                 act.runOnUiThread(() -> {
                     if (!isActivityAlive(act)) {
-                        call.reject("Actividad no disponible al compartir imagen");
+                        call.reject("Actividad no disponible al compartir comprobante");
                         return;
                     }
                     try {
@@ -183,12 +211,12 @@ final class NativeShareAndVoiceManager {
                             res.put("success", true);
                             call.resolve(res);
                         } catch (Exception chooserErr) {
-                            call.reject("Error al compartir la imagen: " + chooserErr.getMessage());
+                            call.reject("Error al compartir comprobante: " + chooserErr.getMessage());
                         }
                     }
                 });
             } catch (Exception e) {
-                call.reject("Error procesando imagen para compartir: " + e.getMessage());
+                call.reject("Error procesando comprobante para compartir: " + e.getMessage());
             }
         });
     }

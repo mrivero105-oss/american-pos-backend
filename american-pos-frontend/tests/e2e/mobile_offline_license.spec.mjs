@@ -293,7 +293,7 @@ test.describe.serial('E2E POS Móvil, Offline Sync, Licencias Cloud y RBAC Negat
     await expect(payDockBtn).toBeVisible({ timeout: 10_000 });
     await payDockBtn.click();
 
-    const submitMobileSaleBtn = page.getByRole('button', { name: /REGISTRAR FACTURA EN SERVIDOR/i });
+    const submitMobileSaleBtn = page.getByRole('button', { name: /COBRAR Y EMITIR TICKET|REGISTRAR FACTURA EN SERVIDOR/i });
     await expect(submitMobileSaleBtn).toBeVisible({ timeout: 10_000 });
 
     const [mobileSaleResp] = await Promise.all([
@@ -556,11 +556,11 @@ test.describe.serial('E2E POS Móvil, Offline Sync, Licencias Cloud y RBAC Negat
     await page.route('**/sales**', (route) => route.abort('internetdisconnected'));
 
     await productCard.click();
-    const payDockBtn = page.locator('button[title="Ir directo a cobrar en 1 toque"]');
+    const payDockBtn = page.getByRole('button', { name: /^Cobrar$/i });
     await expect(payDockBtn).toBeVisible({ timeout: 10_000 });
     await payDockBtn.click();
 
-    const confirmBtn = page.getByRole('button', { name: /REGISTRAR FACTURA EN SERVIDOR/i });
+    const confirmBtn = page.getByRole('button', { name: /COBRAR Y EMITIR TICKET|REGISTRAR FACTURA EN SERVIDOR/i });
     await expect(confirmBtn).toBeVisible({ timeout: 10_000 });
     await confirmBtn.click();
 

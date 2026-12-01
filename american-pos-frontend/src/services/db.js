@@ -739,6 +739,80 @@ export const db = {
 
         const all = await db.getAll(storeName);
         return all.filter(item => item?.[indexName] === value);
+    },
+
+    /**
+     * Consulta paginada e indexada (evita serializar 15k+ SKUs en un único JSON en Android nativo).
+     */
+    queryPage: async (storeName, { query = '', status = '', limit = 100, offset = 0 } = {}) => {
+        const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
+        const safeOffset = Math.max(0, Number(offset) || 0);
+        const cleanQuery = String(query || '').trim();
+        const cleanStatus = String(status || '').trim();
+
+        if (await isNativeSqliteAvailable()) {
+            const plugin = getNativePlugin();
+            if (typeof plugin?.sqliteQueryPage === 'function') {
+                try {
+                    const res = await plugin.sqliteQueryPage({
+                        storeName,
+                        query: cleanQuery,
+                        status: cleanStatus,
+                        limit: safeLimit,
+                        offset: safeOffset
+                    });
+                    const items = typeof res?.jsonArray === 'string' ? JSON.parse(res.jsonArray) : [];
+                    return {
+                        items: Array.isArray(items) ? items : [],
+                        total: Number(res?.total || 0),
+                        limit: Number(res?.limit || safeLimit),
+                        offset: Number(res?.offset || safeOffset),
+                        hasMore: Boolean(res?.hasMore)
+                    };
+                } catch (sqlErr) {
+                    console.warn(`[DB] Native sqliteQueryPage fallo (${storeName}):`, sqlErr?.message);
+                }
+            }
+        }
+
+        let list = await db.getAll(storeName);
+        if (cleanStatus) {
+            list = list.filter((it) => String(it?.status || '') === cleanStatus);
+        }
+        if (cleanQuery) {
+            const qLower = cleanQuery.toLowerCase();
+            list = list.filter((it) => {
+                const hay = buildSearchText(storeName, it).toLowerCase();
+                return hay.includes(qLower) || String(it?.id || '') === cleanQuery;
+            });
+        }
+        const total = list.length;
+        const pageItems = list.slice(safeOffset, safeOffset + safeLimit);
+        return {
+            items: pageItems,
+            total,
+            limit: safeLimit,
+            offset: safeOffset,
+            hasMore: (safeOffset + pageItems.length) < total
+        };
+    },
+
+    count: async (storeName, { status = '' } = {}) => {
+        const cleanStatus = String(status || '').trim();
+        if (await isNativeSqliteAvailable()) {
+            const plugin = getNativePlugin();
+            if (typeof plugin?.sqliteCount === 'function') {
+                try {
+                    const res = await plugin.sqliteCount({ storeName, status: cleanStatus });
+                    return Number(res?.count || 0);
+                } catch (sqlErr) {
+                    console.warn(`[DB] Native sqliteCount fallo (${storeName}):`, sqlErr?.message);
+                }
+            }
+        }
+        const all = await db.getAll(storeName);
+        if (!cleanStatus) return all.length;
+        return all.filter((it) => String(it?.status || '') === cleanStatus).length;
     }
 };
 

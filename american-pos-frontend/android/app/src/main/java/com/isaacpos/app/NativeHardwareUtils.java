@@ -19,6 +19,7 @@ public final class NativeHardwareUtils {
     public static final int MIN_PRINTER_TCP_PORT = 515;
     public static final int MAX_PRINTER_TCP_PORT = 9102;
     public static final int MAX_SHARED_PNG_BYTES = 10 * 1024 * 1024;
+    public static final int MAX_SHARED_PDF_BYTES = 15 * 1024 * 1024;
     public static final long DEFAULT_BURST_COOLDOWN_MS = 1400L;
 
     public static final Set<Integer> ALLOWED_PRINTER_TCP_PORTS = Collections.unmodifiableSet(
@@ -173,6 +174,25 @@ public final class NativeHardwareUtils {
             && (data[5] & 0xFF) == 0x0A
             && (data[6] & 0xFF) == 0x1A
             && (data[7] & 0xFF) == 0x0A;
+    }
+
+    /**
+     * Valida firma %PDF- y límite máximo (15 MB) para compartir comprobantes PDF nativos.
+     */
+    public static boolean isValidPdfPayload(byte[] data) {
+        if (data == null || data.length < 5 || data.length > MAX_SHARED_PDF_BYTES) {
+            return false;
+        }
+        return data[0] == '%' && data[1] == 'P' && data[2] == 'D' && data[3] == 'F' && data[4] == '-';
+    }
+
+    /**
+     * Limpia un código capturado por lector HID nativo y valida longitud mínima.
+     */
+    public static String normalizeHidBarcode(String rawCode) {
+        if (rawCode == null) return null;
+        String clean = rawCode.replaceAll("[\\r\\n\\t]+", "").trim();
+        return clean.length() >= 3 ? clean : null;
     }
 
     /**

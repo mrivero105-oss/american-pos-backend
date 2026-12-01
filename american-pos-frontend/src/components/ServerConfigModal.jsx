@@ -18,7 +18,9 @@ import {
     Check, 
     Network, 
     Laptop, 
-    Sliders
+    Sliders,
+    QrCode,
+    Globe
 } from 'lucide-react';
 import api, { 
     formatServerUrl, 
@@ -75,8 +77,12 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
     const [showDbPassword, setShowDbPassword] = useState(false);
     const [timeoutMs, setTimeoutMs] = useState('3500');
 
-    // Server Real Network Info
+    // Server Real Network Info & 1-Scan Mobile QR Pairing
     const [serverNetworkInfo, setServerNetworkInfo] = useState(null);
+    const [pairingInfo, setPairingInfo] = useState(null);
+    const [pairingQrDataUrl, setPairingQrDataUrl] = useState('');
+    const [funnelUrlInput, setFunnelUrlInput] = useState('');
+    const [isSavingFunnelUrl, setIsSavingFunnelUrl] = useState(false);
 
     // Telemetry & Test State
     const [isTesting, setIsTesting] = useState(false);
@@ -159,7 +165,7 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
             }
         }
 
-        // 3. Fetch real local LAN IP for server banner
+        // 3. Fetch real local LAN IP + 1-Scan Mobile QR Pairing payload for server banner
         api.get('/settings/network-info')
             .then(res => {
                 if (res.data && res.data.success) {
@@ -178,7 +184,58 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
                     }
                 }).catch(() => {});
             });
+
+        if (!isMobile) {
+            api.get('/settings/mobile-pairing-payload')
+                .then(async (res) => {
+                    if (res.data?.success && res.data?.qrPayload) {
+                        setPairingInfo(res.data);
+                        setFunnelUrlInput(res.data.funnelUrl || '');
+                        try {
+                            const QRCode = await import('qrcode');
+                            const dataUrl = await QRCode.toDataURL(res.data.qrPayload, {
+                                width: 220,
+                                margin: 1,
+                                color: { dark: '#0f172a', light: '#ffffff' }
+                            });
+                            setPairingQrDataUrl(dataUrl);
+                        } catch {
+                            setPairingQrDataUrl('');
+                        }
+                    }
+                })
+                .catch(() => {});
+        }
     }, [isOpen, initialIp, isMobile]);
+
+    const handleSaveFunnelUrl = async () => {
+        setIsSavingFunnelUrl(true);
+        try {
+            const res = await api.post('/settings/mobile-remote-url', { funnelUrl: funnelUrlInput.trim() });
+            if (res.data?.success) {
+                toast.success(
+                    res.data.funnelUrl
+                        ? 'URL Tailscale Funnel guardada e incluida en el QR'
+                        : 'URL remota limpiada del QR'
+                );
+                const pairRes = await api.get('/settings/mobile-pairing-payload');
+                if (pairRes.data?.success && pairRes.data?.qrPayload) {
+                    setPairingInfo(pairRes.data);
+                    const QRCode = await import('qrcode');
+                    const dataUrl = await QRCode.toDataURL(pairRes.data.qrPayload, {
+                        width: 220,
+                        margin: 1,
+                        color: { dark: '#0f172a', light: '#ffffff' }
+                    });
+                    setPairingQrDataUrl(dataUrl);
+                }
+            }
+        } catch (err) {
+            toast.error(err?.response?.data?.error || 'No se pudo guardar la URL Tailscale Funnel');
+        } finally {
+            setIsSavingFunnelUrl(false);
+        }
+    };
 
     // Handle role toggle
     const handleRoleChange = (role) => {
@@ -652,7 +709,7 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
                                                     </div>
                                                 </div>
                                                 <p className="text-[11px] text-emerald-300/80 leading-relaxed">
-                                                    Escribe esta dirección en las <strong>Cajas Secundarias</strong> o teléfonos para que se conecten de inmediato a este Servidor Principal.
+                                                    Escribe esta dirección en las <strong>Cajas Secundarias</strong> o escanea el <strong>QR de 1 toque</strong> abajo desde el teléfono.
                                                 </p>
                                             </div>
                                         ) : (
@@ -661,6 +718,70 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
                                                 <p className="leading-relaxed">
                                                     Modo <strong>Servidor Principal</strong>: Esta máquina administra la base de datos central. Para enlazar otras cajas, configura en ellas la <strong>dirección IP local de esta PC</strong> en el puerto <code className="font-mono text-white bg-blue-900/60 px-1 py-0.5 rounded">{apiPort}</code>.
                                                 </p>
+                                            </div>
+                                        )}
+
+                                        {/* Tarjeta 1-Scan QR para Emparejar Teléfonos (LAN + Tailscale Funnel 4G) */}
+                                        {!isMobile && pairingInfo?.qrPayload && (
+                                            <div className="p-4 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 space-y-3">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-2">
+                                                        <QrCode size={16} className="text-indigo-400 shrink-0" />
+                                                        <span className="text-xs font-black uppercase tracking-wider text-indigo-200">
+                                                            Vincular Teléfono Android en 1 Escaneo
+                                                        </span>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            navigator.clipboard?.writeText?.(pairingInfo.qrPayload);
+                                                            toast.success('Enlace QR copiado al portapapeles');
+                                                        }}
+                                                        className="px-2.5 py-1 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/40 text-[10px] font-black uppercase cursor-pointer active:scale-95"
+                                                    >
+                                                        Copiar Enlace
+                                                    </button>
+                                                </div>
+
+                                                <div className="flex flex-col sm:flex-row items-center gap-4">
+                                                    {pairingQrDataUrl && (
+                                                        <div className="p-2.5 rounded-2xl bg-white shadow-lg shrink-0">
+                                                            <img
+                                                                src={pairingQrDataUrl}
+                                                                alt="QR de emparejamiento móvil Isaac POS"
+                                                                className="w-36 h-36 object-contain"
+                                                            />
+                                                        </div>
+                                                    )}
+                                                    <div className="flex-1 min-w-0 space-y-2 text-[11px] text-slate-300 w-full">
+                                                        <p className="leading-snug">
+                                                            Abre <strong>Isaac POS Móvil</strong> → toca <strong>Conexión PC</strong> → <strong>Escanear QR de la PC</strong>. Configura automáticamente Wi-Fi local y 4G Tailscale Funnel.
+                                                        </p>
+                                                        <div className="space-y-1">
+                                                            <label className="text-[10px] font-bold uppercase text-indigo-300 flex items-center gap-1">
+                                                                <Globe size={11} />
+                                                                <span>URL Tailscale Funnel HTTPS (4G fuera del negocio • opcional)</span>
+                                                            </label>
+                                                            <div className="flex gap-1.5">
+                                                                <input
+                                                                    type="url"
+                                                                    value={funnelUrlInput}
+                                                                    onChange={(e) => setFunnelUrlInput(e.target.value)}
+                                                                    placeholder="https://mi-tienda.tailxxxx.ts.net"
+                                                                    className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white outline-none focus:border-indigo-400"
+                                                                />
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={isSavingFunnelUrl}
+                                                                    onClick={handleSaveFunnelUrl}
+                                                                    className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[10px] font-black uppercase cursor-pointer shrink-0 active:scale-95"
+                                                                >
+                                                                    {isSavingFunnelUrl ? '...' : 'Actualizar QR'}
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </div>
                                             </div>
                                         )}
                                     </div>

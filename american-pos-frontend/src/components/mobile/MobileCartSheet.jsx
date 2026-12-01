@@ -48,7 +48,8 @@ export default function MobileCartSheet({
   onProceedToCheckout,
   selectedTable = null,
   orderNotes = '',
-  onOpenTableSelect
+  onOpenTableSelect,
+  isRestaurantBusiness = false
 }) {
   const dragControls = useDragControls();
   const regionCfg = getRegionConfig();
@@ -177,7 +178,8 @@ export default function MobileCartSheet({
                 </button>
               </div>
 
-              {/* Selector Táctil de Mesa y Comandera */}
+              {/* Selector Táctil de Mesa y Comandera (solo visible en comercios gastronómicos o si ya tiene mesa asignada) */}
+              {(isRestaurantBusiness || Boolean(selectedTable)) && (
               <div className={`px-3.5 py-1.5 border-b ${T.border} bg-slate-500/5 flex items-center justify-between gap-2 text-xs shrink-0`}>
                 <div 
                   onClick={() => {
@@ -214,11 +216,12 @@ export default function MobileCartSheet({
                     triggerHaptic(10);
                     if (onOpenTableSelect) onOpenTableSelect();
                   }}
-                  className="px-2 py-1 rounded-[5px] bg-amber-500/15 hover:bg-amber-500/25 text-amber-500 text-[10px] font-bold border border-amber-500/30 cursor-pointer active:scale-95 transition-all"
+                  className="min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-500 text-[10px] font-bold border border-amber-500/30 cursor-pointer active:scale-95 transition-all"
                 >
                   {selectedTable ? 'Cambiar Mesa' : '+ Asignar Mesa'}
                 </button>
               </div>
+              )}
 
               {/* Lista de Productos en el Carrito con Gesto Swipe to Delete */}
               <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2 custom-scrollbar">
@@ -314,23 +317,39 @@ export default function MobileCartSheet({
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-                          <button onClick={() => updateQuantity(item.product.id, -1)} className={`w-6 h-6 ${T.btnGhost} rounded-[5px] flex items-center justify-center font-bold text-xs cursor-pointer active:scale-90`}>-</button>
+                        <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            aria-label="Disminuir cantidad"
+                            onClick={() => updateQuantity(item.product.id, -1)}
+                            className={`min-w-[44px] min-h-[44px] ${T.btnGhost} border ${T.border} rounded-xl flex items-center justify-center font-black text-base cursor-pointer active:scale-90`}
+                          >
+                            -
+                          </button>
                           <button
                             type="button"
                             onClick={() => openQuantityModal(item)}
-                            className={`font-black text-xs px-2 py-0.5 rounded-[5px] border ${T.border} ${T.btnGhost} cursor-pointer hover:border-emerald-600 active:scale-95 transition-all text-center min-w-[34px] font-mono`}
+                            className={`font-black text-xs px-2.5 min-h-[44px] min-w-[44px] rounded-xl border ${T.border} ${T.btnGhost} cursor-pointer hover:border-emerald-600 active:scale-95 transition-all text-center font-mono`}
                             title="Tocar para teclado numérico y pesaje a granel"
                           >
                             {item.quantity}
                           </button>
                           <button
+                            type="button"
+                            aria-label="Aumentar cantidad"
                             onClick={() => updateQuantity(item.product.id, 1)}
-                            className={`w-6 h-6 ${T.btnGhost} rounded-[5px] flex items-center justify-center font-bold text-xs cursor-pointer active:scale-90 ${atMaxStock ? 'opacity-35' : ''}`}
+                            className={`min-w-[44px] min-h-[44px] ${T.btnGhost} border ${T.border} rounded-xl flex items-center justify-center font-black text-base cursor-pointer active:scale-90 ${atMaxStock ? 'opacity-35' : ''}`}
                             title={atMaxStock ? `Stock máximo alcanzado (${itemMaxStock})` : 'Aumentar cantidad'}
-                          >+</button>
-                          <button onClick={() => removeFromCart(item.product.id)} className={`p-1 ${T.textMuted} hover:text-rose-500 cursor-pointer active:scale-90`}>
-                            <Trash2 size={13} />
+                          >
+                            +
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Eliminar producto del carrito"
+                            onClick={() => removeFromCart(item.product.id)}
+                            className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl ${T.textMuted} hover:text-rose-500 cursor-pointer active:scale-90`}
+                          >
+                            <Trash2 size={16} />
                           </button>
                         </div>
                       </motion.div>

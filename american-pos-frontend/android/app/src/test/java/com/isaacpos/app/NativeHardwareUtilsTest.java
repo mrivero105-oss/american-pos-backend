@@ -209,4 +209,19 @@ public class NativeHardwareUtilsTest {
             NativeHardwareUtils.computeKeyboardHeightCssPx(2340, 2196, 0, 0, false, false, 3.0f)
         );
     }
+
+    @Test
+    public void isValidPdfPayloadAndNormalizeHidBarcode_validatePhaseCHardwareContracts() {
+        byte[] validPdf = "%PDF-1.4\n1 0 obj\nendobj\n%%EOF".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        byte[] badHeader = "<html>not-a-pdf</html>".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        assertTrue(NativeHardwareUtils.isValidPdfPayload(validPdf));
+        assertFalse(NativeHardwareUtils.isValidPdfPayload(badHeader));
+        assertFalse(NativeHardwareUtils.isValidPdfPayload(new byte[] { '%', 'P', 'D' }));
+        assertFalse(NativeHardwareUtils.isValidPdfPayload(null));
+
+        assertEquals("7591234567890", NativeHardwareUtils.normalizeHidBarcode(" 7591234567890\r\n"));
+        assertNull(NativeHardwareUtils.normalizeHidBarcode("12"));
+        assertNull(NativeHardwareUtils.normalizeHidBarcode("   \n\t "));
+        assertNull(NativeHardwareUtils.normalizeHidBarcode(null));
+    }
 }

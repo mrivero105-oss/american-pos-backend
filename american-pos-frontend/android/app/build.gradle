@@ -13,7 +13,7 @@ android {
         applicationId "com.isaacpos.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 240407
+        versionCode 240408
         versionName "24.4.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -41,7 +41,19 @@ android {
                 keyAlias ksKeyAlias
                 keyPassword ksKeyPass
             }
-            v2SigningEnabled true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
+    bundle {
+        language {
+            enableSplit = false
+        }
+        density {
+            enableSplit = true
+        }
+        abi {
+            enableSplit = true
         }
     }
     buildTypes {

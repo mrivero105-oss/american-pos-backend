@@ -1,118 +1,18 @@
-import { Suspense, lazy, useEffect, useRef } from 'react';
-import {
-  Settings, X, RefreshCw, Tag, CreditCard, DollarSign,
-  FileText, ArrowLeft, Users, Truck, ShieldCheck, Coins, TrendingUp,
-  Scale, Shield, Store, FileSpreadsheet, Building2, PieChart, UserCog
-} from 'lucide-react';
+import { Suspense, lazy } from 'react';
+import { RefreshCw, ArrowLeft, Monitor } from 'lucide-react';
 import ErrorBoundary from '../ErrorBoundary';
 import { db as primaryDb } from '../../services/db';
-import { useMobilePosStore } from '../../store/useMobilePosStore';
 import { getCleanProductId, getProductUnitsMultiplier } from '../../hooks/mobile/useMobileCatalogAndSync';
 
-// Módulos móviles nativos (Lazy)
+// Módulos móviles 100% nativos (Lazy) — back-office ERP de escritorio excluido del APK (<2.2 MB)
 const MobileInventoryView = lazy(() => import('./MobileInventoryView'));
 const MobileSalesView = lazy(() => import('./MobileSalesView'));
 const MobileCustomersView = lazy(() => import('./MobileCustomersView'));
 const MobileCashView = lazy(() => import('./MobileCashView'));
 const MobileExpensesView = lazy(() => import('./MobileExpensesView'));
 const MobileSyncCenterView = lazy(() => import('./MobileSyncCenterView'));
-
-// Módulos ERP embebidos (Lazy)
-const AccountsReceivablePage = lazy(() => import('../../pages/AccountsReceivable'));
-const AccountsPayablePage = lazy(() => import('../../pages/AccountsPayable'));
-const AssetsAndCollectionsPage = lazy(() => import('../../pages/AssetsAndCollections'));
-const PromotionsManagerPage = lazy(() => import('../../pages/PromotionsManager'));
-const CatalogImporterPage = lazy(() => import('../../pages/CatalogImporter'));
-const SuppliersPage = lazy(() => import('../../pages/Suppliers'));
-const FiscalManagerPage = lazy(() => import('../../pages/FiscalManager'));
-const ExecutiveBIPage = lazy(() => import('../../pages/ExecutiveBI'));
-const ReportsPage = lazy(() => import('../../pages/Reports'));
-const AccountingGeneralPage = lazy(() => import('../../pages/AccountingGeneral'));
-const PayrollManagerPage = lazy(() => import('../../pages/PayrollManager'));
-const AuditPanelPage = lazy(() => import('../../pages/AuditPanel'));
-const CashierAuditCenterPage = lazy(() => import('../../pages/CashierAuditCenter'));
-const BranchesPage = lazy(() => import('../../pages/Branches'));
-const UsersPage = lazy(() => import('../../pages/Users'));
-const SettingsPage = lazy(() => import('../../pages/Settings'));
-
-function MobileSubViewWrapper({ moduleId, title, subtitle, icon: IconComponent, onBack, children, T }) {
-  const scrollRef = useRef(null);
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !moduleId) return;
-    const saved = useMobilePosStore.getState().getModuleScrollPosition(moduleId);
-    if (saved > 0) {
-      requestAnimationFrame(() => {
-        if (scrollRef.current) scrollRef.current.scrollTop = saved;
-      });
-    }
-    const onScroll = () => {
-      if (scrollRef.current) {
-        useMobilePosStore.getState().setModuleScrollPosition(moduleId, scrollRef.current.scrollTop);
-      }
-    };
-    el.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      useMobilePosStore.getState().setModuleScrollPosition(moduleId, el.scrollTop);
-      el.removeEventListener('scroll', onScroll);
-    };
-  }, [moduleId]);
-
-  return (
-    <div className={`flex-1 min-h-0 flex flex-col overflow-hidden w-full ${T.appBg} animate-fadeIn`}>
-      <div className={`px-2.5 sm:px-3 py-2 border-b ${T.border} flex items-center justify-between shrink-0 ${T.subPanelBg}`}>
-        <div className="flex items-center gap-2 min-w-0">
-          <button
-            onClick={onBack}
-            className={`px-2.5 py-1.5 rounded-xl ${T.btnGhost} border ${T.border} flex items-center gap-1 text-xs font-black cursor-pointer active:scale-95 shrink-0`}
-            title="Volver al Terminal POS"
-          >
-            <ArrowLeft size={14} />
-            <span>POS</span>
-          </button>
-          <div className="flex items-center gap-1.5 min-w-0">
-            {IconComponent && (
-              <div className="p-1 rounded-lg bg-blue-600/15 text-blue-500 border border-blue-500/20 shrink-0">
-                <IconComponent size={14} />
-              </div>
-            )}
-            <div className="min-w-0">
-              <h2 className={`font-black text-xs sm:text-sm ${T.textPrimary} truncate leading-tight`}>{title}</h2>
-              <p className={`text-[9.5px] ${T.textMuted} truncate leading-tight mt-0.5 hidden xs:block`}>
-                {subtitle || 'Módulo conectado con el servidor'}
-              </p>
-            </div>
-          </div>
-        </div>
-        <button
-          onClick={onBack}
-          className={`p-1.5 rounded-xl ${T.btnGhost} text-slate-400 hover:text-rose-500 transition-colors cursor-pointer shrink-0`}
-          title="Cerrar y volver al POS"
-        >
-          <X size={16} />
-        </button>
-      </div>
-
-      <div
-        ref={scrollRef}
-        className="mobile-embedded-module flex-1 min-h-0 overflow-y-auto overflow-x-auto p-2.5 sm:p-4 w-full overscroll-contain touch-pan-x touch-pan-y custom-scrollbar"
-        style={{ WebkitOverflowScrolling: 'touch' }}
-      >
-        <Suspense fallback={
-          <div className="h-64 flex flex-col items-center justify-center gap-3 text-center">
-            <RefreshCw className="animate-spin text-blue-500" size={30} />
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Cargando {title}...</span>
-          </div>
-        }>
-          <ErrorBoundary inline resetKey={title} moduleName={title}>
-            {children}
-          </ErrorBoundary>
-        </Suspense>
-      </div>
-    </div>
-  );
-}
+const MobileOwnerDashboardView = lazy(() => import('./MobileOwnerDashboardView'));
+const MobileSettingsView = lazy(() => import('./MobileSettingsView'));
 
 function NativeViewContainer({ loadingLabel, children }) {
   return (
@@ -131,24 +31,20 @@ function NativeViewContainer({ loadingLabel, children }) {
   );
 }
 
-const ERP_MODULE_MAP = {
-  receivables: { title: 'Por Cobrar', subtitle: 'Saldos pendientes y cobranzas', icon: DollarSign, render: () => <AccountsReceivablePage /> },
-  collections: { title: 'Cobranza', subtitle: 'Control de cartera y morosidad', icon: Coins, render: () => <AssetsAndCollectionsPage initialTab="collections" /> },
-  promotions: { title: 'Promociones', subtitle: 'Descuentos automáticos y ofertas', icon: Tag, render: () => <PromotionsManagerPage /> },
-  importer: { title: 'Importar', subtitle: 'Carga masiva por Excel / CSV', icon: FileSpreadsheet, render: () => <CatalogImporterPage /> },
-  suppliers: { title: 'Proveedores', subtitle: 'Directorio y compras', icon: Truck, render: () => <SuppliersPage /> },
-  payables: { title: 'Por Pagar', subtitle: 'Facturas pendientes de pago', icon: CreditCard, render: () => <AccountsPayablePage /> },
-  fiscal: { title: 'Fiscal SENIAT', subtitle: 'Libros de compra/venta e IGTF', icon: FileText, render: () => <FiscalManagerPage /> },
-  bi: { title: 'P&L Gerencial', subtitle: 'Rentabilidad y estado de resultados', icon: TrendingUp, render: () => <ExecutiveBIPage /> },
-  reports: { title: 'Reportes', subtitle: 'Estadísticas de ventas y finanzas', icon: PieChart, render: () => <ReportsPage /> },
-  accounting: { title: 'Contabilidad', subtitle: 'Plan de cuentas y asientos PUC', icon: Scale, render: () => <AccountingGeneralPage /> },
-  payroll: { title: 'Nómina', subtitle: 'Personal y pagos de nómina', icon: Users, render: () => <PayrollManagerPage /> },
-  assets: { title: 'Activos Fijos', subtitle: 'Bienes y cálculo de depreciación', icon: Building2, render: () => <AssetsAndCollectionsPage initialTab="assets" /> },
-  audit: { title: 'Auditoría', subtitle: 'Bitácora y eventos del sistema', icon: ShieldCheck, render: () => <AuditPanelPage /> },
-  'cash-monitoring': { title: 'Monitor Cajas', subtitle: 'Control en vivo de cajeros', icon: Shield, render: () => <CashierAuditCenterPage /> },
-  branches: { title: 'Sucursales', subtitle: 'Tiendas y sedes del negocio', icon: Store, render: () => <BranchesPage /> },
-  users: { title: 'Usuarios', subtitle: 'Cajeros, roles y permisos', icon: UserCog, render: () => <UsersPage /> },
-  settings: { title: 'Ajustes', subtitle: 'Tienda, moneda e impresoras', icon: Settings, render: () => <SettingsPage /> }
+const DESKTOP_ONLY_LABELS = {
+  accounting: 'Contabilidad General (PUC)',
+  payroll: 'Gestión de Nómina',
+  fiscal: 'Libros Fiscales SENIAT',
+  importer: 'Importador Masivo Excel / CSV',
+  assets: 'Activos Fijos y Depreciación',
+  suppliers: 'Directorio de Proveedores',
+  payables: 'Cuentas por Pagar',
+  receivables: 'Cuentas por Cobrar',
+  collections: 'Gestión de Cobranza',
+  promotions: 'Motor de Promociones',
+  audit: 'Bitácora de Auditoría',
+  branches: 'Multi-Sucursal',
+  users: 'Gestión de Usuarios y Roles'
 };
 
 export default function MobileEmbeddedModuleHost({
@@ -156,6 +52,8 @@ export default function MobileEmbeddedModuleHost({
   setActiveModule,
   T,
   isLight,
+  theme,
+  setTheme,
   user,
   products,
   setProducts,
@@ -180,6 +78,13 @@ export default function MobileEmbeddedModuleHost({
   setCustomerDoc,
   setCustomerPhone,
   setShowServerModal,
+  onOpenThermalPrinter,
+  onOpenExchangeRate,
+  onOpenBiometrics,
+  onOpenQuickCashierSwitch,
+  isAudioMuted,
+  setIsAudioMuted,
+  toggleSoundMute,
   canCreateProductsMobile,
   canEditCatalogMobile,
   canDeleteProductsMobile,
@@ -188,6 +93,55 @@ export default function MobileEmbeddedModuleHost({
   canManageSettingsMobile,
   showToast
 }) {
+  if (activeModule === 'owner-dashboard' || activeModule === 'bi' || activeModule === 'reports' || activeModule === 'cash-monitoring') {
+    return (
+      <NativeViewContainer loadingLabel="Cargando panel ejecutivo...">
+        <MobileOwnerDashboardView
+          salesHistory={salesHistory}
+          products={products}
+          exchangeRate={exchangeRate}
+          businessInfo={businessInfo}
+          isOnline={isOnline}
+          T={T}
+          isLight={isLight}
+          onBackToPOS={() => setActiveModule('pos')}
+          onOpenInventory={() => setActiveModule('inventory')}
+          onOpenSales={() => setActiveModule('sales')}
+          onOpenCash={() => setActiveModule('cash')}
+        />
+      </NativeViewContainer>
+    );
+  }
+
+  if (activeModule === 'settings') {
+    return (
+      <NativeViewContainer loadingLabel="Cargando ajustes del terminal...">
+        <MobileSettingsView
+          T={T}
+          isLight={isLight}
+          theme={theme}
+          setTheme={setTheme}
+          user={user}
+          exchangeRate={exchangeRate}
+          businessInfo={businessInfo}
+          isOnline={isOnline}
+          socketConnected={socketConnected}
+          isAudioMuted={isAudioMuted}
+          setIsAudioMuted={setIsAudioMuted}
+          toggleSoundMute={toggleSoundMute}
+          onBackToPOS={() => setActiveModule('pos')}
+          onOpenServerConfig={() => setShowServerModal?.(true)}
+          onOpenThermalPrinter={() => onOpenThermalPrinter?.()}
+          onOpenExchangeRate={() => onOpenExchangeRate?.()}
+          onOpenBiometrics={() => onOpenBiometrics?.()}
+          onOpenSyncCenter={() => setActiveModule('sync')}
+          onOpenQuickCashierSwitch={onOpenQuickCashierSwitch}
+          showToast={showToast}
+        />
+      </NativeViewContainer>
+    );
+  }
+
   if (activeModule === 'inventory') {
     return (
       <NativeViewContainer loadingLabel="Cargando inventario...">
@@ -342,19 +296,37 @@ export default function MobileEmbeddedModuleHost({
     );
   }
 
-  const erpCfg = ERP_MODULE_MAP[activeModule];
-  if (erpCfg) {
+  if (activeModule && activeModule !== 'pos') {
+    const desktopTitle = DESKTOP_ONLY_LABELS[activeModule] || 'Módulo Administrativo';
     return (
-      <MobileSubViewWrapper
-        moduleId={activeModule}
-        title={erpCfg.title}
-        subtitle={erpCfg.subtitle}
-        icon={erpCfg.icon}
-        onBack={() => setActiveModule('pos')}
-        T={T}
-      >
-        {erpCfg.render()}
-      </MobileSubViewWrapper>
+      <div className={`flex-1 min-h-0 flex flex-col items-center justify-center p-6 text-center gap-4 ${T.appBg}`}>
+        <div className="w-14 h-14 rounded-2xl bg-blue-500/15 text-blue-500 flex items-center justify-center border border-blue-500/30">
+          <Monitor size={28} />
+        </div>
+        <div className="max-w-xs space-y-1.5">
+          <h3 className={`text-sm font-black ${T.textPrimary}`}>{desktopTitle}</h3>
+          <p className={`text-xs ${T.textSecondary} leading-relaxed`}>
+            Este módulo de back-office ERP opera desde <strong>Isaac POS Escritorio (PC)</strong> para mantener el terminal Android ultrarrápido y liviano.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveModule('pos')}
+            className="min-h-[44px] px-4 rounded-xl bg-emerald-600 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft size={14} />
+            <span>Volver al POS</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveModule('owner-dashboard')}
+            className={`min-h-[44px] px-4 rounded-xl border ${T.border} ${T.btnGhost} text-xs font-black cursor-pointer`}
+          >
+            Panel Ejecutivo
+          </button>
+        </div>
+      </div>
     );
   }
 

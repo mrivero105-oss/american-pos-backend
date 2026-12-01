@@ -74,8 +74,6 @@ export const CachedImage = memo(function CachedImage({
                 if (firstRemote) {
                     candidateIdxRef.current = 0;
                     setImageSrc(firstRemote);
-                    // Guardar automáticamente en SQLite / CacheStorage para futuros usos offline
-                    queueBackgroundCacheImage(src);
                 } else {
                     setHasError(true);
                     setImageSrc(null);
@@ -160,6 +158,11 @@ export const CachedImage = memo(function CachedImage({
             alt={alt}
             loading={loading}
             decoding="async"
+            onLoad={() => {
+                if (src && !src.startsWith('data:') && !src.startsWith('blob:') && !String(imageSrc || '').startsWith('data:') && !String(imageSrc || '').startsWith('blob:')) {
+                    queueBackgroundCacheImage(src);
+                }
+            }}
             onError={handleError}
             className={className}
             {...props}

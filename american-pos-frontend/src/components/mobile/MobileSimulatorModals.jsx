@@ -1,6 +1,6 @@
-import { Suspense, lazy, useMemo } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { AlertCircle, AlertTriangle, Check, Copy, Plus, Printer, RefreshCw, Wifi, X, Zap } from 'lucide-react';
+import { AlertCircle, AlertTriangle, Check, Copy, Plus, Printer, QrCode, RefreshCw, Wifi, X, Zap } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import MobileSideNav from './MobileSideNav';
 import { useMobileKeyboardViewport } from '../../hooks/useMobileKeyboardViewport';
@@ -274,6 +274,8 @@ export default function MobileSimulatorModals(props) {
     isTestingServer = false,
     handleAutoDiscoverServer = () => {},
     handleTestAndSaveServer = () => {},
+    handleScanServerQr = null,
+    handlePairFromQrText = null,
     socketConnected,
     pendingSalesCount,
     drawerSearch,
@@ -306,6 +308,9 @@ export default function MobileSimulatorModals(props) {
     handleSaveNewCustomer,
     isSavingCustomer
   } = props;
+
+  const [showQrPasteBox, setShowQrPasteBox] = useState(false);
+  const [qrPasteInput, setQrPasteInput] = useState('');
 
   const {
     modalOverlayStyle: serverModalOverlayStyle,
@@ -389,6 +394,7 @@ export default function MobileSimulatorModals(props) {
             onClose={() => setPrintedReceipt(null)}
             businessInfo={businessInfo}
             user={user}
+            exchangeRate={exchangeRate}
             onPrintBluetooth={handlePrintBluetoothReceipt}
             onOpenThermalPrinterSettings={() => setIsThermalPrinterModalOpen(true)}
             onShareWhatsApp={shareReceiptWhatsApp}
@@ -918,8 +924,59 @@ export default function MobileSimulatorModals(props) {
             </div>
 
             <p className={`text-[11px] ${T.textSecondary} leading-relaxed`}>
-              Dirección IP de tu PC principal donde corre el sistema Isaac POS (o dominio HTTPS en la nube):
+              Escanea el código QR de la PC para configurar Wi-Fi y 4G en 1 toque, o escribe la dirección manualmente:
             </p>
+
+            {/* Botón Principal: Emparejamiento 1-Scan QR */}
+            {(handleScanServerQr || handlePairFromQrText) && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={isTestingServer}
+                  onClick={async () => {
+                    triggerHaptic?.(16);
+                    if (handleScanServerQr) {
+                      const res = await handleScanServerQr();
+                      if (res?.needsManualOrWeb) {
+                        setShowQrPasteBox(true);
+                      }
+                    } else {
+                      setShowQrPasteBox((v) => !v);
+                    }
+                  }}
+                  className="w-full min-h-[46px] py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/25 cursor-pointer"
+                >
+                  <QrCode size={16} />
+                  <span>Escanear QR de la PC (1 toque)</span>
+                </button>
+
+                {showQrPasteBox && handlePairFromQrText && (
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={qrPasteInput}
+                      onChange={(e) => setQrPasteInput(e.target.value)}
+                      placeholder="Pega enlace isaac-pos://pair?v=2&..."
+                      className={`flex-1 min-w-0 min-h-[40px] ${T.inputBg} border rounded-xl px-2.5 py-1.5 text-[11px] font-mono outline-none focus:border-emerald-500`}
+                    />
+                    <button
+                      type="button"
+                      disabled={isTestingServer || !qrPasteInput.trim()}
+                      onClick={async () => {
+                        const ok = await handlePairFromQrText(qrPasteInput);
+                        if (ok) {
+                          setQrPasteInput('');
+                          setShowQrPasteBox(false);
+                        }
+                      }}
+                      className="px-3 min-h-[40px] rounded-xl bg-emerald-600 text-white text-[10px] font-black uppercase disabled:opacity-40 cursor-pointer shrink-0"
+                    >
+                      Aplicar
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div>
               <label className={`text-[10px] font-bold uppercase tracking-wider ${T.textMuted} block mb-1`}>IP Local (Wi-Fi del negocio)</label>

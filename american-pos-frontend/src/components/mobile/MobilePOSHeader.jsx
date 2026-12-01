@@ -7,6 +7,7 @@ import {
     RefreshCw,
     Search,
     Tag,
+    UserCheck,
     Utensils,
     WifiOff,
     X
@@ -41,7 +42,8 @@ export default function MobilePOSHeader({
     onAutoDiscoverServer,
     onOpenServerConfig,
     lastSaleReceipt = null,
-    onReprintLastSale
+    onReprintLastSale,
+    onOpenQuickCashierSwitch = null
 }) {
     return (
         <header className={`app-main-header ${T.headerBg} flex flex-col shrink-0 z-30 transition-colors w-full border-b ${T.border}`}>
@@ -77,8 +79,29 @@ export default function MobilePOSHeader({
                     />
                 </div>
 
-                {/* Derecha: Selector de Mesa + Consultor de Precios */}
+                {/* Derecha: Selector de Mesa + Consultor de Precios + Cambio rápido PIN */}
                 <div className="flex items-center gap-1.5 shrink-0">
+                    {onOpenQuickCashierSwitch && user && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                triggerHaptic(10);
+                                onOpenQuickCashierSwitch();
+                            }}
+                            aria-label="Cambio rápido de cajero por PIN"
+                            className={`min-h-[36px] h-9 px-2 rounded-xl border flex items-center gap-1 shrink-0 active:scale-95 transition-transform cursor-pointer ${
+                                isLight
+                                    ? 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                                    : 'bg-[#131924] text-slate-200 border-[#232d3f] hover:bg-[#1a2230]'
+                            }`}
+                            title={`Cajero activo: ${user?.name || user?.username || 'Cajero'} • Tocar para cambiar por PIN`}
+                        >
+                            <UserCheck size={13} className="text-emerald-500 shrink-0" />
+                            <span className="text-[10px] font-black max-w-[64px] truncate hidden xs:inline">
+                                {(user?.name || user?.username || 'Cajero').split(' ')[0]}
+                            </span>
+                        </button>
+                    )}
                     {activeModule === 'pos' && (
                         <>
                             {isRestaurantBusiness && (

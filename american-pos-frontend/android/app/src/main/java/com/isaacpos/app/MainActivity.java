@@ -5,6 +5,9 @@ import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
@@ -25,6 +28,11 @@ public class MainActivity extends BridgeActivity {
     private ViewTreeObserver.OnGlobalLayoutListener keyboardLayoutListener = null;
     private int lastReportedKeyboardCssPx = -1;
     private boolean lastReportedKeyboardVisible = false;
+    private final StringBuilder hidBuffer = new StringBuilder();
+    private long hidLastKeyTimeMs = 0L;
+    private long hidBurstStartMs = 0L;
+    private static final long HID_MAX_INTER_KEY_MS = 95L;
+    private static final long HID_MAX_BURST_TOTAL_MS = 1800L;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -40,6 +48,71 @@ public class MainActivity extends BridgeActivity {
         registerUniversalKeyboardObserver();
         configurePosWebView();
         registerPredictiveBackHandler();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+            int deviceId = event.getDeviceId();
+            boolean isExternalHardware = deviceId > 0
+                && deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD
+                && (event.getSource() & InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD;
+
+            if (isExternalHardware) {
+                long now = System.currentTimeMillis();
+                int keyCode = event.getKeyCode();
+
+                if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER || keyCode == KeyEvent.KEYCODE_TAB) {
+                    long burstSpan = now - hidBurstStartMs;
+                    String candidate = NativeHardwareUtils.normalizeHidBarcode(hidBuffer.toString());
+                    hidBuffer.setLength(0);
+                    hidLastKeyTimeMs = 0L;
+                    hidBurstStartMs = 0L;
+
+                    if (candidate != null && burstSpan <= HID_MAX_BURST_TOTAL_MS) {
+                        emitHidBarcodeToWebView(candidate);
+                        return true;
+                    }
+                } else {
+                    int unicode = event.getUnicodeChar();
+                    if (unicode >= 32 && unicode <= 126) {
+                        if (hidBuffer.length() > 0 && (now - hidLastKeyTimeMs) > HID_MAX_INTER_KEY_MS) {
+                            hidBuffer.setLength(0);
+                            hidBurstStartMs = now;
+                        }
+                        if (hidBuffer.length() == 0) {
+                            hidBurstStartMs = now;
+                        }
+                        if (hidBuffer.length() < 96) {
+                            hidBuffer.append((char) unicode);
+                        }
+                        hidLastKeyTimeMs = now;
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private void emitHidBarcodeToWebView(final String barcode) {
+        if (getBridge() == null || getBridge().getWebView() == null || barcode == null) {
+            return;
+        }
+        final WebView webView = getBridge().getWebView();
+        final String escaped = org.json.JSONObject.quote(barcode);
+        final String js =
+            "(function(){" +
+            "var active=document.activeElement;" +
+            "var tag=active&&active.tagName?active.tagName.toUpperCase():'';" +
+            "var inInput=(tag==='INPUT'||tag==='TEXTAREA'||(active&&active.isContentEditable));" +
+            "if(inInput){return;}" +
+            "window.dispatchEvent(new CustomEvent('isaac-native-hid-barcode',{detail:{barcode:" + escaped + ",source:'native_hid'}}));" +
+            "})();";
+        webView.post(() -> {
+            try {
+                webView.evaluateJavascript(js, null);
+            } catch (Exception ignored) {}
+        });
     }
 
     @Override

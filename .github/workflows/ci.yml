@@ -168,6 +168,7 @@ jobs:
           node --test --test-concurrency=1 \
             tests/test_phase_a_funnel_and_finance.test.mjs \
             tests/test_phase_b_resilience_and_sync.test.mjs \
+            tests/test_phase_c_pairing_and_ux.test.mjs \
             tests/test_mobile_audit_remediation.test.mjs \
             tests/test_cloud_isolation_level2.test.mjs \
             tests/test_e2e_api_and_socket.test.mjs \

@@ -3,6 +3,7 @@ import {
   Printer, 
   Bluetooth, 
   Wifi,
+  Usb,
   CheckCircle2, 
   AlertCircle, 
   RefreshCw, 
@@ -41,10 +42,21 @@ export default function MobileThermalPrinterModal({
 }) {
   const initialCfg = readSavedPrinterConfig();
   const [printerMode, setPrinterMode] = useState(() => (
-    initialCfg.type === 'network' ? 'network' : 'bluetooth'
+    initialCfg.type === 'network' ? 'network' : (initialCfg.type === 'usb' ? 'usb' : 'bluetooth')
   ));
   const [networkIp, setNetworkIp] = useState(() => initialCfg.ip || '');
   const [networkPort, setNetworkPort] = useState(() => String(initialCfg.port || 9100));
+  const [usbPrinters, setUsbPrinters] = useState([]);
+  const [selectedUsbDevice, setSelectedUsbDevice] = useState(() => (
+    initialCfg.usbDeviceName || initialCfg.usbVendorId
+      ? {
+          deviceName: initialCfg.usbDeviceName || '',
+          vendorId: Number(initialCfg.usbVendorId) || 0,
+          productId: Number(initialCfg.usbProductId) || 0,
+          name: initialCfg.usbName || 'Impresora USB-OTG'
+        }
+      : null
+  ));
 
   const [pairedPrinters, setPairedPrinters] = useState([]);
   const [selectedAddress, setSelectedAddress] = useState(() => {
@@ -76,6 +88,7 @@ export default function MobileThermalPrinterModal({
 
   const persistPrinterConfig = useCallback((patch = {}) => {
     const current = readSavedPrinterConfig();
+    const usbTarget = patch.usbDevice !== undefined ? patch.usbDevice : selectedUsbDevice;
     const next = {
       ...current,
       type: patch.type ?? printerMode,
@@ -83,7 +96,11 @@ export default function MobileThermalPrinterModal({
       port: Number(patch.port ?? networkPort) || 9100,
       btAddress: patch.btAddress ?? selectedAddress,
       btName: patch.btName ?? selectedName,
-      btTransport: patch.btTransport ?? selectedTransport
+      btTransport: patch.btTransport ?? selectedTransport,
+      usbDeviceName: usbTarget?.deviceName || '',
+      usbVendorId: Number(usbTarget?.vendorId) || 0,
+      usbProductId: Number(usbTarget?.productId) || 0,
+      usbName: usbTarget?.name || ''
     };
     try {
       localStorage.setItem('pos_printer_config', JSON.stringify(next));
@@ -91,7 +108,24 @@ export default function MobileThermalPrinterModal({
       // Almacenamiento opcional
     }
     return next;
-  }, [printerMode, networkIp, networkPort, selectedAddress, selectedName, selectedTransport]);
+  }, [printerMode, networkIp, networkPort, selectedAddress, selectedName, selectedTransport, selectedUsbDevice]);
+
+  const loadUsbDevices = useCallback(async () => {
+    setIsLoadingDevices(true);
+    setTestResult(null);
+    try {
+      const devices = await mobilePrinterService.listUsbPrinters();
+      setUsbPrinters(devices || []);
+      if (!selectedUsbDevice && devices && devices.length > 0) {
+        setSelectedUsbDevice(devices[0]);
+      }
+    } catch (err) {
+      console.warn('[PrinterModal] Error al listar USB-OTG:', err);
+      setUsbPrinters([]);
+    } finally {
+      setIsLoadingDevices(false);
+    }
+  }, [selectedUsbDevice]);
 
   // Cargar lista de impresoras emparejadas en el sistema Android
   const loadPairedDevices = useCallback(async () => {
@@ -117,10 +151,13 @@ export default function MobileThermalPrinterModal({
   }, [selectedAddress]);
 
   useEffect(() => {
-    if (isOpen && printerMode === 'bluetooth') {
+    if (!isOpen) return;
+    if (printerMode === 'bluetooth') {
       loadPairedDevices();
+    } else if (printerMode === 'usb') {
+      loadUsbDevices();
     }
-  }, [isOpen, printerMode, loadPairedDevices]);
+  }, [isOpen, printerMode, loadPairedDevices, loadUsbDevices]);
 
   if (!isOpen) return null;
 
@@ -128,7 +165,19 @@ export default function MobileThermalPrinterModal({
     setPrinterMode(nextMode);
     setTestResult(null);
     persistPrinterConfig({ type: nextMode });
-    showToast?.(nextMode === 'network' ? 'Modo Wi-Fi / Red LAN (TCP 9100) activo' : 'Modo Bluetooth térmico activo');
+    showToast?.(
+      nextMode === 'network'
+        ? 'Modo Wi-Fi / Red LAN (TCP 9100) activo'
+        : nextMode === 'usb'
+          ? 'Modo cable USB-OTG directo activo'
+          : 'Modo Bluetooth térmico activo'
+    );
+  };
+
+  const handleSelectUsbPrinter = (dev) => {
+    setSelectedUsbDevice(dev);
+    persistPrinterConfig({ type: 'usb', usbDevice: dev });
+    showToast?.(`Impresora USB-OTG seleccionada: ${dev.name || dev.deviceName}`);
   };
 
   const handleSetPaperWidth = (width) => {
@@ -245,7 +294,18 @@ export default function MobileThermalPrinterModal({
     const cp858Bytes = encodeEscPosCp858(ticket);
 
     try {
-      if (printerMode === 'network') {
+      if (printerMode === 'usb') {
+        if (!mobilePrinterService.isNativePlatform()) {
+          throw new Error('La impresión directa por cable USB-OTG solo opera en el APK Android.');
+        }
+        await mobilePrinterService.printUsb(cp858Bytes, {
+          deviceName: selectedUsbDevice?.deviceName || '',
+          vendorId: selectedUsbDevice?.vendorId || 0,
+          productId: selectedUsbDevice?.productId || 0
+        });
+        setTestResult({ success: true, message: `Ticket CP858 impreso por cable USB-OTG (${selectedUsbDevice?.name || 'USB'}).` });
+        showToast?.('✅ Ticket de prueba enviado por USB-OTG');
+      } else if (printerMode === 'network') {
         if (!cleanIp) {
           throw new Error('Ingresa la dirección IP de tu impresora térmica Wi-Fi/LAN (ej. 192.168.1.200).');
         }
@@ -287,7 +347,11 @@ export default function MobileThermalPrinterModal({
     }
   };
 
-  const isConfigured = printerMode === 'network' ? Boolean(String(networkIp || '').trim()) : Boolean(selectedAddress);
+  const isConfigured = printerMode === 'network'
+    ? Boolean(String(networkIp || '').trim())
+    : printerMode === 'usb'
+      ? Boolean(selectedUsbDevice?.deviceName || selectedUsbDevice?.vendorId)
+      : Boolean(selectedAddress);
 
   return (
     <div
@@ -326,32 +390,45 @@ export default function MobileThermalPrinterModal({
           </button>
         </div>
 
-        {/* Selector de Modo: Bluetooth vs Wi-Fi / Red LAN */}
+        {/* Selector de Modo: Bluetooth vs USB-OTG vs Wi-Fi / Red LAN */}
         <div className={`px-4 pt-3 pb-1 shrink-0`}>
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-950/60 border border-slate-800">
+          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-950/60 border border-slate-800">
             <button
               type="button"
               onClick={() => handleSwitchMode('bluetooth')}
-              className={`min-h-[40px] py-2 px-2 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              className={`min-h-[42px] py-2 px-1.5 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer ${
                 printerMode === 'bluetooth'
                   ? 'bg-blue-600 text-white shadow-sm'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Bluetooth size={14} />
-              <span>Bluetooth</span>
+              <Bluetooth size={13} />
+              <span>BT / BLE</span>
             </button>
             <button
               type="button"
+              onClick={() => handleSwitchMode('usb')}
+              className={`min-h-[42px] py-2 px-1.5 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                printerMode === 'usb'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Usb size={13} />
+              <span>USB-OTG</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Wi-Fi / Red LAN"
               onClick={() => handleSwitchMode('network')}
-              className={`min-h-[40px] py-2 px-2 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              className={`min-h-[42px] py-2 px-1.5 rounded-lg text-[11px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer ${
                 printerMode === 'network'
                   ? 'bg-emerald-600 text-white shadow-sm'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Wifi size={14} />
-              <span>Wi-Fi / Red LAN</span>
+              <Wifi size={13} />
+              <span>Wi-Fi / LAN</span>
             </button>
           </div>
         </div>
@@ -401,7 +478,60 @@ export default function MobileThermalPrinterModal({
           </div>
 
           {/* Configuración específica según modo */}
-          {printerMode === 'network' ? (
+          {printerMode === 'usb' ? (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className={`text-[11px] font-bold ${T?.textSecondary || 'text-slate-300'}`}>
+                  Impresoras USB-OTG detectadas ({usbPrinters.length})
+                </label>
+                <button
+                  type="button"
+                  onClick={loadUsbDevices}
+                  disabled={isLoadingDevices}
+                  className="px-2.5 py-1.5 min-h-[36px] rounded-lg bg-purple-600/20 text-purple-300 border border-purple-500/30 text-[11px] font-bold hover:bg-purple-600/30 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <RefreshCw size={12} className={isLoadingDevices ? 'animate-spin' : ''} />
+                  <span>Detectar USB</span>
+                </button>
+              </div>
+              {usbPrinters.length === 0 ? (
+                <div className={`p-4 rounded-xl border border-dashed ${T?.border || 'border-slate-800'} text-center space-y-1.5`}>
+                  <p className={`text-[11px] font-bold ${T?.textMuted || 'text-slate-400'}`}>
+                    No se detectaron impresoras térmicas USB conectadas.
+                  </p>
+                  <p className="text-[10px] text-slate-500">
+                    Conecta la impresora al puerto USB-C del teléfono con un adaptador OTG y pulsa <b>Detectar USB</b>.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                  {usbPrinters.map((dev, idx) => {
+                    const isSelected = selectedUsbDevice?.deviceName === dev.deviceName;
+                    return (
+                      <button
+                        key={dev.deviceName || idx}
+                        type="button"
+                        onClick={() => handleSelectUsbPrinter(dev)}
+                        className={`w-full min-h-[44px] p-2.5 rounded-lg border flex items-center justify-between text-left transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'border-purple-500 bg-purple-600/15 text-purple-300 shadow-sm'
+                            : `${T?.ticketItemBg || 'bg-slate-800/40'} ${T?.border || 'border-slate-800'} text-slate-300`
+                        }`}
+                      >
+                        <div className="min-w-0 pr-2">
+                          <p className="font-bold text-xs truncate">{dev.name || 'Impresora USB-OTG'}</p>
+                          <p className="text-[9.5px] font-mono opacity-75">
+                            VID:{dev.vendorId} • PID:{dev.productId}
+                          </p>
+                        </div>
+                        {isSelected ? <CheckCircle2 size={16} className="text-purple-400 shrink-0" /> : <span className="text-[10px] text-slate-400 font-bold">Elegir</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : printerMode === 'network' ? (
             <div className={`p-3.5 rounded-xl border ${T?.border || 'border-slate-800'} ${T?.ticketItemBg || 'bg-slate-800/40'} space-y-3`}>
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">

@@ -1412,6 +1412,53 @@ router.post('/scale/zero', verifyToken, requirePermission(['canAccessPOS', 'canM
 // --- RUTAS DE GESTIÓN DE BASE DE DATOS Y RED (ISAAC POS MULTI-CAJA) ---
 const os = require('os');
 const DbConfigManager = require('../config/dbConfigManager');
+const { isDirectLocalHost, isPrivateLanClient } = require('../utils/networkContext');
+const { isCompanyAdminRole } = require('../constants/roles');
+
+const VIRTUAL_IFACE_RE = /(vethernet|wsl|docker|hyper-v|vmware|virtualbox|tailscale|wireguard|zerotier|hamachi|loopback)/i;
+
+function isPrivateLanIpv4ForPairing(ip) {
+    if (!ip || typeof ip !== 'string') return false;
+    if (ip.startsWith('192.168.') || ip.startsWith('10.')) return true;
+    const match172 = ip.match(/^172\.(\d{1,3})\./);
+    if (match172) {
+        const second = parseInt(match172[1], 10);
+        return second >= 16 && second <= 31;
+    }
+    return false;
+}
+
+function collectOrderedLanInterfaces() {
+    const interfaces = os.networkInterfaces();
+    const allIps = [];
+    for (const name of Object.keys(interfaces)) {
+        for (const iface of interfaces[name] || []) {
+            if (iface.family !== 'IPv4' || iface.internal) continue;
+            const addr = String(iface.address || '').trim();
+            if (!addr || addr.startsWith('169.254.')) continue;
+            const isVirtual = VIRTUAL_IFACE_RE.test(name) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(addr);
+            const isRfc1918 = isPrivateLanIpv4ForPairing(addr);
+            const priority = (isRfc1918 && !isVirtual) ? 0 : (isRfc1918 ? 1 : (!isVirtual ? 2 : 3));
+            allIps.push({ name, address: addr, isVirtual, isRfc1918, priority });
+        }
+    }
+    allIps.sort((a, b) => a.priority - b.priority);
+    return allIps;
+}
+
+function sanitizeHttpsFunnelUrl(rawUrl) {
+    const clean = String(rawUrl || '').trim();
+    if (!clean) return '';
+    let parsed;
+    try {
+        parsed = new URL(clean);
+    } catch {
+        return null;
+    }
+    if (parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname || parsed.username || parsed.password) return null;
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
 
 /**
  * GET /settings/network-info
@@ -1419,15 +1466,8 @@ const DbConfigManager = require('../config/dbConfigManager');
  */
 router.get('/network-info', (req, res) => {
     try {
-        const interfaces = os.networkInterfaces();
-        const ips = [];
-        for (const name of Object.keys(interfaces)) {
-            for (const iface of interfaces[name] || []) {
-                if (iface.family === 'IPv4' && !iface.internal) {
-                    ips.push({ name, address: iface.address });
-                }
-            }
-        }
+        const ordered = collectOrderedLanInterfaces();
+        const ips = ordered.map(({ name, address }) => ({ name, address }));
         const primaryIp = ips.length > 0 ? ips[0].address : '127.0.0.1';
         res.json({
             success: true,
@@ -1443,10 +1483,104 @@ router.get('/network-info', (req, res) => {
 });
 
 /**
+ * GET /settings/mobile-pairing-payload
+ * Devuelve el payload compacto QR (isaac-pos://pair?v=2&...) con IP LAN prioritaria,
+ * URL Tailscale Funnel HTTPS (si está configurada) y serverFingerprint para vincular
+ * teléfonos Android en 1 solo escaneo sin escribir direcciones manualmente.
+ */
+router.get('/mobile-pairing-payload', verifyToken, (req, res) => {
+    try {
+        const isAuthorizedRemote = isCompanyAdminRole(req.user?.role) || req.user?.permissions?.canManageSettings === true;
+        if (!isPrivateLanClient(req) && !isAuthorizedRemote) {
+            return res.status(403).json({
+                success: false,
+                error: 'Solo usuarios en la red local del negocio o administradores pueden generar el QR de vinculación.'
+            });
+        }
+
+        const companyId = (!req.user?.companyId || req.user?.companyId === 'default' || req.user?.companyId === 'admin') ? '2' : String(req.user.companyId);
+        const allSettings = getCachedSettings();
+        const userSettings = getUserSettings(allSettings, companyId) || {};
+        const ordered = collectOrderedLanInterfaces();
+        const port = parseInt(process.env.PORT || '3005', 10);
+        const primaryIp = ordered.length > 0 ? ordered[0].address : '127.0.0.1';
+        const lanUrl = primaryIp !== '127.0.0.1' ? `http://${primaryIp}:${port}` : '';
+        const rawFunnel = userSettings.tailscaleFunnelUrl || userSettings.mobileRemoteUrl || process.env.TAILSCALE_FUNNEL_URL || '';
+        const funnelUrl = sanitizeHttpsFunnelUrl(rawFunnel) || '';
+        const serverFingerprint = String(req.app.get('serverFingerprint') || '').trim();
+        const businessName = String(userSettings.businessInfo?.name || 'Isaac POS').trim().slice(0, 64);
+
+        const params = new URLSearchParams();
+        params.set('v', '2');
+        if (lanUrl) params.set('lan', lanUrl);
+        if (funnelUrl) params.set('funnel', funnelUrl);
+        if (serverFingerprint) params.set('fp', serverFingerprint);
+        if (businessName) params.set('name', businessName);
+
+        res.json({
+            success: true,
+            version: 2,
+            lanUrl,
+            lanIps: ordered.map(({ name, address }) => ({ name, address })),
+            funnelUrl,
+            serverFingerprint,
+            businessName,
+            hostname: os.hostname(),
+            port,
+            qrPayload: `isaac-pos://pair?${params.toString()}`
+        });
+    } catch (err) {
+        console.error('[Settings] Error en /mobile-pairing-payload:', err);
+        res.status(500).json({ success: false, error: 'Error generando QR de vinculación móvil' });
+    }
+});
+
+/**
+ * POST /settings/mobile-remote-url
+ * Guarda la URL HTTPS de Tailscale Funnel para incluirla automáticamente en el QR de vinculación móvil.
+ */
+router.post('/mobile-remote-url', verifyToken, async (req, res) => {
+    try {
+        const isAuthorized = isCompanyAdminRole(req.user?.role) || req.user?.permissions?.canManageSettings === true;
+        if (!isAuthorized) {
+            return res.status(403).json({
+                success: false,
+                error: 'Acceso denegado: Se requieren permisos de administrador o configuración.'
+            });
+        }
+        const rawInput = req.body?.funnelUrl ?? req.body?.url ?? '';
+        const sanitized = sanitizeHttpsFunnelUrl(rawInput);
+        if (sanitized === null) {
+            return res.status(400).json({
+                success: false,
+                error: 'La URL remota debe iniciar con https:// y ser un dominio válido (ej: https://mi-tienda.tailxxxx.ts.net).'
+            });
+        }
+
+        const companyId = (!req.user?.companyId || req.user?.companyId === 'default' || req.user?.companyId === 'admin') ? '2' : String(req.user.companyId);
+        const allSettings = getCachedSettings();
+        const userSettings = allSettings[companyId] || { exchangeRate: 1.0, businessInfo: {} };
+        userSettings.tailscaleFunnelUrl = sanitized;
+        allSettings[companyId] = userSettings;
+        if (companyId === '2' && allSettings['default']) {
+            allSettings['default'].tailscaleFunnelUrl = sanitized;
+        }
+        await SettingsStoreService.persistCompanySettings(companyId, userSettings, allSettings);
+
+        res.json({
+            success: true,
+            funnelUrl: sanitized
+        });
+    } catch (err) {
+        console.error('[Settings] Error en POST /mobile-remote-url:', err);
+        res.status(500).json({ success: false, error: 'Error guardando URL remota móvil' });
+    }
+});
+
+/**
  * GET /settings/db-config
  * Devuelve la configuración de base de datos activa desde disco (%AppData%\isaac-pos\db-config.json).
  */
-const { isDirectLocalHost } = require('../utils/networkContext');
 const isLocalLoopbackRequest = (req) => isDirectLocalHost(req);
 
 router.get('/db-config', requirePermission('canManageSettings'), (req, res) => {

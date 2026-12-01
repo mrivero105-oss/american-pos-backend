@@ -70,6 +70,7 @@ public class PosNativeHardwarePlugin extends Plugin {
     private final ExecutorService visionExecutor = Executors.newSingleThreadExecutor();
 
     private NativePrinterManager printerManager;
+    private NativeUsbPrinterManager usbPrinterManager;
     private NativeVisionManager visionManager;
     private NativeBiometricKeystoreManager biometricKeystoreManager;
     private NativeSqliteManager sqliteManager;
@@ -82,6 +83,7 @@ public class PosNativeHardwarePlugin extends Plugin {
     public void load() {
         super.load();
         printerManager = new NativePrinterManager(getContext(), printerNetworkExecutor);
+        usbPrinterManager = new NativeUsbPrinterManager(getContext());
         visionManager = new NativeVisionManager(visionExecutor);
         biometricKeystoreManager = new NativeBiometricKeystoreManager(getContext(), ioExecutor);
         sqliteManager = new NativeSqliteManager(getContext());
@@ -231,6 +233,16 @@ public class PosNativeHardwarePlugin extends Plugin {
     @PluginMethod
     public void printNetworkTcp(PluginCall call) {
         printerManager.printNetworkTcp(call);
+    }
+
+    @PluginMethod
+    public void listUsbPrinters(PluginCall call) {
+        usbPrinterManager.listUsbPrinters(call);
+    }
+
+    @PluginMethod
+    public void printUsb(PluginCall call) {
+        usbPrinterManager.printUsb(call);
     }
 
     // ==================== VISIÓN CAMERAX + ML KIT ====================
@@ -394,6 +406,11 @@ public class PosNativeHardwarePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void sharePdfToWhatsApp(PluginCall call) {
+        shareAndVoiceManager.sharePdfToWhatsApp(getActivity(), call);
+    }
+
+    @PluginMethod
     public void copyToClipboard(PluginCall call) {
         shareAndVoiceManager.writeClipboard(getActivity(), call, call.getString("text", ""));
     }
@@ -498,6 +515,16 @@ public class PosNativeHardwarePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void sqliteQueryPage(PluginCall call) {
+        sqliteManager.queryPage(call);
+    }
+
+    @PluginMethod
+    public void sqliteCount(PluginCall call) {
+        sqliteManager.count(call);
+    }
+
+    @PluginMethod
     public void discoverLanServersUdp(PluginCall call) {
         networkManager.discoverLanServersUdp(call);
     }
@@ -526,6 +553,7 @@ public class PosNativeHardwarePlugin extends Plugin {
         activeLiveScanListener = null;
         NativeVisionScannerActivity.setLiveScanListener(null);
         if (printerManager != null) printerManager.shutdown();
+        if (usbPrinterManager != null) usbPrinterManager.shutdown();
         if (visionManager != null) visionManager.shutdown();
         if (sqliteManager != null) sqliteManager.shutdown();
         try {

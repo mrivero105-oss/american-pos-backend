@@ -605,13 +605,30 @@ export function useMobileCheckoutFlow({
     }
   }, [businessInfo, effectiveRate, activeCurrencyMode, showToast, setIsThermalPrinterModalOpen]);
 
-  const handleConfirmSale = useCallback(async () => {
+  const handleConfirmSale = useCallback(async (overrideOptions = {}) => {
     if (isProcessingSale) return;
     if (safeCart.length === 0) return;
-    if (documentType === 'cotizacion') {
+    const isOneTapExact = Boolean(overrideOptions?.oneTapExactCash);
+    if (!isOneTapExact && documentType === 'cotizacion') {
       await handleSaveQuotation();
       return;
     }
+
+    const effectiveDocType = isOneTapExact ? 'factura' : documentType;
+    const effectiveMode = isOneTapExact ? 'express' : checkoutMode;
+    const effectiveSelectedMethodNorm = isOneTapExact ? 'cash_usd' : canonicalSelectedMethod;
+    const effectivePaidUsdVal = isOneTapExact ? 0 : paidUSD;
+    const effectivePaidBsVal = isOneTapExact ? 0 : paidBS;
+    const oneTapIgtfUsd = (isOneTapExact && isIgtfEnabled && igtfRatePct > 0 && totalUSD > 0)
+      ? round2(VortexMathEngine.multiply(totalUSD, VortexMathEngine.divide(igtfRatePct, 100)))
+      : 0;
+    const effectiveTotalDueUSD = isOneTapExact
+      ? round2(VortexMathEngine.add([totalUSD, oneTapIgtfUsd]))
+      : totalDueUSD;
+    const effectiveTotalDueBS = isOneTapExact
+      ? round2(VortexMathEngine.multiply(effectiveTotalDueUSD, effectiveRate))
+      : totalDueBS;
+    const effectiveIgtfUsd = isOneTapExact ? oneTapIgtfUsd : currentIgtfUSD;
 
     const resolvedCustomerId = selectedCustomer?.id
       || (customerName && customerName !== 'Consumidor Final' && Array.isArray(customers)
@@ -619,9 +636,9 @@ export function useMobileCheckoutFlow({
         : null);
 
     // Bloqueo estricto de venta a crédito (fiado) sin cliente real registrado
-    const hasCreditPayment = checkoutMode === 'split'
+    const hasCreditPayment = effectiveMode === 'split'
       ? (parseFloat(splitPayments.credito) || 0) > 0
-      : canonicalSelectedMethod === 'fiado';
+      : effectiveSelectedMethodNorm === 'fiado';
     if (hasCreditPayment && !resolvedCustomerId) {
       triggerHaptic(30);
       playErrorSound();
@@ -629,29 +646,29 @@ export function useMobileCheckoutFlow({
       return;
     }
 
-    if (checkoutMode === 'split') {
-      if (VortexMathEngine.subtract(totalDueUSD, splitPaidUSD) > 0.01) {
+    if (effectiveMode === 'split') {
+      if (VortexMathEngine.subtract(effectiveTotalDueUSD, splitPaidUSD) > 0.01) {
         triggerHaptic(30);
         playErrorSound();
-        showToast(`⚠️ Pago incompleto: faltan $${Math.max(0, VortexMathEngine.subtract(totalDueUSD, splitPaidUSD)).toFixed(2)}`);
+        showToast(`⚠️ Pago incompleto: faltan $${Math.max(0, VortexMathEngine.subtract(effectiveTotalDueUSD, splitPaidUSD)).toFixed(2)}`);
         return;
       }
-    } else if (canonicalSelectedMethod !== 'fiado') {
+    } else if (!isOneTapExact && effectiveSelectedMethodNorm !== 'fiado') {
       const hasEnteredTender = String(amountPaidUSD || '').trim() !== '' || String(amountPaidBS || '').trim() !== '';
-      if (hasEnteredTender && VortexMathEngine.subtract(totalDueUSD, totalPaidInUSD) > 0.01) {
+      if (hasEnteredTender && VortexMathEngine.subtract(effectiveTotalDueUSD, totalPaidInUSD) > 0.01) {
         triggerHaptic(30);
         playErrorSound();
-        showToast(`⚠️ Monto recibido insuficiente: faltan $${Math.max(0, VortexMathEngine.subtract(totalDueUSD, totalPaidInUSD)).toFixed(2)}`);
+        showToast(`⚠️ Monto recibido insuficiente: faltan $${Math.max(0, VortexMathEngine.subtract(effectiveTotalDueUSD, totalPaidInUSD)).toFixed(2)}`);
         return;
       }
     }
 
     const splitRefs = (splitPayments && typeof splitPayments.refs === 'object' && splitPayments.refs) ? splitPayments.refs : {};
-    const cleanRef = paymentReference ? String(paymentReference).trim() : '';
+    const cleanRef = isOneTapExact ? '' : (paymentReference ? String(paymentReference).trim() : '');
     const getSplitRef = (key) => String(splitRefs[key] || cleanRef || '').trim();
 
-    if (checkoutMode === 'express') {
-      const isExpressRefRequired = ['pago_movil', 'debit', 'zelle', 'transfer', 'biopago', 'binance_usdt'].includes(canonicalSelectedMethod);
+    if (effectiveMode === 'express') {
+      const isExpressRefRequired = ['pago_movil', 'debit', 'zelle', 'transfer', 'biopago', 'binance_usdt'].includes(effectiveSelectedMethodNorm);
       if (isExpressRefRequired && !cleanRef) {
         triggerHaptic(30);
         playErrorSound();
@@ -681,19 +698,20 @@ export function useMobileCheckoutFlow({
       : `tx_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
     // Detectar si el cajero combinó manualmente USD + Bs en modo Express
-    const isExpressDualTender = checkoutMode === 'express'
-      && paidUSD > 0
-      && paidBS > 0
-      && canonicalSelectedMethod !== 'fiado';
+    const isExpressDualTender = !isOneTapExact
+      && effectiveMode === 'express'
+      && effectivePaidUsdVal > 0
+      && effectivePaidBsVal > 0
+      && effectiveSelectedMethodNorm !== 'fiado';
 
-    const effectiveCanonicalMethod = checkoutMode === 'split'
+    const effectiveCanonicalMethod = effectiveMode === 'split'
       ? 'mixto'
       : isExpressDualTender
         ? 'mixto'
-        : ((canonicalSelectedMethod === 'cash_usd' && paidBS > 0 && paidUSD <= 0) ? 'cash_bs' : canonicalSelectedMethod);
+        : ((effectiveSelectedMethodNorm === 'cash_usd' && effectivePaidBsVal > 0 && effectivePaidUsdVal <= 0) ? 'cash_bs' : effectiveSelectedMethodNorm);
 
-    const finalChangeUSD = checkoutMode === 'split' ? splitChangeUSD : changeUSD;
-    const finalChangeBS = checkoutMode === 'split' ? splitChangeBS : changeBS;
+    const finalChangeUSD = isOneTapExact ? 0 : (effectiveMode === 'split' ? splitChangeUSD : changeUSD);
+    const finalChangeBS = isOneTapExact ? 0 : (effectiveMode === 'split' ? splitChangeBS : changeBS);
     const isVesMethod = ['pago_movil', 'cash_bs', 'debit', 'biopago', 'transfer'].includes(effectiveCanonicalMethod);
 
     const buildBinancePaymentObj = (usdtAmt, ref) => {
@@ -729,7 +747,7 @@ export function useMobileCheckoutFlow({
 
     let normalizedPaymentMethods = [];
 
-    if (checkoutMode === 'split') {
+    if (effectiveMode === 'split') {
       const sUsd = parseFloat(splitPayments.cash_usd) || 0;
       const sEur = parseFloat(splitPayments.cash_eur) || 0;
       const sBs = parseFloat(splitPayments.cash_bs) || 0;
@@ -754,75 +772,79 @@ export function useMobileCheckoutFlow({
       if (sBinance > 0) normalizedPaymentMethods.push(buildBinancePaymentObj(sBinance, getSplitRef('binance')));
       if (sCred > 0) normalizedPaymentMethods.push({ method: 'fiado', amount: round2(sCred), currency: 'USD', convertedAmountUsd: round2(sCred), reference: '' });
       if (normalizedPaymentMethods.length === 0) {
-        normalizedPaymentMethods.push({ method: 'cash_usd', amount: totalDueUSD, currency: 'USD', convertedAmountUsd: totalDueUSD, reference: '' });
+        normalizedPaymentMethods.push({ method: 'cash_usd', amount: effectiveTotalDueUSD, currency: 'USD', convertedAmountUsd: effectiveTotalDueUSD, reference: '' });
       }
     } else if (effectiveCanonicalMethod === 'mixto') {
-      const selectedVesPart = ['pago_movil', 'debit', 'biopago', 'transfer', 'cash_bs'].includes(canonicalSelectedMethod)
-        ? canonicalSelectedMethod
+      const selectedVesPart = ['pago_movil', 'debit', 'biopago', 'transfer', 'cash_bs'].includes(effectiveSelectedMethodNorm)
+        ? effectiveSelectedMethodNorm
         : 'cash_bs';
-      const selectedForeignPart = ['zelle', 'binance_usdt', 'cash_eur', 'cash_usd'].includes(canonicalSelectedMethod)
-        ? canonicalSelectedMethod
+      const selectedForeignPart = ['zelle', 'binance_usdt', 'cash_eur', 'cash_usd'].includes(effectiveSelectedMethodNorm)
+        ? effectiveSelectedMethodNorm
         : 'cash_usd';
 
-      if (paidUSD > 0) {
+      if (effectivePaidUsdVal > 0) {
         if (selectedForeignPart === 'binance_usdt') {
-          normalizedPaymentMethods.push(buildBinancePaymentObj(paidUSD, cleanRef));
+          normalizedPaymentMethods.push(buildBinancePaymentObj(effectivePaidUsdVal, cleanRef));
         } else if (selectedForeignPart === 'cash_eur') {
-          normalizedPaymentMethods.push(buildEuroPaymentObj(paidUSD));
+          normalizedPaymentMethods.push(buildEuroPaymentObj(effectivePaidUsdVal));
         } else {
           normalizedPaymentMethods.push({
             method: selectedForeignPart,
-            amount: round2(paidUSD),
+            amount: round2(effectivePaidUsdVal),
             currency: 'USD',
-            convertedAmountUsd: round2(paidUSD),
+            convertedAmountUsd: round2(effectivePaidUsdVal),
             reference: selectedForeignPart === 'zelle' ? cleanRef : ''
           });
         }
       }
-      if (paidBS > 0) {
+      if (effectivePaidBsVal > 0) {
         normalizedPaymentMethods.push({
           method: selectedVesPart,
-          amount: round2(paidBS),
+          amount: round2(effectivePaidBsVal),
           currency: 'VES',
-          convertedAmountUsd: round2(VortexMathEngine.divide(paidBS, effectiveRate)),
+          convertedAmountUsd: round2(VortexMathEngine.divide(effectivePaidBsVal, effectiveRate)),
           reference: selectedVesPart === 'cash_bs' ? '' : cleanRef
         });
       }
       if (normalizedPaymentMethods.length === 0) {
-        normalizedPaymentMethods.push({ method: 'cash_usd', amount: totalDueUSD, currency: 'USD', convertedAmountUsd: totalDueUSD, reference: '' });
+        normalizedPaymentMethods.push({ method: 'cash_usd', amount: effectiveTotalDueUSD, currency: 'USD', convertedAmountUsd: effectiveTotalDueUSD, reference: '' });
       }
     } else if (effectiveCanonicalMethod === 'binance_usdt') {
-      const usdtAmt = paidUSD > 0
-        ? paidUSD
+      const usdtAmt = effectivePaidUsdVal > 0
+        ? effectivePaidUsdVal
         : ((!isDollarCountry && effectiveBinanceRate > 0 && Math.abs(effectiveBinanceRate - effectiveRate) > 0.0001)
-            ? round2(VortexMathEngine.divide(totalDueBS, effectiveBinanceRate))
-            : totalDueUSD);
+            ? round2(VortexMathEngine.divide(effectiveTotalDueBS, effectiveBinanceRate))
+            : effectiveTotalDueUSD);
       normalizedPaymentMethods = [buildBinancePaymentObj(usdtAmt, cleanRef)];
     } else if (effectiveCanonicalMethod === 'cash_eur') {
-      const eurAmt = paidUSD > 0
-        ? paidUSD
+      const eurAmt = effectivePaidUsdVal > 0
+        ? effectivePaidUsdVal
         : ((!isDollarCountry && effectiveEuroRate > 0)
-            ? round2(VortexMathEngine.divide(totalDueBS, effectiveEuroRate))
-            : totalDueUSD);
+            ? round2(VortexMathEngine.divide(effectiveTotalDueBS, effectiveEuroRate))
+            : effectiveTotalDueUSD);
       normalizedPaymentMethods = [buildEuroPaymentObj(eurAmt)];
     } else {
-      const tenderedAmt = isVesMethod ? (paidBS > 0 ? round2(paidBS) : totalDueBS) : (paidUSD > 0 ? round2(paidUSD) : totalDueUSD);
-      const appliedAmt = isVesMethod ? totalDueBS : totalDueUSD;
+      const tenderedAmt = isVesMethod
+        ? (effectivePaidBsVal > 0 ? round2(effectivePaidBsVal) : effectiveTotalDueBS)
+        : (effectivePaidUsdVal > 0 ? round2(effectivePaidUsdVal) : effectiveTotalDueUSD);
+      const appliedAmt = isVesMethod ? effectiveTotalDueBS : effectiveTotalDueUSD;
       normalizedPaymentMethods = [{
         method: effectiveCanonicalMethod,
         amount: tenderedAmt,
         tenderedAmount: tenderedAmt,
         appliedAmount: Math.min(tenderedAmt, appliedAmt),
         currency: isVesMethod ? 'VES' : 'USD',
-        convertedAmountUsd: isVesMethod && paidBS > 0 ? round2(VortexMathEngine.divide(paidBS, effectiveRate)) : totalDueUSD,
-        appliedAmountUsd: totalDueUSD,
+        convertedAmountUsd: isVesMethod && effectivePaidBsVal > 0 ? round2(VortexMathEngine.divide(effectivePaidBsVal, effectiveRate)) : effectiveTotalDueUSD,
+        appliedAmountUsd: effectiveTotalDueUSD,
         reference: cleanRef
       }];
     }
 
-    const receivedAmountFinal = checkoutMode === 'split'
-      ? round2(splitPaidUSD > 0 ? splitPaidUSD : totalDueUSD)
-      : round2(totalPaidInUSD > 0 ? totalPaidInUSD : totalDueUSD);
+    const receivedAmountFinal = isOneTapExact
+      ? effectiveTotalDueUSD
+      : (effectiveMode === 'split'
+        ? round2(splitPaidUSD > 0 ? splitPaidUSD : effectiveTotalDueUSD)
+        : round2(totalPaidInUSD > 0 ? totalPaidInUSD : effectiveTotalDueUSD));
 
     const activeRegisterId = getActiveMobileRegisterId();
     let activeLocalShiftId = null;
@@ -890,9 +912,9 @@ export function useMobileCheckoutFlow({
       appliedPromotions: Array.isArray(promoResult.appliedPromotions) ? promoResult.appliedPromotions : [],
       supervisorApprovalId: discountSupervisorApprovalId || null,
       tax: taxUSD,
-      igtf: currentIgtfUSD,
-      igtfAmount: currentIgtfUSD,
-      total: totalDueUSD,
+      igtf: effectiveIgtfUsd,
+      igtfAmount: effectiveIgtfUsd,
+      total: effectiveTotalDueUSD,
       exchangeRate: effectiveRate,
       paymentMethod: effectiveCanonicalMethod,
       paymentReference: cleanRef || null,
@@ -902,13 +924,13 @@ export function useMobileCheckoutFlow({
       changeBreakdown: changeBreakdown.length > 0 ? changeBreakdown : null,
       changeUSD: finalChangeUSD,
       changeBS: finalChangeBS,
-      documentType: documentType || 'factura',
-      splitDetails: checkoutMode === 'split' ? splitPayments : null,
+      documentType: effectiveDocType || 'factura',
+      splitDetails: effectiveMode === 'split' ? splitPayments : null,
       customerName: customerName || 'Consumidor Final',
       customerDoc: customerDoc || (isDollarCountry ? '0000000000' : 'V-00000000'),
       registerId: activeRegisterId,
       terminalId: getTerminalId(),
-      notes: cleanRef ? `Ref: ${cleanRef}` : (documentType === 'nota_entrega' ? 'Nota de Entrega' : 'Venta Terminal Móvil')
+      notes: cleanRef ? `Ref: ${cleanRef}` : (effectiveDocType === 'nota_entrega' ? 'Nota de Entrega' : 'Venta Terminal Móvil')
     };
 
     const deductLocalInventory = async () => {
@@ -955,7 +977,7 @@ export function useMobileCheckoutFlow({
     try {
       const res = await api.post('/sales', salePayload, { timeout: 4500 });
       const createdSale = res.data?.sale || res.data || {};
-      const invoiceNum = createdSale.invoiceNumber || (documentType === 'nota_entrega' ? `NE-${Math.floor(100000 + Math.random() * 900000)}` : `FAC-${Math.floor(100000 + Math.random() * 900000)}`);
+      const invoiceNum = createdSale.invoiceNumber || (effectiveDocType === 'nota_entrega' ? `NE-${Math.floor(100000 + Math.random() * 900000)}` : `FAC-${Math.floor(100000 + Math.random() * 900000)}`);
 
       const now = new Date();
       const nowIso = now.toISOString();
@@ -969,10 +991,10 @@ export function useMobileCheckoutFlow({
         items: [...enrichedCart],
         subtotalUSD,
         taxUSD,
-        igtfUSD: currentIgtfUSD,
+        igtfUSD: effectiveIgtfUsd,
         baseImponibleUSD,
-        totalUSD: totalDueUSD,
-        totalBS: totalDueBS,
+        totalUSD: effectiveTotalDueUSD,
+        totalBS: effectiveTotalDueBS,
         method: effectiveCanonicalMethod,
         changeUSD: finalChangeUSD,
         changeBS: finalChangeBS,
@@ -1042,10 +1064,10 @@ export function useMobileCheckoutFlow({
         displayItems: [...enrichedCart],
         subtotalUSD,
         taxUSD,
-        igtfUSD: currentIgtfUSD,
+        igtfUSD: effectiveIgtfUsd,
         baseImponibleUSD,
-        totalUSD: totalDueUSD,
-        totalBS: totalDueBS,
+        totalUSD: effectiveTotalDueUSD,
+        totalBS: effectiveTotalDueBS,
         method: effectiveCanonicalMethod,
         changeUSD: finalChangeUSD,
         changeBS: finalChangeBS,
@@ -1095,7 +1117,7 @@ export function useMobileCheckoutFlow({
     selectedCustomer?.id, customers, customerName, customerDoc, enrichedCart,
     rawSubtotalUSD, subtotalUSD, cartDiscountAmountUSD, cartDiscountPercent,
     totalPromoSavings, promoResult.appliedPromotions, discountSupervisorApprovalId,
-    taxUSD, currentIgtfUSD, isDollarCountry, baseImponibleUSD, setProducts,
+    taxUSD, isIgtfEnabled, igtfRatePct, totalUSD, currentIgtfUSD, isDollarCountry, baseImponibleUSD, setProducts,
     getCleanProductId, getProductUnitsMultiplier, productsMap, setSalesHistory,
     autoPrint, businessInfo, activeCurrencyMode, setPrintedReceipt,
     resetCheckoutTransientState, showToast, setPendingSalesCount

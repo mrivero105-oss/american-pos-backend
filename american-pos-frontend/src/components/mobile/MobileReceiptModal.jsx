@@ -1,18 +1,22 @@
+import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Printer, Settings, Share2, CheckCircle2, X } from 'lucide-react';
+import { Printer, Settings, Share2, CheckCircle2, FileText, X } from 'lucide-react';
 import { getRegionConfig } from '../../utils/regionConfig';
 import mobilePrinterService from '../../services/mobilePrinterService';
+import { shareThermalReceiptPdf } from '../../utils/mobilePdfReceipt';
 
 export default function MobileReceiptModal({
   receipt,
   onClose,
   businessInfo,
   user,
+  exchangeRate = 1,
   onPrintBluetooth,
   onOpenThermalPrinterSettings,
   onShareWhatsApp,
   triggerHaptic = () => {}
 }) {
+  const [isSharingPdf, setIsSharingPdf] = useState(false);
   if (!receipt) return null;
 
   const printedReceipt = receipt;
@@ -183,23 +187,47 @@ export default function MobileReceiptModal({
             >
               <Settings size={11} /> Ajustar Impresora Térmica
             </button>
-            <button 
-              type="button"
-              onClick={() => {
-                triggerHaptic(15);
-                onShareWhatsApp(printedReceipt);
-              }}
-              className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-black py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md shadow-emerald-600/25 active:scale-95"
-            >
-              <Share2 size={14} /> 📲 Recibo Ecológico WhatsApp
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(15);
+                  onShareWhatsApp(printedReceipt);
+                }}
+                className="min-h-[44px] bg-emerald-600 hover:bg-emerald-500 text-white font-black py-2.5 px-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-md shadow-emerald-600/25 active:scale-95"
+              >
+                <Share2 size={14} /> <span>WhatsApp</span>
+              </button>
+              <button
+                type="button"
+                disabled={isSharingPdf}
+                onClick={async () => {
+                  triggerHaptic(15);
+                  setIsSharingPdf(true);
+                  try {
+                    await shareThermalReceiptPdf({
+                      sale: printedReceipt,
+                      businessInfo,
+                      exchangeRate: Number(printedReceipt.exchangeRate || exchangeRate || 1)
+                    });
+                  } catch {
+                    onShareWhatsApp(printedReceipt);
+                  } finally {
+                    setIsSharingPdf(false);
+                  }
+                }}
+                className="min-h-[44px] bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-black py-2.5 px-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-md shadow-rose-600/25 active:scale-95"
+              >
+                <FileText size={14} /> <span>{isSharingPdf ? 'PDF...' : 'Enviar PDF'}</span>
+              </button>
+            </div>
             <button 
               type="button"
               onClick={() => {
                 triggerHaptic(10);
                 onClose();
               }}
-              className="w-full bg-slate-200 text-slate-900 font-bold py-2 rounded-xl text-xs hover:bg-slate-300 active:scale-95 transition-all cursor-pointer"
+              className="w-full min-h-[44px] bg-slate-200 text-slate-900 font-bold py-2 rounded-xl text-xs hover:bg-slate-300 active:scale-95 transition-all cursor-pointer"
             >
               Cerrar y Nueva Venta
             </button>

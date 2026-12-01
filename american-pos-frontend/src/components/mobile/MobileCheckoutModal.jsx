@@ -988,7 +988,7 @@ export default function MobileCheckoutModal({
                     <div className="flex items-center gap-2 text-left truncate">
                       <CheckCircle size={18} className="shrink-0 text-white" />
                       <span className="truncate">
-                        {documentType === 'nota_entrega' ? 'EMITIR NOTA DE ENTREGA' : 'REGISTRAR FACTURA EN SERVIDOR'}
+                        {documentType === 'nota_entrega' ? 'EMITIR NOTA DE ENTREGA' : 'COBRAR Y EMITIR TICKET'}
                       </span>
                     </div>
                     <div className="font-mono text-right shrink-0">

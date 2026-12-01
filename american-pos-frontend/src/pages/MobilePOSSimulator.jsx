@@ -17,6 +17,7 @@ import MobileTabletCartPanel from '../components/mobile/MobileTabletCartPanel';
 import MobileCartSheet from '../components/mobile/MobileCartSheet';
 import MobileSimulatorModals from '../components/mobile/MobileSimulatorModals';
 import MobileEmbeddedModuleHost from '../components/mobile/MobileEmbeddedModuleHost';
+import MobileQuickCashierSwitchModal from '../components/mobile/MobileQuickCashierSwitchModal';
 import {
   MOBILE_MODULE_PERMISSIONS,
   buildMobileNavSections
@@ -120,6 +121,8 @@ export default function MobilePOSSimulator() {
       toast.success(text, { id: 'mobile-pos-toast', duration: 2200 });
     }
   }, []);
+
+  const [isQuickCashierSwitchOpen, setIsQuickCashierSwitchOpen] = useState(false);
 
   const [loginUi, setLoginUi] = useState(() => ({
     username: '',
@@ -232,7 +235,7 @@ export default function MobilePOSSimulator() {
     if (!isThermalPrinterModalOpen) {
       try {
         const saved = localStorage.getItem('pos_mobile_auto_print');
-        setCheckoutField('autoPrint', saved === null ? true : saved === 'true');
+        setCheckoutField('autoPrint', saved === 'true');
       } catch { /* noop */ }
     }
   }, [isThermalPrinterModalOpen, setCheckoutField]);
@@ -658,6 +661,7 @@ export default function MobilePOSSimulator() {
           onOpenServerConfig={() => modalSetters.setShowServerModal(true)}
           lastSaleReceipt={syncDomain.salesHistory?.[0] || null}
           onReprintLastSale={(sale) => checkoutFlow.handlePrintBluetoothReceipt(sale)}
+          onOpenQuickCashierSwitch={() => setIsQuickCashierSwitchOpen(true)}
         />
       )}
 
@@ -687,134 +691,162 @@ export default function MobilePOSSimulator() {
           handleAutoDiscoverServer={syncDomain.handleAutoDiscoverServer}
           handleTestAndSaveServer={syncDomain.handleTestAndSaveServer}
         />
-      ) : activeModule !== 'pos' ? (
-        <MobileEmbeddedModuleHost
-          activeModule={activeModule}
-          setActiveModule={setActiveModule}
-          T={T}
-          isLight={isLight}
-          user={user}
-          products={syncDomain.products}
-          setProducts={syncDomain.setProducts}
-          normalizedCategories={normalizedCategories}
-          exchangeRate={syncDomain.exchangeRate}
-          businessInfo={syncDomain.businessInfo}
-          salesHistory={syncDomain.salesHistory}
-          setSalesHistory={syncDomain.setSalesHistory}
-          pendingSalesCount={syncDomain.pendingSalesCount}
-          setPendingSalesCount={syncDomain.setPendingSalesCount}
-          isSyncingSales={syncDomain.isSyncingSales}
-          isOnline={syncDomain.isOnline}
-          socketConnected={syncDomain.socketConnected}
-          syncOfflineSalesQueue={syncDomain.syncOfflineSalesQueue}
-          loadSalesHistory={syncDomain.loadSalesHistory}
-          loadProducts={syncDomain.loadProducts}
-          setPrintedReceipt={modalSetters.setPrintedReceipt}
-          shareReceiptWhatsApp={quickForms.shareReceiptWhatsApp}
-          handlePrintBluetoothReceipt={checkoutFlow.handlePrintBluetoothReceipt}
-          setSelectedCustomer={quickForms.setSelectedCustomer}
-          setCustomerName={quickForms.setCustomerName}
-          setCustomerDoc={quickForms.setCustomerDoc}
-          setCustomerPhone={quickForms.setCustomerPhone}
-          setShowServerModal={modalSetters.setShowServerModal}
-          canCreateProductsMobile={canCreateProductsMobile}
-          canEditCatalogMobile={canEditCatalogMobile}
-          canDeleteProductsMobile={canDeleteProductsMobile}
-          canAdjustStockMobile={canAdjustStockMobile}
-          canViewCostsMobile={canViewCostsMobile}
-          canManageSettingsMobile={canManageSettingsMobile}
-          showToast={showToast}
-        />
       ) : (
-        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden w-full">
-          <div className={`pos-catalog-canvas flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden ${T.catalogBg}`}>
-            <MobilePOSCatalogSection
-              T={T}
-              isLight={isLight}
-              normalizedCategories={normalizedCategories}
-              selectedCategory={catalogUi.selectedCategory}
-              setSelectedCategory={(v) => setCatalogField('selectedCategory', v)}
-              categoryCounts={categoryCounts}
-              toggleCatalogLayout={toggleCatalogLayout}
-              catalogLayout={catalogUi.catalogLayout}
-              catalogScrollRef={catalogScrollRef}
-              handleCatalogTouchStart={gestures.handleCatalogTouchStart}
-              handleCatalogTouchMove={gestures.handleCatalogTouchMove}
-              handleCatalogTouchEnd={gestures.handleCatalogTouchEnd}
-              pullIndicatorRef={gestures.pullIndicatorRef}
-              isPullRefreshing={gestures.isPullRefreshing}
-              filteredProducts={filteredProducts}
-              products={syncDomain.products}
-              openCreateProduct={quickForms.openCreateProduct}
-              setIsManualItemModalOpen={modalSetters.setIsManualItemModalOpen}
-              cartCommittedUnitsMap={cartDomain.cartCommittedUnitsMap}
-              exchangeRate={syncDomain.exchangeRate}
-              businessMode={syncDomain.businessMode}
-              posMode={catalogUi.posMode}
-              addToCart={cartDomain.addToCart}
-              decrementFromCard={cartDomain.decrementFromCard}
-              handleOpenBulkPicker={cartDomain.handleOpenBulkPicker}
-              handlePriceCheck={cartDomain.handlePriceCheck}
-              openEditProduct={quickForms.openEditProduct}
-              handlePreviewImage={cartDomain.handlePreviewImage}
-            />
-
-            <MobilePOSBottomDock
-              isLight={isLight}
-              cart={cart}
-              totalItemsCount={checkoutFlow.totalItemsCount}
-              totalUSD={checkoutFlow.totalUSD}
-              totalBS={checkoutFlow.totalBS}
-              setIsMobileCartOpen={modalSetters.setIsMobileCartOpen}
-              handleSelectPaymentMethod={checkoutFlow.handleSelectPaymentMethod}
-              setIsCheckoutOpen={modalSetters.setIsCheckoutOpen}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden w-full">
+          {activeModule !== 'pos' ? (
+            <MobileEmbeddedModuleHost
               activeModule={activeModule}
               setActiveModule={setActiveModule}
+              T={T}
+              isLight={isLight}
+              theme={theme}
+              setTheme={setTheme}
+              user={user}
+              products={syncDomain.products}
+              setProducts={syncDomain.setProducts}
+              normalizedCategories={normalizedCategories}
+              exchangeRate={syncDomain.exchangeRate}
+              businessInfo={syncDomain.businessInfo}
+              salesHistory={syncDomain.salesHistory}
+              setSalesHistory={syncDomain.setSalesHistory}
               pendingSalesCount={syncDomain.pendingSalesCount}
-              setIsScannerOpen={modalSetters.setIsScannerOpen}
+              setPendingSalesCount={syncDomain.setPendingSalesCount}
+              isSyncingSales={syncDomain.isSyncingSales}
+              isOnline={syncDomain.isOnline}
+              socketConnected={syncDomain.socketConnected}
+              syncOfflineSalesQueue={syncDomain.syncOfflineSalesQueue}
+              loadSalesHistory={syncDomain.loadSalesHistory}
+              loadProducts={syncDomain.loadProducts}
+              setPrintedReceipt={modalSetters.setPrintedReceipt}
+              shareReceiptWhatsApp={quickForms.shareReceiptWhatsApp}
+              handlePrintBluetoothReceipt={checkoutFlow.handlePrintBluetoothReceipt}
+              setSelectedCustomer={quickForms.setSelectedCustomer}
+              setCustomerName={quickForms.setCustomerName}
+              setCustomerDoc={quickForms.setCustomerDoc}
+              setCustomerPhone={quickForms.setCustomerPhone}
+              setShowServerModal={modalSetters.setShowServerModal}
+              onOpenThermalPrinter={() => modalSetters.setIsThermalPrinterModalOpen(true)}
+              onOpenExchangeRate={() => modalSetters.setIsExchangeRateModalOpen(true)}
+              onOpenBiometrics={() => modalSetters.setIsBiometricsModalOpen(true)}
+              onOpenQuickCashierSwitch={() => setIsQuickCashierSwitchOpen(true)}
+              isAudioMuted={syncDomain.isAudioMuted}
+              setIsAudioMuted={syncDomain.setIsAudioMuted}
+              toggleSoundMute={toggleSoundMute}
+              canCreateProductsMobile={canCreateProductsMobile}
+              canEditCatalogMobile={canEditCatalogMobile}
+              canDeleteProductsMobile={canDeleteProductsMobile}
+              canAdjustStockMobile={canAdjustStockMobile}
+              canViewCostsMobile={canViewCostsMobile}
+              canManageSettingsMobile={canManageSettingsMobile}
+              showToast={showToast}
             />
-          </div>
+          ) : (
+            <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden w-full">
+              <div className={`pos-catalog-canvas flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden ${T.catalogBg}`}>
+                <MobilePOSCatalogSection
+                  T={T}
+                  isLight={isLight}
+                  normalizedCategories={normalizedCategories}
+                  selectedCategory={catalogUi.selectedCategory}
+                  setSelectedCategory={(v) => setCatalogField('selectedCategory', v)}
+                  categoryCounts={categoryCounts}
+                  toggleCatalogLayout={toggleCatalogLayout}
+                  catalogLayout={catalogUi.catalogLayout}
+                  catalogScrollRef={catalogScrollRef}
+                  handleCatalogTouchStart={gestures.handleCatalogTouchStart}
+                  handleCatalogTouchMove={gestures.handleCatalogTouchMove}
+                  handleCatalogTouchEnd={gestures.handleCatalogTouchEnd}
+                  pullIndicatorRef={gestures.pullIndicatorRef}
+                  isPullRefreshing={gestures.isPullRefreshing}
+                  filteredProducts={filteredProducts}
+                  products={syncDomain.products}
+                  openCreateProduct={quickForms.openCreateProduct}
+                  setIsManualItemModalOpen={modalSetters.setIsManualItemModalOpen}
+                  cartCommittedUnitsMap={cartDomain.cartCommittedUnitsMap}
+                  exchangeRate={syncDomain.exchangeRate}
+                  businessMode={syncDomain.businessMode}
+                  posMode={catalogUi.posMode}
+                  addToCart={cartDomain.addToCart}
+                  decrementFromCard={cartDomain.decrementFromCard}
+                  handleOpenBulkPicker={cartDomain.handleOpenBulkPicker}
+                  handlePriceCheck={cartDomain.handlePriceCheck}
+                  openEditProduct={quickForms.openEditProduct}
+                  handlePreviewImage={cartDomain.handlePreviewImage}
+                />
+              </div>
 
-          <MobileTabletCartPanel
-            T={T}
-            totalItemsCount={checkoutFlow.totalItemsCount}
+              <MobileTabletCartPanel
+                T={T}
+                totalItemsCount={checkoutFlow.totalItemsCount}
+                cart={cart}
+                enrichedCart={checkoutFlow.enrichedCart}
+                products={syncDomain.products}
+                productsMap={cartDomain.productsMap}
+                isUnlimitedStockProduct={cartDomain.isUnlimitedStockProduct}
+                requestSupervisorAuth={requestSupervisorAuth}
+                clearCart={cartDomain.clearCart}
+                showToast={showToast}
+                customerName={quickForms.customerName}
+                customerDoc={quickForms.customerDoc}
+                onOpenCustomerSelect={() => {
+                  triggerHaptic(10);
+                  quickForms.setCustomerSearch('');
+                  quickForms.setIsCreatingCustomerInMobile(false);
+                  modalSetters.setIsCustomerSelectModalOpen(true);
+                }}
+                updateQuantity={cartDomain.updateQuantity}
+                openQuantityModal={cartDomain.openQuantityModal}
+                removeFromCart={cartDomain.removeFromCart}
+                cartDiscountPercent={cartDiscountPercent}
+                handleApplyDiscount={checkoutFlow.handleApplyDiscount}
+                cartDiscountAmountUSD={checkoutFlow.cartDiscountAmountUSD}
+                taxUSD={checkoutFlow.taxUSD}
+                taxLabel={checkoutFlow.taxLabel}
+                effectiveIvaRate={checkoutFlow.effectiveIvaRate}
+                isIvaEnabled={checkoutFlow.isIvaEnabled}
+                isDollarCountry={isDollarCountry}
+                totalUSD={checkoutFlow.totalUSD}
+                totalBS={checkoutFlow.totalBS}
+                handleHoldSale={heldFlow.handleHoldSale}
+                onProceedToCheckout={() => {
+                  checkoutFlow.handleSelectPaymentMethod('Efectivo USD');
+                  modalSetters.setIsCheckoutOpen(true);
+                }}
+              />
+            </div>
+          )}
+
+          <MobilePOSBottomDock
+            isLight={isLight}
             cart={cart}
-            enrichedCart={checkoutFlow.enrichedCart}
-            products={syncDomain.products}
-            productsMap={cartDomain.productsMap}
-            isUnlimitedStockProduct={cartDomain.isUnlimitedStockProduct}
-            requestSupervisorAuth={requestSupervisorAuth}
-            clearCart={cartDomain.clearCart}
-            showToast={showToast}
-            customerName={quickForms.customerName}
-            customerDoc={quickForms.customerDoc}
-            onOpenCustomerSelect={() => {
-              triggerHaptic(10);
-              quickForms.setCustomerSearch('');
-              quickForms.setIsCreatingCustomerInMobile(false);
-              modalSetters.setIsCustomerSelectModalOpen(true);
-            }}
-            updateQuantity={cartDomain.updateQuantity}
-            openQuantityModal={cartDomain.openQuantityModal}
-            removeFromCart={cartDomain.removeFromCart}
-            cartDiscountPercent={cartDiscountPercent}
-            handleApplyDiscount={checkoutFlow.handleApplyDiscount}
-            cartDiscountAmountUSD={checkoutFlow.cartDiscountAmountUSD}
-            taxUSD={checkoutFlow.taxUSD}
-            taxLabel={checkoutFlow.taxLabel}
-            effectiveIvaRate={checkoutFlow.effectiveIvaRate}
-            isIvaEnabled={checkoutFlow.isIvaEnabled}
-            isDollarCountry={isDollarCountry}
+            totalItemsCount={checkoutFlow.totalItemsCount}
             totalUSD={checkoutFlow.totalUSD}
             totalBS={checkoutFlow.totalBS}
-            handleHoldSale={heldFlow.handleHoldSale}
-            onProceedToCheckout={() => {
-              checkoutFlow.handleSelectPaymentMethod('Efectivo USD');
-              modalSetters.setIsCheckoutOpen(true);
-            }}
+            isDollarCountry={isDollarCountry}
+            setIsMobileCartOpen={modalSetters.setIsMobileCartOpen}
+            handleSelectPaymentMethod={checkoutFlow.handleSelectPaymentMethod}
+            setIsCheckoutOpen={modalSetters.setIsCheckoutOpen}
+            onOneTapExactCashSale={() => checkoutFlow.handleConfirmSale({ oneTapExactCash: true })}
+            isProcessingSale={checkoutUi.isProcessingSale}
+            activeModule={activeModule}
+            setActiveModule={setActiveModule}
+            pendingSalesCount={syncDomain.pendingSalesCount}
+            setIsScannerOpen={modalSetters.setIsScannerOpen}
+            hasPermission={hasPermission}
           />
         </div>
       )}
+
+      <MobileQuickCashierSwitchModal
+        isOpen={isQuickCashierSwitchOpen}
+        onClose={() => setIsQuickCashierSwitchOpen(false)}
+        currentUser={user}
+        onLoginWithPin={(username, pinPassword) => login(username, pinPassword)}
+        T={T}
+        isLight={isLight}
+        showToast={showToast}
+        triggerHaptic={triggerHaptic}
+      />
 
       <MobileCartSheet
         isOpen={isMobileCartOpen}
@@ -864,6 +896,7 @@ export default function MobilePOSSimulator() {
         handleSendPreSaleToMainRegister={heldFlow.handleSendPreSaleToMainRegister}
         selectedTable={checkoutUi.selectedTable}
         orderNotes={checkoutUi.orderNotes}
+        isRestaurantBusiness={isRestaurantBusiness}
         onOpenTableSelect={() => modalSetters.setIsTableSelectModalOpen(true)}
         onProceedToCheckout={() => {
           checkoutFlow.handleSelectPaymentMethod('Efectivo USD');
@@ -883,6 +916,8 @@ export default function MobilePOSSimulator() {
         isTestingServer={syncDomain.isTestingServer}
         handleAutoDiscoverServer={syncDomain.handleAutoDiscoverServer}
         handleTestAndSaveServer={syncDomain.handleTestAndSaveServer}
+        handleScanServerQr={syncDomain.handleScanServerQr}
+        handlePairFromQrText={syncDomain.handlePairFromQrText}
         exchangeRate={checkoutFlow.effectiveRate}
         businessInfo={syncDomain.businessInfo}
         user={user}

@@ -429,6 +429,19 @@ export function useMobileCartAndScanner({
 
   useScanner(handleHardwareScannerBurst, { enabled: Boolean(user), allowInInputs: false, minLength: 3 });
 
+  // Captura directa de pistolas HID Bluetooth/USB desde MainActivity.dispatchKeyEvent (inmune a keyCode 229)
+  useEffect(() => {
+    if (!user || typeof window === 'undefined') return undefined;
+    const onNativeHidBarcode = (ev) => {
+      const code = String(ev?.detail?.barcode || '').trim();
+      if (code.length >= 3) {
+        handleHardwareScannerBurst(code);
+      }
+    };
+    window.addEventListener('isaac-native-hid-barcode', onNativeHidBarcode);
+    return () => window.removeEventListener('isaac-native-hid-barcode', onNativeHidBarcode);
+  }, [user, handleHardwareScannerBurst]);
+
   const getAvailablePacksExcludingItem = useCallback((cleanProdId, targetCartItemId, targetProd) => {
     const latestProd = products.find((p) => String(p.id) === cleanProdId) || targetProd;
     const baseStock = Math.max(0, Number(latestProd.stockQuantity ?? latestProd.stock ?? 0));

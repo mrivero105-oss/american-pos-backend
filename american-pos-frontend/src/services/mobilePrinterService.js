@@ -12,14 +12,60 @@ import { Capacitor } from '@capacitor/core';
 import { formatSaleToEscPos, encodeEscPosCp858, ESC_INIT_CP858, GS_CUT } from '../utils/escposFormatter';
 import api, { PosNativeHardware } from './api';
 
+const PRINT_QUEUE_STORAGE_KEY = 'pos_mobile_print_queue_v1';
+const MAX_PERSISTED_PRINT_JOBS = 12;
+
 class MobilePrinterService {
     constructor() {
         this.bluetoothDevice = null;
         this.characteristic = null;
         this.isBluetoothConnecting = false;
-        this.printQueue = [];
+        this.printQueue = this.loadPersistedQueue();
         this.isProcessingQueue = false;
         this.queueListeners = new Set();
+    }
+
+    loadPersistedQueue() {
+        try {
+            if (typeof localStorage === 'undefined') return [];
+            const raw = localStorage.getItem(PRINT_QUEUE_STORAGE_KEY);
+            if (!raw) return [];
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) return [];
+            return parsed
+                .filter((j) => j && j.id && j.options)
+                .slice(-MAX_PERSISTED_PRINT_JOBS)
+                .map((j) => ({
+                    ...j,
+                    // Si la app se cerró mientras imprimía, marcar como fallido para reintento explícito sin duplicar papel automáticamente
+                    status: j.status === 'printing' ? 'failed' : j.status,
+                    error: j.status === 'printing' ? 'Interrumpido al cerrar la app (toca para reintentar)' : j.error
+                }));
+        } catch {
+            return [];
+        }
+    }
+
+    persistQueue() {
+        try {
+            if (typeof localStorage === 'undefined') return;
+            const compact = this.printQueue.slice(-MAX_PERSISTED_PRINT_JOBS).map((j) => {
+                const { htmlContent: _omitHtml, ...safeOptions } = j.options || {};
+                return {
+                    id: j.id,
+                    invoiceNumber: j.invoiceNumber,
+                    status: j.status,
+                    retries: j.retries,
+                    maxRetries: j.maxRetries,
+                    createdAt: j.createdAt,
+                    error: j.error,
+                    options: safeOptions
+                };
+            });
+            localStorage.setItem(PRINT_QUEUE_STORAGE_KEY, JSON.stringify(compact));
+        } catch {
+            // Quota o modo privado
+        }
     }
 
     /**
@@ -38,6 +84,18 @@ class MobilePrinterService {
             let savedCfg = {};
             const rawCfg = typeof localStorage !== 'undefined' ? localStorage.getItem('pos_printer_config') : null;
             if (rawCfg) savedCfg = JSON.parse(rawCfg) || {};
+
+            if (savedCfg.type === 'usb' && (savedCfg.usbDeviceName || savedCfg.usbVendorId)) {
+                const usbLabel = String(savedCfg.usbName || savedCfg.usbDeviceName || 'Impresora USB-OTG').trim();
+                return {
+                    configured: true,
+                    mode: 'usb',
+                    label: `USB: ${usbLabel}`,
+                    target: savedCfg.usbDeviceName || `${savedCfg.usbVendorId}:${savedCfg.usbProductId}`,
+                    vendorId: Number(savedCfg.usbVendorId) || 0,
+                    productId: Number(savedCfg.usbProductId) || 0
+                };
+            }
 
             if (savedCfg.type === 'network' && savedCfg.ip && String(savedCfg.ip).trim()) {
                 const ip = String(savedCfg.ip).trim();
@@ -308,6 +366,14 @@ class MobilePrinterService {
             printerCfg = JSON.parse(localStorage.getItem('pos_printer_config') || '{}');
         } catch { /* Sin config JSON previa */ }
 
+        if (printerCfg.type === 'usb' && this.isNativePlatform()) {
+            return await this.printUsb(bytes, {
+                deviceName: printerCfg.usbDeviceName || '',
+                vendorId: Number(printerCfg.usbVendorId) || 0,
+                productId: Number(printerCfg.usbProductId) || 0
+            });
+        }
+
         if (printerCfg.type === 'network' && printerCfg.ip) {
             return await this.printNetwork(printerCfg.ip, printerCfg.port || 9100, bytes);
         }
@@ -426,6 +492,43 @@ class MobilePrinterService {
     }
 
     /**
+     * Lista impresoras térmicas conectadas por cable USB-OTG (Android Nativo UsbManager).
+     */
+    async listUsbPrinters() {
+        if (!this.isNativePlatform()) return [];
+        const nativePlugin = this.getNativePlugin();
+        if (typeof nativePlugin?.listUsbPrinters === 'function') {
+            const res = await nativePlugin.listUsbPrinters();
+            return Array.isArray(res?.printers) ? res.printers : [];
+        }
+        return [];
+    }
+
+    /**
+     * Imprime bytes ESC/POS directamente por cable USB-OTG (Bulk OUT).
+     */
+    async printUsb(escPosData, { deviceName = '', vendorId = 0, productId = 0 } = {}) {
+        if (!this.isNativePlatform()) {
+            throw new Error('La impresión USB-OTG directa solo está disponible en el APK nativo Android.');
+        }
+        const nativePlugin = this.getNativePlugin();
+        if (typeof nativePlugin?.printUsb !== 'function') {
+            throw new Error('Tu versión de APK no incluye el controlador USB-OTG; actualiza el APK.');
+        }
+        const bytes = this.toEscPosBytes(escPosData);
+        const res = await nativePlugin.printUsb({
+            deviceName: String(deviceName || ''),
+            vendorId: Number(vendorId) || 0,
+            productId: Number(productId) || 0,
+            data: this.toBase64(bytes)
+        });
+        if (!res?.success) {
+            throw new Error('La impresora USB-OTG no confirmó la impresión.');
+        }
+        return true;
+    }
+
+    /**
      * Active Bluetooth Classic + BLE Discovery (Android 12+ BLUETOOTH_SCAN sin GPS)
      */
     async discoverBluetoothPrinters({ durationMs = 4500 } = {}) {
@@ -476,9 +579,16 @@ class MobilePrinterService {
             paymentMethods
         );
 
-        // 2.5. Si hay impresora de red TCP configurada en móvil, despachar por LAN
+        // 2.5. Si hay impresora USB-OTG o de red TCP configurada en móvil, despachar por su transporte
         try {
             const printerCfg = JSON.parse(localStorage.getItem('pos_printer_config') || '{}');
+            if (printerCfg.type === 'usb' && this.isNativePlatform()) {
+                return await this.printUsb(escPosContent, {
+                    deviceName: printerCfg.usbDeviceName || '',
+                    vendorId: Number(printerCfg.usbVendorId) || 0,
+                    productId: Number(printerCfg.usbProductId) || 0
+                });
+            }
             if (printerCfg.type === 'network' && printerCfg.ip) {
                 return await this.printNetwork(printerCfg.ip, printerCfg.port || 9100, escPosContent);
             }
@@ -638,7 +748,25 @@ class MobilePrinterService {
         };
     }
 
+    async retryFailedJobs() {
+        let count = 0;
+        for (const job of this.printQueue) {
+            if (job.status === 'failed') {
+                job.status = 'queued';
+                job.retries = 0;
+                job.error = null;
+                count += 1;
+            }
+        }
+        if (count > 0) {
+            this.notifyQueueChange();
+            await this.processQueue();
+        }
+        return count;
+    }
+
     notifyQueueChange() {
+        this.persistQueue();
         const status = this.getQueueStatus();
         for (const listener of this.queueListeners) {
             try {

@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Share2, X, Phone, Copy, Smartphone, Image as ImageIcon, RefreshCw } from 'lucide-react';
+import { Share2, X, Phone, Copy, Smartphone, Image as ImageIcon, FileText, RefreshCw } from 'lucide-react';
 import { useMobileKeyboardViewport } from '../../hooks/useMobileKeyboardViewport';
+import { shareThermalReceiptPdf } from '../../utils/mobilePdfReceipt';
 
 /**
  * Renderiza un ticket térmico nítido en alta resolución (PNG base64) usando Canvas 2D nativo,
@@ -157,11 +158,42 @@ export default function MobileWhatsAppReceiptModal({
   triggerHaptic = () => {}
 }) {
   const [isSendingImage, setIsSendingImage] = useState(false);
+  const [isSendingPdf, setIsSendingPdf] = useState(false);
   const {
     modalOverlayStyle,
     modalCardMaxHeightStyle,
     handleFieldFocusCapture
   } = useMobileKeyboardViewport({ enabled: Boolean(whatsAppModalData) });
+
+  const handleSendPdfReceipt = async () => {
+    if (!whatsAppModalData || isSendingPdf) return;
+    triggerHaptic(20);
+    setIsSendingPdf(true);
+    try {
+      const fullText = generateEcoReceiptText(whatsAppModalData);
+      const cleanPhone = cleanWhatsAppPhone(whatsAppPhoneInput);
+      const res = await shareThermalReceiptPdf({
+        sale: whatsAppModalData,
+        businessInfo,
+        exchangeRate,
+        phone: cleanPhone,
+        text: fullText
+      });
+      showToast(
+        res?.transport === 'download_pdf'
+          ? '📄 Comprobante PDF descargado'
+          : '📄 Compartiendo comprobante PDF...'
+      );
+      onClose();
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.warn('[MobileWhatsAppReceiptModal] Error generando/compartiendo PDF:', err?.message || err);
+        showToast('⚠️ No se pudo compartir el PDF, intenta con Imagen o Texto');
+      }
+    } finally {
+      setIsSendingPdf(false);
+    }
+  };
 
   const handleSendTextWhatsApp = () => {
     if (!whatsAppModalData) return;
@@ -261,7 +293,7 @@ export default function MobileWhatsAppReceiptModal({
                     <h3 className={`text-xs font-black uppercase tracking-wider ${T.textPrimary}`}>
                       Recibo Digital WhatsApp
                     </h3>
-                    <p className="text-[10px] text-emerald-400 font-bold">100% Ecológico • Texto o Imagen PNG</p>
+                    <p className="text-[10px] text-emerald-400 font-bold">100% Ecológico • PDF, Imagen PNG o Texto</p>
                   </div>
                 </div>
                 <button
@@ -316,8 +348,18 @@ export default function MobileWhatsAppReceiptModal({
               <div className="space-y-2 pt-1">
                 <button
                   type="button"
+                  onClick={handleSendPdfReceipt}
+                  disabled={isSendingPdf || isSendingImage}
+                  className="w-full min-h-[46px] py-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-rose-600/25 active:scale-95 transition-all"
+                >
+                  {isSendingPdf ? <RefreshCw size={15} className="animate-spin" /> : <FileText size={15} />}
+                  <span>{isSendingPdf ? 'Generando PDF...' : 'Enviar Comprobante PDF'}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleSendImageWhatsApp}
-                  disabled={isSendingImage}
+                  disabled={isSendingImage || isSendingPdf}
                   className="w-full min-h-[46px] py-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-blue-600/30 active:scale-95 transition-all"
                 >
                   {isSendingImage ? <RefreshCw size={15} className="animate-spin" /> : <ImageIcon size={15} />}
