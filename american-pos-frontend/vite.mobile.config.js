@@ -4,7 +4,7 @@ import process from 'node:process';
 import babel from '@rolldown/plugin-babel';
 import react, { reactCompilerPreset } from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 
 /**
  * Plugin que inyecta el punto de entrada móvil (/src/mobile-main.jsx) en memoria
@@ -253,15 +253,17 @@ function writeBuildVersionMarkerPlugin(buildVersion) {
   };
 }
 
-export default defineConfig(({ command }) => {
+export default defineConfig(({ command, mode }) => {
+  const fileEnv = loadEnv(mode || 'production', process.cwd(), '');
   const apkVersionCode = readAndroidApkVersionCode();
   const mobileBuildVersion =
     process.env.MOBILE_BUILD_VERSION ||
     `${readMobileBaseVersion()}.${Math.floor(Date.now() / 1000)}`;
-  const otaPublicBaseUrl = String(
+  const rawOtaBase =
     process.env.VITE_OTA_PUBLIC_BASE_URL ||
-    (process.env.VITE_SUPABASE_URL ? `${String(process.env.VITE_SUPABASE_URL).trim().replace(/\/+$/, '')}/storage/v1/object/public/app-updates` : '')
-  ).trim().replace(/\/+$/, '');
+    fileEnv.VITE_OTA_PUBLIC_BASE_URL ||
+    (process.env.VITE_SUPABASE_URL ? `${String(process.env.VITE_SUPABASE_URL).trim().replace(/\/+$/, '')}/storage/v1/object/public/app-updates` : '');
+  const otaPublicBaseUrl = String(rawOtaBase || '').trim().replace(/\/+$/, '');
   const baseDefine = {
     'import.meta.env.VITE_APK_VERSION_CODE': JSON.stringify(apkVersionCode),
     'import.meta.env.VITE_MOBILE_BUILD_VERSION': JSON.stringify(mobileBuildVersion),
