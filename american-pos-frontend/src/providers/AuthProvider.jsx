@@ -247,6 +247,51 @@ async function saveOfflinePasswordVerifier(userObj, rawPassword) {
     if (!userObj || !rawPassword || typeof localStorage === 'undefined') return;
     try {
         const verifiers = JSON.parse(localStorage.getItem(OFFLINE_VERIFIERS_KEY) || '{}');
+        const uid = userObj.id ? String(userObj.id) : '';
+        const unameKey = userObj.username ? `u:${String(userObj.username).toLowerCase()}` : '';
+        const emailKey = userObj.email ? `e:${String(userObj.email).toLowerCase()}` : '';
+        const existingEntry =
+            (uid ? verifiers[uid] : null) ||
+            (unameKey ? verifiers[unameKey] : null) ||
+            (emailKey ? verifiers[emailKey] : null);
+
+        // Conservar hasta 2 secretos previos verificados online (ej. contraseña + PIN rápido) sin duplicar
+        const prevRecords = [];
+        if (existingEntry?.salt && existingEntry?.hash) {
+            prevRecords.push({
+                ver: existingEntry.ver || 1,
+                kdf: existingEntry.kdf || 'sha256',
+                iterations: existingEntry.iterations,
+                salt: existingEntry.salt,
+                hash: existingEntry.hash
+            });
+        }
+        if (Array.isArray(existingEntry?.extraVerifiers)) {
+            for (const extra of existingEntry.extraVerifiers) {
+                if (extra?.salt && extra?.hash) prevRecords.push(extra);
+            }
+        }
+
+        const targetUid = String(existingEntry?.userId || userObj.id || '');
+        const retainedExtras = [];
+        for (const rec of prevRecords) {
+            let isSameSecret = false;
+            try {
+                if (rec.ver === 2 && rec.kdf === 'pbkdf2') {
+                    const comp = await computePbkdf2Hex(`${targetUid}:${rawPassword}`, rec.salt, Number(rec.iterations || OFFLINE_PBKDF2_ITERATIONS));
+                    isSameSecret = comp === rec.hash;
+                } else {
+                    const compLegacy = await computeSha256Hex(`${rec.salt}:${targetUid}:${rawPassword}`);
+                    isSameSecret = compLegacy === rec.hash;
+                }
+            } catch {
+                isSameSecret = false;
+            }
+            if (!isSameSecret && retainedExtras.length < 2) {
+                retainedExtras.push(rec);
+            }
+        }
+
         const salt = generateSaltHex();
         const hasSubtle = typeof window !== 'undefined' && Boolean(window.crypto?.subtle);
         const iterations = hasSubtle ? OFFLINE_PBKDF2_ITERATIONS : OFFLINE_PURE_JS_PBKDF2_ITERATIONS;
@@ -257,12 +302,13 @@ async function saveOfflinePasswordVerifier(userObj, rawPassword) {
             iterations,
             salt,
             hash,
+            extraVerifiers: retainedExtras,
             userId: String(userObj.id),
             updatedAt: Date.now()
         };
-        if (userObj.id) verifiers[String(userObj.id)] = entry;
-        if (userObj.username) verifiers[`u:${String(userObj.username).toLowerCase()}`] = entry;
-        if (userObj.email) verifiers[`e:${String(userObj.email).toLowerCase()}`] = entry;
+        if (uid) verifiers[uid] = entry;
+        if (unameKey) verifiers[unameKey] = entry;
+        if (emailKey) verifiers[emailKey] = entry;
         localStorage.setItem(OFFLINE_VERIFIERS_KEY, JSON.stringify(verifiers));
     } catch (err) {
         console.warn('[Auth] Error guardando verificador offline:', err?.message);
@@ -279,15 +325,23 @@ async function verifyOfflinePassword(userObj, rawPassword) {
             (userObj.email ? verifiers[`e:${String(userObj.email).toLowerCase()}`] : null);
         if (!entry?.salt || !entry?.hash) return false;
         const targetUid = String(entry.userId || userObj.id);
-        if (entry.ver === 2 && entry.kdf === 'pbkdf2') {
-            const computed = await computePbkdf2Hex(`${targetUid}:${rawPassword}`, entry.salt, Number(entry.iterations || OFFLINE_PBKDF2_ITERATIONS));
-            return computed === entry.hash;
-        }
-        const computedLegacy = await computeSha256Hex(`${entry.salt}:${targetUid}:${rawPassword}`);
-        if (computedLegacy === entry.hash) {
-            // Auto-migrar en caliente a PBKDF2 v2 si el hash legacy v1 coincidió
-            await saveOfflinePasswordVerifier({ ...userObj, id: targetUid }, rawPassword);
-            return true;
+        const candidates = [
+            { ver: entry.ver, kdf: entry.kdf, iterations: entry.iterations, salt: entry.salt, hash: entry.hash },
+            ...(Array.isArray(entry.extraVerifiers) ? entry.extraVerifiers : [])
+        ];
+        for (const rec of candidates) {
+            if (!rec?.salt || !rec?.hash) continue;
+            if (rec.ver === 2 && rec.kdf === 'pbkdf2') {
+                const computed = await computePbkdf2Hex(`${targetUid}:${rawPassword}`, rec.salt, Number(rec.iterations || OFFLINE_PBKDF2_ITERATIONS));
+                if (computed === rec.hash) return true;
+            } else {
+                const computedLegacy = await computeSha256Hex(`${rec.salt}:${targetUid}:${rawPassword}`);
+                if (computedLegacy === rec.hash) {
+                    // Auto-migrar en caliente a PBKDF2 v2 si el hash legacy v1 coincidió
+                    await saveOfflinePasswordVerifier({ ...userObj, id: targetUid }, rawPassword);
+                    return true;
+                }
+            }
         }
         return false;
     } catch (_) {
@@ -365,11 +419,51 @@ export const AuthProvider = ({ children }) => {
     }, [user]);
 
     const appUnlock = async (password, isBiometric = false) => {
+        const unlockTimeoutMs = typeof getLoginTimeoutMs === 'function' ? getLoginTimeoutMs() : 2500;
+        const isDeviceOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
         try {
             if (isBiometric) {
                 if (!user) {
                     return { success: false, message: 'No hay sesión activa para desbloquear.' };
                 }
+
+                const tryOfflineHardwareBiometricUnlock = async () => {
+                    if (sessionExpiredRef.current || !isOfflineSessionWindowValid()) {
+                        return {
+                            success: false,
+                            message: 'Tu sesión expiró o fue revocada. Conéctate al servidor para validar tu acceso.'
+                        };
+                    }
+                    if (typeof biometricService.verifyOfflineBiometricUnlock !== 'function') {
+                        return {
+                            success: false,
+                            message: 'Sin conexión al servidor PC. Ingresa tu PIN o contraseña para desbloquear.'
+                        };
+                    }
+                    const offlineBio = await biometricService.verifyOfflineBiometricUnlock(user);
+                    if (offlineBio?.success) {
+                        setIsLocked(false);
+                        secureMobileStorage.setSessionActive(true);
+                        return { success: true, isOffline: true };
+                    }
+                    return {
+                        success: false,
+                        message: 'No se pudo verificar tu huella en el hardware seguro. Ingresa tu PIN o contraseña.'
+                    };
+                };
+
+                if (isDeviceOffline) {
+                    try {
+                        return await tryOfflineHardwareBiometricUnlock();
+                    } catch (offBioErr) {
+                        return {
+                            success: false,
+                            message: offBioErr?.message || 'Verificación biométrica offline no completada.'
+                        };
+                    }
+                }
+
                 try {
                     const bioData = await biometricService.loginWithBiometrics();
                     if (bioData?.user?.id && user?.id && String(bioData.user.id) !== String(user.id)) {
@@ -397,6 +491,18 @@ export const AuthProvider = ({ children }) => {
                             message: bioErr.response.data?.error || bioErr.response.data?.message || 'Huella biométrica inválida o revocada.'
                         };
                     }
+                    // Si el fallo fue únicamente de red al pedir el reto al servidor PC (PC apagada/sin Wi-Fi),
+                    // exigir verificación biométrica real en hardware AndroidKeyStore (BIOMETRIC_STRONG + CryptoObject)
+                    if (bioErr?.isBiometricChallengeNetworkError) {
+                        try {
+                            return await tryOfflineHardwareBiometricUnlock();
+                        } catch (offBioErr) {
+                            return {
+                                success: false,
+                                message: offBioErr?.message || 'Verificación biométrica offline no completada.'
+                            };
+                        }
+                    }
                     return {
                         success: false,
                         message: bioErr?.message || 'No se pudo validar la huella en el servidor. Ingresa tu PIN o contraseña.'
@@ -405,11 +511,15 @@ export const AuthProvider = ({ children }) => {
             }
 
             // 1. Si el servidor confirmó 401 (sesión expirada/revocada), omitir /quick-unlock y renovar JWT vía /auth/login
-            let isNetworkFailure = false;
-            if (!sessionExpiredRef.current) {
+            let isNetworkFailure = isDeviceOffline;
+            if (!isNetworkFailure && !sessionExpiredRef.current) {
                 try {
-                    const quickRes = await api.post('/auth/quick-unlock', { pinOrPassword: password });
+                    const quickRes = await api.post('/auth/quick-unlock', { pinOrPassword: password }, { timeout: unlockTimeoutMs });
                     if (quickRes.data?.success) {
+                        if (user) {
+                            saveOfflinePasswordVerifier(user, password).catch(() => {});
+                        }
+                        markOnlineAuthSuccess();
                         setIsLocked(false);
                         secureMobileStorage.setSessionActive(true);
                         return { success: true };
@@ -430,13 +540,14 @@ export const AuthProvider = ({ children }) => {
             // 2. Fallback estándar a /auth/login (si hay red) o verificación PBKDF2 local (si la PC/red está caída)
             if (!isNetworkFailure) {
                 const username = user?.username || user?.email;
-                const response = await api.post('/auth/login', { username, password });
+                const response = await api.post('/auth/login', { username, password }, { timeout: unlockTimeoutMs });
                 if (response.data?.success && response.data?.user) {
                     if (response.data.token) {
                         secureMobileStorage.setToken(response.data.token);
                     }
                     sessionExpiredRef.current = false;
                     markOnlineAuthSuccess();
+                    saveOfflinePasswordVerifier(response.data.user, password).catch(() => {});
                     secureMobileStorage.setSessionActive(true);
                     setUser(response.data.user);
                     secureMobileStorage.setUserProfile(response.data.user);
@@ -455,11 +566,20 @@ export const AuthProvider = ({ children }) => {
                     return { success: true, isOffline: true };
                 }
             }
+            const enrolledBio = typeof biometricService.getEnrolledCredential === 'function'
+                ? biometricService.getEnrolledCredential()
+                : null;
+            const hasMatchingBio = Boolean(
+                enrolledBio?.keyAlias &&
+                (!user?.id || !enrolledBio.userId || String(enrolledBio.userId) === String(user.id))
+            );
             return {
                 success: false,
                 message: (sessionExpiredRef.current || !isOfflineSessionWindowValid())
                     ? 'Tu sesión expiró o fue revocada. Conéctate e ingresa tu contraseña para renovarla.'
-                    : 'Sin conexión: PIN o contraseña no coinciden con la credencial local verificada.'
+                    : (hasMatchingBio
+                        ? 'Sin conexión al servidor PC: usa tu Huella Digital o la clave con la que iniciaste sesión.'
+                        : 'Sin conexión: PIN o contraseña no coinciden con la credencial local verificada.')
             };
         } catch (e) {
             if (!e?.response && user && !sessionExpiredRef.current && isOfflineSessionWindowValid()) {

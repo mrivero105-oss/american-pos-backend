@@ -17,6 +17,7 @@ const LockScreen = ({ user, onUnlock, onLogout }) => {
   const [hasBiometrics, setHasBiometrics] = useState(false);
   const [isWritingPin, setIsWritingPin] = useState(false);
   const inputRef = useRef(null);
+  const blurDebounceRef = useRef(null);
   const prevNativeKbRef = useRef(false);
   const {
     isKeyboardOpen,
@@ -27,10 +28,20 @@ const LockScreen = ({ user, onUnlock, onLogout }) => {
 
   const isCompactLockMode = isKeyboardOpen || isWritingPin;
 
+  useEffect(() => () => {
+    if (blurDebounceRef.current) {
+      clearTimeout(blurDebounceRef.current);
+    }
+  }, []);
+
   useEffect(() => {
     const wasVisible = prevNativeKbRef.current;
     prevNativeKbRef.current = nativeKeyboardVisible;
     if (wasVisible && !nativeKeyboardVisible) {
+      if (blurDebounceRef.current) {
+        clearTimeout(blurDebounceRef.current);
+        blurDebounceRef.current = null;
+      }
       setIsWritingPin(false);
       if (typeof document !== 'undefined' && document.activeElement === inputRef.current) {
         inputRef.current?.blur?.();
@@ -41,12 +52,21 @@ const LockScreen = ({ user, onUnlock, onLogout }) => {
   useEffect(() => {
     document.body.dataset.screenLocked = 'true';
     biometricService.checkSupport().then(supported => {
-      setHasBiometrics(Boolean(supported));
+      if (!supported) {
+        setHasBiometrics(false);
+        return;
+      }
+      const enrolledCred = biometricService.getEnrolledCredential?.();
+      const matchesUser = Boolean(
+        enrolledCred?.keyAlias &&
+        (!user?.id || !enrolledCred.userId || String(enrolledCred.userId) === String(user.id))
+      );
+      setHasBiometrics(matchesUser);
     });
     return () => {
       delete document.body.dataset.screenLocked;
     };
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     if (!lockoutUntil) {
@@ -168,10 +188,23 @@ const LockScreen = ({ user, onUnlock, onLogout }) => {
                   setPassword(e.target.value);
                 }}
                 onFocus={() => {
+                  if (blurDebounceRef.current) {
+                    clearTimeout(blurDebounceRef.current);
+                    blurDebounceRef.current = null;
+                  }
                   setIsWritingPin(true);
                   scrollFieldIntoView(inputRef.current, 100);
                 }}
-                onBlur={() => setIsWritingPin(false)}
+                onBlur={() => {
+                  if (blurDebounceRef.current) {
+                    clearTimeout(blurDebounceRef.current);
+                  }
+                  blurDebounceRef.current = setTimeout(() => {
+                    if (typeof document === 'undefined' || document.activeElement !== inputRef.current) {
+                      setIsWritingPin(false);
+                    }
+                  }, 180);
+                }}
                 placeholder="Ingresa tu PIN o clave"
                 disabled={isLockedOut}
                 className={`w-full pl-10 pr-10 py-2.5 bg-slate-50 dark:bg-slate-950 border ${
@@ -205,8 +238,9 @@ const LockScreen = ({ user, onUnlock, onLogout }) => {
 
             <button
               type="submit"
+              onMouseDown={(e) => e.preventDefault()}
               disabled={loading || !password || isLockedOut}
-              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 disabled:opacity-50 text-white rounded-lg font-bold text-xs uppercase tracking-wider shadow-xs flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer"
+              className="w-full min-h-[44px] py-2.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 disabled:opacity-50 text-white rounded-lg font-bold text-xs uppercase tracking-wider shadow-xs flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer"
             >
               {loading ? (
                 <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
@@ -220,9 +254,10 @@ const LockScreen = ({ user, onUnlock, onLogout }) => {
             {hasBiometrics && (
               <button
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={handleBiometricUnlock}
                 disabled={loading || isLockedOut}
-                className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg font-semibold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all active:scale-[0.99] border border-slate-200 dark:border-slate-700 cursor-pointer"
+                className="w-full min-h-[44px] py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg font-semibold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all active:scale-[0.99] border border-slate-200 dark:border-slate-700 cursor-pointer"
               >
                 <Fingerprint size={15} className="text-primary-500" />
                 Huella Digital

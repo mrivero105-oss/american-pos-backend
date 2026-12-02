@@ -13,12 +13,20 @@ const {
     mockApiGet,
     mockApiPost,
     mockAxiosGet,
-    mockAxiosPost
+    mockAxiosPost,
+    mockBioLogin,
+    mockBioVerifyOffline,
+    mockBioGetEnrolled,
+    mockBioCheckSupport
 } = vi.hoisted(() => ({
     mockApiGet: vi.fn(),
     mockApiPost: vi.fn(),
     mockAxiosGet: vi.fn(),
-    mockAxiosPost: vi.fn()
+    mockAxiosPost: vi.fn(),
+    mockBioLogin: vi.fn(),
+    mockBioVerifyOffline: vi.fn(),
+    mockBioGetEnrolled: vi.fn().mockReturnValue(null),
+    mockBioCheckSupport: vi.fn().mockResolvedValue(false)
 }));
 
 vi.mock('../../src/services/api', () => ({
@@ -48,8 +56,10 @@ vi.mock('../../src/services/syncService', () => ({
 
 vi.mock('../../src/services/biometricService', () => ({
     default: {
-        getEnrolledCredential: vi.fn().mockReturnValue(null),
-        loginWithBiometrics: vi.fn()
+        getEnrolledCredential: (...args) => mockBioGetEnrolled(...args),
+        loginWithBiometrics: (...args) => mockBioLogin(...args),
+        verifyOfflineBiometricUnlock: (...args) => mockBioVerifyOffline(...args),
+        checkSupport: (...args) => mockBioCheckSupport(...args)
     }
 }));
 
@@ -59,6 +69,7 @@ function AuthHarness({ onReady }) {
     return (
         <div>
             <span data-testid="auth-user">{auth.user ? auth.user.username : 'anonymous'}</span>
+            <span data-testid="auth-locked">{auth.isLocked ? 'locked' : 'unlocked'}</span>
         </div>
     );
 }
@@ -71,6 +82,10 @@ describe('Frontend Components & AuthProvider (RTL)', () => {
         mockApiPost.mockReset();
         mockAxiosGet.mockReset();
         mockAxiosPost.mockReset();
+        mockBioLogin.mockReset();
+        mockBioVerifyOffline.mockReset();
+        mockBioGetEnrolled.mockReset().mockReturnValue(null);
+        mockBioCheckSupport.mockReset().mockResolvedValue(false);
     });
 
     it('AuthProvider guarda verificador offline PBKDF2 sin exponer JWT en localStorage y valida contraseña offline', async () => {
@@ -221,6 +236,113 @@ describe('Frontend Components & AuthProvider (RTL)', () => {
         const staleRefreshResult = await pendingRefresh;
         expect(staleRefreshResult).toBeNull();
         expect(screen.getByTestId('auth-user')).toHaveTextContent('anonymous');
+    });
+
+    it('AuthProvider.appUnlock desbloquea offline por huella hardware (ECDSA) y soporta tanto contraseña como PIN en modo sin PC, manteniendo fail-closed ante 401', async () => {
+        localStorage.setItem('isaac_pos_license_activated', 'true');
+        localStorage.setItem('isaac_pos_license_machine_id', 'TERM-UNIT-UNLOCK');
+
+        mockApiGet.mockImplementation((url) => {
+            if (url === '/license/status') {
+                return Promise.resolve({ data: { activated: true, machineId: 'TERM-UNIT-UNLOCK' } });
+            }
+            return Promise.resolve({ data: {} });
+        });
+        mockApiPost.mockImplementation((url, body) => {
+            if (url === '/auth/login') {
+                return Promise.resolve({
+                    data: {
+                        success: true,
+                        token: 'jwt_unlock_token',
+                        user: {
+                            id: 'u-unlock-1',
+                            username: 'owner_pos',
+                            name: 'Dueño POS',
+                            role: 'owner',
+                            companyId: '2'
+                        }
+                    }
+                });
+            }
+            if (url === '/auth/quick-unlock' && body?.pinOrPassword === '4321') {
+                return Promise.resolve({ data: { success: true } });
+            }
+            return Promise.reject(new Error('Network Error'));
+        });
+
+        let authRef = null;
+        render(
+            <AuthProvider>
+                <AuthHarness onReady={(ctx) => { authRef = ctx; }} />
+            </AuthProvider>
+        );
+
+        await waitFor(() => expect(screen.getByTestId('auth-user')).toHaveTextContent('anonymous'));
+
+        // 1. Login online con contraseña + quick-unlock online con PIN -> ambos deben quedar verificables offline
+        const loginRes = await authRef.login('owner_pos', 'ClaveMaestra99!');
+        expect(loginRes.success).toBe(true);
+        await waitFor(() => expect(screen.getByTestId('auth-user')).toHaveTextContent('owner_pos'));
+
+        authRef.appLock();
+        await waitFor(() => expect(screen.getByTestId('auth-locked')).toHaveTextContent('locked'));
+
+        const onlinePinUnlock = await authRef.appUnlock('4321', false);
+        expect(onlinePinUnlock.success).toBe(true);
+        await waitFor(() => expect(screen.getByTestId('auth-locked')).toHaveTextContent('unlocked'));
+        // Esperar persistencia asíncrona del verificador multi-secreto
+        await waitFor(() => {
+            const v = JSON.parse(localStorage.getItem('isaac_pos_offline_verifiers') || '{}');
+            expect(Array.isArray(v['u-unlock-1']?.extraVerifiers)).toBe(true);
+            expect(v['u-unlock-1'].extraVerifiers.length).toBeGreaterThanOrEqual(1);
+        });
+
+        // 2. Ahora simular PC apagada (Network Error en todos los endpoints)
+        mockApiPost.mockRejectedValue(new Error('Network Error'));
+
+        // 2a. Desbloqueo offline con PIN '4321'
+        authRef.appLock();
+        await waitFor(() => expect(screen.getByTestId('auth-locked')).toHaveTextContent('locked'));
+        const offlinePinRes = await authRef.appUnlock('4321', false);
+        expect(offlinePinRes.success).toBe(true);
+        expect(offlinePinRes.isOffline).toBe(true);
+        await waitFor(() => expect(screen.getByTestId('auth-locked')).toHaveTextContent('unlocked'));
+
+        // 2b. Desbloqueo offline con la contraseña original (no sobrescrita por el PIN)
+        authRef.appLock();
+        await waitFor(() => expect(screen.getByTestId('auth-locked')).toHaveTextContent('locked'));
+        const offlinePassRes = await authRef.appUnlock('ClaveMaestra99!', false);
+        expect(offlinePassRes.success).toBe(true);
+        expect(offlinePassRes.isOffline).toBe(true);
+        await waitFor(() => expect(screen.getByTestId('auth-locked')).toHaveTextContent('unlocked'));
+
+        // 2c. Desbloqueo offline con HUELLA HARDWARE cuando /auth/biometrics/challenge falla por red
+        authRef.appLock();
+        await waitFor(() => expect(screen.getByTestId('auth-locked')).toHaveTextContent('locked'));
+        const netChallengeErr = new Error('Network Error');
+        netChallengeErr.isBiometricChallengeNetworkError = true;
+        mockBioLogin.mockRejectedValueOnce(netChallengeErr);
+        mockBioVerifyOffline.mockResolvedValueOnce({ success: true, isOffline: true, signature: 'sig_ecdsa_hw' });
+
+        const offlineBioRes = await authRef.appUnlock(null, true);
+        expect(offlineBioRes.success).toBe(true);
+        expect(offlineBioRes.isOffline).toBe(true);
+        expect(mockBioVerifyOffline).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(screen.getByTestId('auth-locked')).toHaveTextContent('unlocked'));
+
+        // 2d. Fail-closed: si el servidor SÍ respondió HTTP 401 a la huella, NO se debe invocar fallback offline
+        authRef.appLock();
+        await waitFor(() => expect(screen.getByTestId('auth-locked')).toHaveTextContent('locked'));
+        const revokedErr = Object.assign(new Error('Unauthorized'), {
+            response: { status: 401, data: { error: 'Huella revocada en servidor' } }
+        });
+        mockBioLogin.mockRejectedValueOnce(revokedErr);
+
+        const deniedBioRes = await authRef.appUnlock(null, true);
+        expect(deniedBioRes.success).toBe(false);
+        expect(deniedBioRes.message).toContain('Huella revocada');
+        expect(mockBioVerifyOffline).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('auth-locked')).toHaveTextContent('locked');
     });
 
     it('AuthProvider mantiene activación offline cuando la PC está apagada (herencia del servidor y limpieza de llave vieja) pero respeta suspensión remota', async () => {

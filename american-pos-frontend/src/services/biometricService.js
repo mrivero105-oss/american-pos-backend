@@ -8,7 +8,7 @@
  * - La biometría v1 basada en token estático en localStorage queda retirada de inmediato.
  */
 
-import api from './api';
+import api, { getLoginTimeoutMs } from './api';
 
 const BIOMETRIC_CREDENTIAL_KEY = 'isaac_pos_biometric_credential';
 const BIOMETRIC_VERSION = 2;
@@ -201,10 +201,19 @@ class BiometricService {
         }
 
         // 1. Solicitar reto criptográfico de un solo uso al backend
-        const challengeRes = await api.post('/auth/biometrics/challenge', {
-            userId: cred.userId,
-            username: cred.username
-        }, { timeout: 5000 });
+        let challengeRes;
+        try {
+            const challengeTimeout = typeof getLoginTimeoutMs === 'function' ? getLoginTimeoutMs() : 3000;
+            challengeRes = await api.post('/auth/biometrics/challenge', {
+                userId: cred.userId,
+                username: cred.username
+            }, { timeout: challengeTimeout });
+        } catch (challengeErr) {
+            if (!challengeErr?.response) {
+                challengeErr.isBiometricChallengeNetworkError = true;
+            }
+            throw challengeErr;
+        }
 
         const { challengeId, challenge } = challengeRes.data || {};
         if (!challengeId || !challenge) {
@@ -255,6 +264,70 @@ class BiometricService {
             }
             throw loginErr;
         }
+    }
+
+    /**
+     * Desbloqueo biométrico offline respaldado por hardware (AndroidKeyStore ECDSA P-256 + BIOMETRIC_STRONG).
+     * Solo para desbloquear una sesión activa ya autenticada cuando el servidor PC está apagado o sin red.
+     * Genera un reto aleatorio criptográfico local de 32 bytes y exige firma con la llave privada vinculada al usuario.
+     */
+    async verifyOfflineBiometricUnlock(currentUser) {
+        const cred = this.getEnrolledCredential();
+        if (!cred || !cred.keyAlias || (!cred.userId && !cred.username)) {
+            throw new Error('No hay huella biométrica v2 registrada en este equipo. Ingresa tu PIN o contraseña.');
+        }
+
+        if (currentUser?.id && cred.userId && String(cred.userId) !== String(currentUser.id)) {
+            throw new Error('La huella registrada pertenece a otro usuario. Ingresa tu PIN o contraseña.');
+        }
+
+        if (!this.isNativeHardwareBiometricAvailable()) {
+            throw new Error('El desbloqueo biométrico sin conexión requiere AndroidKeyStore (BIOMETRIC_STRONG). Ingresa tu PIN o contraseña.');
+        }
+
+        let localNonceHex = '';
+        if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+            const bytes = new Uint8Array(32);
+            window.crypto.getRandomValues(bytes);
+            localNonceHex = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+        } else {
+            localNonceHex = `${Date.now().toString(16)}_${Math.random().toString(16).slice(2)}_${Math.random().toString(16).slice(2)}`;
+        }
+        const localChallenge = `isaac_offline_unlock_v2:${String(cred.userId || cred.username)}:${Date.now()}:${localNonceHex}`;
+
+        let signRes;
+        try {
+            signRes = await window.Capacitor.Plugins.PosNativeHardware.signBiometricChallenge({
+                alias: cred.keyAlias,
+                challenge: localChallenge,
+                title: 'Desbloquear Caja (Sin Conexión)',
+                subtitle: `Coloca tu huella para reanudar como ${currentUser?.name || cred.name || cred.username}`,
+                cancelText: 'Usar PIN'
+            });
+        } catch (nativeErr) {
+            this.triggerHaptic('error');
+            const errCode = String(nativeErr?.code || '');
+            const errMsg = String(nativeErr?.message || '');
+            if (errCode.includes('BIOMETRIC_KEY_INVALIDATED') || errMsg.includes('BIOMETRIC_KEY_INVALIDATED')) {
+                localStorage.removeItem(BIOMETRIC_CREDENTIAL_KEY);
+                throw new Error('Las huellas del teléfono cambiaron y la clave segura fue invalidada. Ingresa tu PIN o contraseña.');
+            }
+            throw new Error(errMsg || 'Verificación biométrica cancelada o rechazada.');
+        }
+
+        const signature = signRes?.signature;
+        if (!signature) {
+            this.triggerHaptic('error');
+            throw new Error('El hardware biométrico no devolvió una firma válida.');
+        }
+
+        this.triggerHaptic('success');
+        return {
+            success: true,
+            isOffline: true,
+            method: 'BIOMETRIC_STRONG_OFFLINE_ECDSA',
+            signature
+        };
     }
 
     /**
