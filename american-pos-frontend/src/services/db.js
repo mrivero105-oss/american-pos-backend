@@ -14,6 +14,8 @@ const UNIFIED_DB_NAME = 'IsaacPosUnifiedDB';
 const UNIFIED_DB_VERSION = 1;
 const LEGACY_DB_NAMES = ['IsaacPosDB', 'IsaacPOSPharmacyDB'];
 const LEGACY_CLEANUP_FLAG = 'isaac_pos_legacy_idb_purged_v1';
+const NATIVE_SQLITE_WRITE_CHUNK = 300;
+const NATIVE_SQLITE_READ_PAGE = 250;
 
 const STORE_KEY_PATHS = {
     products: 'id',
@@ -410,10 +412,13 @@ export const db = {
 
         if (await isNativeSqliteAvailable()) {
             const plugin = getNativePlugin();
-            await plugin.sqlitePutBatch({
-                storeName,
-                records: preparedRecords
-            });
+            for (let i = 0; i < preparedRecords.length; i += NATIVE_SQLITE_WRITE_CHUNK) {
+                const chunk = preparedRecords.slice(i, i + NATIVE_SQLITE_WRITE_CHUNK);
+                await plugin.sqlitePutBatch({
+                    storeName,
+                    records: chunk
+                });
+            }
             notifyQueueUpdated(storeName, 'putAll');
             return;
         }
@@ -484,10 +489,26 @@ export const db = {
 
         if (await isNativeSqliteAvailable()) {
             const plugin = getNativePlugin();
-            await plugin.sqliteReplaceAllAtomic({
-                storeName,
-                records: preparedRecords
-            });
+            if (preparedRecords.length <= NATIVE_SQLITE_WRITE_CHUNK) {
+                await plugin.sqliteReplaceAllAtomic({
+                    storeName,
+                    records: preparedRecords
+                });
+            } else {
+                // Evita exceder el límite JSON/Binder del bridge Capacitor en catálogos grandes (1k-15k SKUs)
+                const firstChunk = preparedRecords.slice(0, NATIVE_SQLITE_WRITE_CHUNK);
+                await plugin.sqliteReplaceAllAtomic({
+                    storeName,
+                    records: firstChunk
+                });
+                for (let i = NATIVE_SQLITE_WRITE_CHUNK; i < preparedRecords.length; i += NATIVE_SQLITE_WRITE_CHUNK) {
+                    const nextChunk = preparedRecords.slice(i, i + NATIVE_SQLITE_WRITE_CHUNK);
+                    await plugin.sqlitePutBatch({
+                        storeName,
+                        records: nextChunk
+                    });
+                }
+            }
             return;
         }
 
@@ -536,12 +557,55 @@ export const db = {
         const mirror = getMirrorMap(storeName);
 
         if (await isNativeSqliteAvailable()) {
+            const plugin = getNativePlugin();
+            const readAllNativePaginated = async () => {
+                if (typeof plugin?.sqliteQueryPage !== 'function') return null;
+                const collected = [];
+                let offset = 0;
+                const maxPages = 200;
+                for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+                    const pageRes = await plugin.sqliteQueryPage({
+                        storeName,
+                        query: '',
+                        status: '',
+                        limit: NATIVE_SQLITE_READ_PAGE,
+                        offset
+                    });
+                    const pageItems = typeof pageRes?.jsonArray === 'string' ? JSON.parse(pageRes.jsonArray) : [];
+                    if (Array.isArray(pageItems) && pageItems.length > 0) {
+                        for (let i = 0; i < pageItems.length; i++) {
+                            collected.push(pageItems[i]);
+                        }
+                    }
+                    const total = Number(pageRes?.total || 0);
+                    offset += Array.isArray(pageItems) ? pageItems.length : 0;
+                    if (!pageRes?.hasMore || !Array.isArray(pageItems) || pageItems.length === 0 || (total > 0 && offset >= total)) {
+                        break;
+                    }
+                }
+                return collected;
+            };
+
             try {
-                const plugin = getNativePlugin();
                 const res = await plugin.sqliteGetAll({ storeName });
                 if (res && typeof res.jsonArray === 'string') {
                     const parsed = JSON.parse(res.jsonArray);
                     if (Array.isArray(parsed)) {
+                        // Si sqliteGetAll devolvió vacío pero sqliteCount reporta filas, leer paginado
+                        if (parsed.length === 0 && typeof plugin?.sqliteCount === 'function') {
+                            const cntRes = await plugin.sqliteCount({ storeName, status: '' }).catch(() => null);
+                            if (Number(cntRes?.count || 0) > 0) {
+                                const paged = await readAllNativePaginated();
+                                if (Array.isArray(paged) && paged.length > 0) {
+                                    mirror.clear();
+                                    for (let i = 0; i < paged.length; i++) {
+                                        const k = extractRecordKey(storeName, paged[i]);
+                                        if (k) mirror.set(k, paged[i]);
+                                    }
+                                    return paged;
+                                }
+                            }
+                        }
                         mirror.clear();
                         for (let i = 0; i < parsed.length; i++) {
                             const k = extractRecordKey(storeName, parsed[i]);
@@ -551,7 +615,20 @@ export const db = {
                     }
                 }
             } catch (sqlErr) {
-                console.warn(`[DB] Native sqliteGetAll fallo (${storeName}):`, sqlErr?.message);
+                console.warn(`[DB] Native sqliteGetAll fallo (${storeName}), intentando lectura paginada:`, sqlErr?.message);
+                try {
+                    const paged = await readAllNativePaginated();
+                    if (Array.isArray(paged)) {
+                        mirror.clear();
+                        for (let i = 0; i < paged.length; i++) {
+                            const k = extractRecordKey(storeName, paged[i]);
+                            if (k) mirror.set(k, paged[i]);
+                        }
+                        return paged;
+                    }
+                } catch (pageErr) {
+                    console.warn(`[DB] Native sqliteQueryPage fallback fallo (${storeName}):`, pageErr?.message);
+                }
             }
             return Array.from(mirror.values());
         }

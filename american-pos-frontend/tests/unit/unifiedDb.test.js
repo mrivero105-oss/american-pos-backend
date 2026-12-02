@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { db } from '../../src/services/db';
 import localDb from '../../src/db/localDb';
 
@@ -111,5 +111,75 @@ describe('IsaacPosUnifiedDB + localDb (fake-indexeddb real)', () => {
 
         const restored = await localDb.promotions.toArray();
         expect(restored.map(r => r.id).sort()).toEqual(['pr1', 'pr2']);
+    });
+
+    it('en SQLite nativo Android escribe replaceAllAtomic en bloques de 300 y recupera todos los productos por sqliteQueryPage si sqliteGetAll falla por CursorWindow', async () => {
+        vi.resetModules();
+        const storedRows = [];
+        const replaceCalls = [];
+        const putBatchCalls = [];
+        const queryPageCalls = [];
+
+        const fakeNativePlugin = {
+            sqliteGetStats: vi.fn().mockResolvedValue({ engine: 'ANDROID_NATIVE_SQLITE_WAL' }),
+            sqliteReplaceAllAtomic: vi.fn().mockImplementation(async ({ records }) => {
+                replaceCalls.push(records.length);
+                storedRows.length = 0;
+                records.forEach((r) => storedRows.push(JSON.parse(r.v)));
+                return { success: true, count: records.length };
+            }),
+            sqlitePutBatch: vi.fn().mockImplementation(async ({ records }) => {
+                putBatchCalls.push(records.length);
+                records.forEach((r) => storedRows.push(JSON.parse(r.v)));
+                return { success: true, count: records.length };
+            }),
+            sqliteGetAll: vi.fn().mockRejectedValue(new Error('SQLiteBlobTooBigException: Row too big to fit into CursorWindow')),
+            sqliteQueryPage: vi.fn().mockImplementation(async ({ limit, offset }) => {
+                queryPageCalls.push({ limit, offset });
+                const slice = storedRows.slice(offset, offset + limit);
+                return {
+                    jsonArray: JSON.stringify(slice),
+                    count: slice.length,
+                    total: storedRows.length,
+                    limit,
+                    offset,
+                    hasMore: (offset + slice.length) < storedRows.length
+                };
+            })
+        };
+
+        const prevPlugin = window.__posNativeHardwarePlugin;
+        window.__posNativeHardwarePlugin = fakeNativePlugin;
+        vi.doMock('@capacitor/core', () => ({
+            Capacitor: { isNativePlatform: () => true },
+            registerPlugin: () => fakeNativePlugin
+        }));
+
+        try {
+            const { db: nativeDb } = await import('../../src/services/db');
+            const bigCatalog = Array.from({ length: 650 }, (_, idx) => ({
+                id: `prod_${idx + 1}`,
+                name: `Producto ${idx + 1}`,
+                price: 2.5
+            }));
+
+            await nativeDb.replaceAllAtomic('products', bigCatalog, 'id');
+            expect(replaceCalls).toEqual([300]);
+            expect(putBatchCalls).toEqual([300, 50]);
+
+            const loaded = await nativeDb.getAll('products');
+            expect(loaded).toHaveLength(650);
+            expect(loaded[0].id).toBe('prod_1');
+            expect(loaded[649].id).toBe('prod_650');
+            expect(queryPageCalls).toEqual([
+                { limit: 250, offset: 0 },
+                { limit: 250, offset: 250 },
+                { limit: 250, offset: 500 }
+            ]);
+        } finally {
+            window.__posNativeHardwarePlugin = prevPlugin;
+            vi.doUnmock('@capacitor/core');
+            vi.resetModules();
+        }
     });
 });

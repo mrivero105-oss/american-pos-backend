@@ -513,10 +513,9 @@ export function useMobileCatalogAndSync({
       if (localItems && localItems.length > 0) {
         localCount = localItems.length;
         const localSig = computeCatalogSignature(localItems);
-        if (catalogSignatureRef.current !== localSig) {
-          catalogSignatureRef.current = localSig;
-          setProducts(localItems);
-        }
+        const sigChanged = catalogSignatureRef.current !== localSig;
+        catalogSignatureRef.current = localSig;
+        setProducts((prev) => (sigChanged || !Array.isArray(prev) || prev.length === 0 ? localItems : prev));
       }
     } catch (caughtErr) {
       console.warn('[MobileCatalogSync] Error leyendo catálogo local:', caughtErr?.message || caughtErr);
@@ -666,15 +665,12 @@ export function useMobileCatalogAndSync({
           clearTimeout(loadProductsRetryTimerRef.current);
           loadProductsRetryTimerRef.current = null;
         }
-        try {
-          localStorage.setItem(PRODUCTS_LAST_SYNC_KEY, activeServerTime || new Date().toISOString());
-        } catch { /* noop */ }
-
         const pendingDeductions = await computePendingDeductions();
         const adjustedRaw = applyPendingStockAdjustments(raw, pendingDeductions);
 
         const remoteSig = computeCatalogSignature(adjustedRaw);
-        if (isForceFull || catalogSignatureRef.current !== remoteSig || adjustedRaw.length !== localCount) {
+        const needsPersistence = isForceFull || catalogSignatureRef.current !== remoteSig || adjustedRaw.length !== localCount || localCount === 0;
+        if (needsPersistence) {
           let mergedCatalog = adjustedRaw;
           try {
             const existingAll = await primaryDb.getAll('products').catch(() => []);
@@ -687,14 +683,21 @@ export function useMobileCatalogAndSync({
 
           catalogSignatureRef.current = remoteSig;
           setProducts(mergedCatalog);
-          setTimeout(async () => {
+          try {
+            await primaryDb.replaceAllAtomic('products', mergedCatalog, 'id');
             try {
-              await primaryDb.replaceAllAtomic('products', mergedCatalog, 'id').catch(() => {});
-              cacheAllProductImages(adjustedRaw, { concurrency: 2, yieldMs: 25 }).catch(() => {});
+              localStorage.setItem(PRODUCTS_LAST_SYNC_KEY, activeServerTime || new Date().toISOString());
             } catch { /* noop */ }
-          }, 400);
+          } catch (persistErr) {
+            console.warn('[MobilePOSSimulator] Error guardando catálogo offline en BD local:', persistErr?.message || persistErr);
+          }
+          cacheAllProductImages(adjustedRaw, { concurrency: 2, yieldMs: 25 }).catch(() => {});
+        } else {
+          try {
+            localStorage.setItem(PRODUCTS_LAST_SYNC_KEY, activeServerTime || new Date().toISOString());
+          } catch { /* noop */ }
         }
-      } else if (!isRetryRun) {
+      } else if (!isRetryRun && localCount === 0) {
         loadProductsRetryTimerRef.current = setTimeout(() => {
           loadProductsRef.current?.(true);
         }, 2200);

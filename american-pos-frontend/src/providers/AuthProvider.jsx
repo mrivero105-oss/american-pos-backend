@@ -655,7 +655,9 @@ export const AuthProvider = ({ children }) => {
         }
 
         // 3. Purga de caché local en segundo plano (atómica en SQLite, nunca bloquea la UI ni la transición a login)
-        const shouldClearProducts = forceFlag || !isMobileClient;
+        // En terminales móviles el catálogo `products` pertenece al comercio emparejado y se conserva offline
+        // incluso tras logout o expiración de sesión (solo resetLocalTenantWorkspace lo purga al cambiar de tienda).
+        const shouldClearProducts = !isMobileClient;
         (async () => {
             try {
                 if (primaryDb && typeof primaryDb.clear === 'function') {

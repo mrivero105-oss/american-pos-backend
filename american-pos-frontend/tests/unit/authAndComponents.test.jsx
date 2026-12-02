@@ -410,6 +410,15 @@ describe('Frontend Components & AuthProvider (RTL)', () => {
         expect(blockedRevoked.success).toBe(false);
         expect(blockedRevoked.message).toContain('revocada');
         expect(screen.getByTestId('auth-user')).toHaveTextContent('anonymous');
+
+        // 4. Incluso tras logout(true) en móvil, el catálogo compartido `products` en primaryDb NO se borra
+        const { db: primaryDbMod } = await import('../../src/services/db');
+        await primaryDbMod.put('products', { id: 'p-offline-keep', name: 'Harina PAN', price: 1.5 });
+        window.location.hash = '#/mobile';
+        await authRef.logout(true);
+        await new Promise((r) => setTimeout(r, 40));
+        const keptProducts = await primaryDbMod.getAll('products');
+        expect(keptProducts.some((p) => p.id === 'p-offline-keep')).toBe(true);
     });
 
     it('AuthProvider mantiene activación offline cuando la PC está apagada (herencia del servidor y limpieza de llave vieja) pero respeta suspensión remota', async () => {
