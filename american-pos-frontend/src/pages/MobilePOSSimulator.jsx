@@ -566,8 +566,12 @@ export default function MobilePOSSimulator() {
     setLoginUi((prev) => ({ ...prev, isLoggingIn: true, error: null }));
     try {
       // El socket requiere JWT autenticado y no conecta antes del login; nunca usarlo como indicador offline aquí
-      const isKnownOffline = syncDomain.serverHealth === false || (typeof navigator !== 'undefined' && !navigator.onLine);
-      const res = await login(loginUi.username.trim(), loginUi.password.trim(), { preferOffline: isKnownOffline });
+      const isNavigatorOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+      const isKnownOffline = syncDomain.serverHealth === false || isNavigatorOffline;
+      const res = await login(loginUi.username.trim(), loginUi.password.trim(), {
+        preferOffline: isKnownOffline,
+        tryOnlineFallback: syncDomain.serverHealth === false && !isNavigatorOffline
+      });
       if (!res.success) {
         setLoginUi((prev) => ({ ...prev, error: res.message || 'Credenciales incorrectas' }));
       } else {
@@ -590,7 +594,8 @@ export default function MobilePOSSimulator() {
   const handleMobileBiometricLogin = async () => {
     setLoginUi((prev) => ({ ...prev, isBioLoggingIn: true, error: null }));
     try {
-      const res = await loginWithBiometrics();
+      const isKnownOffline = syncDomain.serverHealth === false || (typeof navigator !== 'undefined' && !navigator.onLine);
+      const res = await loginWithBiometrics({ preferOffline: isKnownOffline });
       if (res && (res === true || res.success)) {
         try {
           localStorage.setItem('isaac_pos_initial_sync_done', 'true');

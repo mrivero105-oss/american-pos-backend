@@ -640,13 +640,15 @@ export const AuthProvider = ({ children }) => {
 
         // 2. Notificar al servidor en segundo plano (con el token saliente explícito y timeout corto)
         if (!forceFlag) {
-            api.post(
-                '/auth/logout',
-                {},
-                {
-                    timeout: 1500,
-                    headers: outgoingToken ? { Authorization: `Bearer ${outgoingToken}` } : undefined
-                }
+            Promise.resolve(
+                api.post(
+                    '/auth/logout',
+                    {},
+                    {
+                        timeout: 1500,
+                        headers: outgoingToken ? { Authorization: `Bearer ${outgoingToken}` } : undefined
+                    }
+                )
             ).catch((e) => {
                 console.warn('[Auth] Aviso cerrando sesión en servidor (ya cerrada localmente):', e?.message || e);
             });
@@ -1150,12 +1152,14 @@ export const AuthProvider = ({ children }) => {
     }, [user, isLocked, appLock]);
 
     const login = async (username, password, options = {}) => {
+        const cleanUsername = String(username || '').trim();
+        const lowerUsername = cleanUsername.toLowerCase();
         const isDeviceOffline = typeof navigator !== 'undefined' && !navigator.onLine;
         const preferOffline = Boolean(options.preferOffline || isDeviceOffline);
 
         // Helper para resolver inicio de sesión offline estricto con rate-limit progresivo (5 intentos -> 5 min bloqueo)
         // y verificación obligatoria de revocación / ventana máxima offline (fail-closed)
-        const resolveOfflineLogin = async () => {
+        const resolveOfflineLogin = async ({ countFailure = true } = {}) => {
             if (typeof localStorage !== 'undefined' && localStorage.getItem(SESSION_REVOKED_KEY) === 'true') {
                 return {
                     success: false,
@@ -1179,7 +1183,11 @@ export const AuthProvider = ({ children }) => {
 
             const parsedProfile = secureMobileStorage.getUserProfile();
             let offlineUser = null;
-            if (parsedProfile && (parsedProfile.username?.toLowerCase() === username.toLowerCase() || parsedProfile.email?.toLowerCase() === username.toLowerCase())) {
+            if (parsedProfile && (
+                parsedProfile.username?.trim?.().toLowerCase() === lowerUsername ||
+                parsedProfile.email?.trim?.().toLowerCase() === lowerUsername ||
+                parsedProfile.name?.trim?.().toLowerCase() === lowerUsername
+            )) {
                 offlineUser = parsedProfile;
             }
 
@@ -1187,10 +1195,10 @@ export const AuthProvider = ({ children }) => {
                 try {
                     const cachedCashiers = JSON.parse(localStorage.getItem('isaac_pos_cached_cashiers') || '[]');
                     if (Array.isArray(cachedCashiers)) {
-                        const found = cachedCashiers.find(c => 
-                            (c.username && c.username.toLowerCase() === username.toLowerCase()) ||
-                            (c.name && c.name.toLowerCase() === username.toLowerCase()) ||
-                            (c.email && c.email.toLowerCase() === username.toLowerCase())
+                        const found = cachedCashiers.find(c =>
+                            (c.username && String(c.username).trim().toLowerCase() === lowerUsername) ||
+                            (c.name && String(c.name).trim().toLowerCase() === lowerUsername) ||
+                            (c.email && String(c.email).trim().toLowerCase() === lowerUsername)
                         );
                         if (found) offlineUser = found;
                     }
@@ -1199,34 +1207,64 @@ export const AuthProvider = ({ children }) => {
                 }
             }
 
+            const enrolledBio = typeof biometricService.getEnrolledCredential === 'function'
+                ? biometricService.getEnrolledCredential()
+                : null;
+            const hasEnrolledBio = Boolean(enrolledBio?.keyAlias);
+
             if (!offlineUser || offlineUser.status === 'inactive') {
-                const nextCount = lockState.count + 1;
-                const nextLockUntil = nextCount >= MAX_OFFLINE_LOGIN_ATTEMPTS ? (Date.now() + OFFLINE_LOGIN_LOCK_MS) : 0;
-                saveOfflineLoginLockState({ count: nextCount, lockUntil: nextLockUntil });
+                if (countFailure) {
+                    const nextCount = lockState.count + 1;
+                    const nextLockUntil = nextCount >= MAX_OFFLINE_LOGIN_ATTEMPTS ? (Date.now() + OFFLINE_LOGIN_LOCK_MS) : 0;
+                    saveOfflineLoginLockState({ count: nextCount, lockUntil: nextLockUntil });
+                    return {
+                        success: false,
+                        reasonCode: 'user_not_cached',
+                        message: nextLockUntil
+                            ? 'Acceso offline bloqueado temporalmente por 5 minutos tras 5 intentos fallidos.'
+                            : (hasEnrolledBio
+                                ? 'Sin conexión a la PC: usuario no verificado localmente. Usa «Entrar con Huella Dactilar» o conéctate al servidor.'
+                                : 'Usuario no autenticado previamente en este equipo. Inicia sesión con conexión al servidor.')
+                    };
+                }
                 return {
                     success: false,
-                    message: nextLockUntil
-                        ? 'Acceso offline bloqueado temporalmente por 5 minutos tras 5 intentos fallidos.'
-                        : 'Usuario no autenticado previamente en este equipo. Inicia sesión con conexión al servidor.'
+                    reasonCode: 'user_not_cached',
+                    message: 'Usuario no autenticado previamente en este equipo. Inicia sesión con conexión al servidor.'
                 };
             }
 
             const isPasswordValid = await verifyOfflinePassword(offlineUser, password);
             if (!isPasswordValid) {
-                const nextCount = lockState.count + 1;
-                const nextLockUntil = nextCount >= MAX_OFFLINE_LOGIN_ATTEMPTS ? (Date.now() + OFFLINE_LOGIN_LOCK_MS) : 0;
-                saveOfflineLoginLockState({ count: nextCount, lockUntil: nextLockUntil });
+                if (countFailure) {
+                    const nextCount = lockState.count + 1;
+                    const nextLockUntil = nextCount >= MAX_OFFLINE_LOGIN_ATTEMPTS ? (Date.now() + OFFLINE_LOGIN_LOCK_MS) : 0;
+                    saveOfflineLoginLockState({ count: nextCount, lockUntil: nextLockUntil });
+                    const bioMatchesUser = Boolean(
+                        hasEnrolledBio &&
+                        (!offlineUser.id || !enrolledBio.userId || String(enrolledBio.userId) === String(offlineUser.id))
+                    );
+                    return {
+                        success: false,
+                        reasonCode: 'verifier_mismatch',
+                        message: nextLockUntil
+                            ? 'Acceso offline bloqueado temporalmente por 5 minutos tras 5 intentos fallidos.'
+                            : (bioMatchesUser
+                                ? `Sin conexión a la PC: clave no verificada localmente (${MAX_OFFLINE_LOGIN_ATTEMPTS - nextCount} intento(s) restantes). Toca «Entrar con Huella Dactilar» para acceder sin PC.`
+                                : `Contraseña incorrecta o sesión offline no verificada previamente online (${MAX_OFFLINE_LOGIN_ATTEMPTS - nextCount} intento(s) restantes).`)
+                    };
+                }
                 return {
                     success: false,
-                    message: nextLockUntil
-                        ? 'Acceso offline bloqueado temporalmente por 5 minutos tras 5 intentos fallidos.'
-                        : `Contraseña incorrecta o sesión offline no verificada previamente online (${MAX_OFFLINE_LOGIN_ATTEMPTS - nextCount} intento(s) restantes).`
+                    reasonCode: 'verifier_mismatch',
+                    message: 'Contraseña incorrecta o sesión offline no verificada previamente online.'
                 };
             }
 
             saveOfflineLoginLockState({ count: 0, lockUntil: 0 });
             console.log('⚡ Acceso verificado MODO OFFLINE:', offlineUser.name);
             const userWithOffline = { ...offlineUser, isOfflineMode: true };
+            sessionExpiredRef.current = false;
             secureMobileStorage.setSessionActive(true);
             setUser(userWithOffline);
             secureMobileStorage.setUserProfile(userWithOffline);
@@ -1236,14 +1274,19 @@ export const AuthProvider = ({ children }) => {
             return { success: true, isOffline: true };
         };
 
-        // Si ya sabemos que está offline o sin conexión física, entrar verificando hash guardado
+        // Si ya sabemos que está offline o la PC no respondió al health-check, intentar primero verificador local (<20ms)
         if (preferOffline) {
-            return await resolveOfflineLogin();
+            const shouldAllowOnlineRetry = Boolean(options.tryOnlineFallback && !isDeviceOffline);
+            const offlineRes = await resolveOfflineLogin({ countFailure: !shouldAllowOnlineRetry });
+            if (offlineRes.success || !shouldAllowOnlineRetry) {
+                return offlineRes;
+            }
+            // Si la PC pudo haberse encendido recién y no hubo coincidencia local, intentar 1 vez online con timeout corto
         }
 
         try {
             // Timeout adaptativo: 1800ms en LAN local, 6000ms sobre Tailscale Funnel / HTTPS en 4G
-            const response = await api.post('/auth/login', { username, password }, { timeout: getLoginTimeoutMs() });
+            const response = await api.post('/auth/login', { username: cleanUsername, password }, { timeout: getLoginTimeoutMs() });
 
             const { user: userData, token } = response.data;
             if (token) {
@@ -1270,7 +1313,7 @@ export const AuthProvider = ({ children }) => {
                     console.warn('[Auth] Error validando clave local durante check online:', err?.message);
                 }
             }
-            sessionStorage.setItem('isaac_pos_session_active', 'true');
+            secureMobileStorage.setSessionActive(true);
             localStorage.removeItem('isaac_pos_is_offline_mode');
             setUser(userData);
             return { success: true };
@@ -1290,7 +1333,112 @@ export const AuthProvider = ({ children }) => {
         }
     };
 
-    const loginWithBiometrics = useCallback(async () => {
+    const loginWithBiometrics = useCallback(async (options = {}) => {
+        const isDeviceOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        const preferOffline = Boolean(options?.preferOffline || isDeviceOffline);
+
+        const resolveOfflineBiometricLogin = async () => {
+            if (typeof localStorage !== 'undefined' && localStorage.getItem(SESSION_REVOKED_KEY) === 'true') {
+                return {
+                    success: false,
+                    message: 'Tu sesión fue revocada por el servidor. Conéctate al servidor para iniciar sesión nuevamente.'
+                };
+            }
+            if (!isOfflineSessionWindowValid()) {
+                return {
+                    success: false,
+                    message: 'La ventana máxima de operación offline (24 h) expiró. Conéctate al servidor para revalidar tu acceso.'
+                };
+            }
+            const cred = typeof biometricService.getEnrolledCredential === 'function'
+                ? biometricService.getEnrolledCredential()
+                : null;
+            if (!cred?.keyAlias || (!cred.userId && !cred.username)) {
+                return {
+                    success: false,
+                    message: 'No hay huella biométrica v2 registrada en este equipo. Inicia sesión con usuario y contraseña.'
+                };
+            }
+            if (typeof biometricService.verifyOfflineBiometricUnlock !== 'function') {
+                return {
+                    success: false,
+                    message: 'Sin conexión a la PC: verificación biométrica offline no disponible en este entorno.'
+                };
+            }
+
+            // Resolver el perfil completo del usuario vinculado a la llave ECDSA hardware
+            let offlineUser = null;
+            const savedProfile = secureMobileStorage.getUserProfile();
+            if (savedProfile && (
+                (cred.userId && savedProfile.id && String(savedProfile.id) === String(cred.userId)) ||
+                (cred.username && savedProfile.username && String(savedProfile.username).toLowerCase() === String(cred.username).toLowerCase())
+            )) {
+                offlineUser = savedProfile;
+            }
+            if (!offlineUser) {
+                try {
+                    const cachedCashiers = JSON.parse(localStorage.getItem('isaac_pos_cached_cashiers') || '[]');
+                    if (Array.isArray(cachedCashiers)) {
+                        offlineUser = cachedCashiers.find((c) =>
+                            (cred.userId && c.id && String(c.id) === String(cred.userId)) ||
+                            (cred.username && c.username && String(c.username).toLowerCase() === String(cred.username).toLowerCase())
+                        ) || null;
+                    }
+                } catch { /* noop */ }
+            }
+            if (!offlineUser) {
+                const savedCompanyId = (typeof localStorage !== 'undefined' && localStorage.getItem('companyId')) || '2';
+                offlineUser = {
+                    id: cred.userId || cred.username,
+                    username: cred.username || cred.name,
+                    name: cred.name || cred.username,
+                    role: cred.role || 'cashier',
+                    companyId: savedCompanyId
+                };
+            }
+            if (offlineUser.status === 'inactive') {
+                return {
+                    success: false,
+                    message: 'Esta cuenta se encuentra inactiva. Conéctate al servidor para validar tu acceso.'
+                };
+            }
+
+            // Exigir verificación física BIOMETRIC_STRONG + firma ECDSA P-256 en AndroidKeyStore
+            const offlineBio = await biometricService.verifyOfflineBiometricUnlock(offlineUser);
+            if (!offlineBio?.success) {
+                return {
+                    success: false,
+                    message: 'No se pudo verificar tu huella en el hardware seguro del dispositivo.'
+                };
+            }
+
+            const userWithOffline = { ...offlineUser, isOfflineMode: true };
+            sessionExpiredRef.current = false;
+            saveOfflineLoginLockState({ count: 0, lockUntil: 0 });
+            secureMobileStorage.setSessionActive(true);
+            secureMobileStorage.setUserProfile(userWithOffline);
+            try {
+                if (userWithOffline.companyId) {
+                    localStorage.setItem('companyId', String(userWithOffline.companyId));
+                }
+                localStorage.removeItem(EXPLICIT_LOGOUT_KEY);
+                localStorage.setItem('isaac_pos_is_offline_mode', 'true');
+            } catch { /* noop */ }
+            setUser(userWithOffline);
+            return { success: true, isOffline: true, user: userWithOffline };
+        };
+
+        if (preferOffline) {
+            try {
+                return await resolveOfflineBiometricLogin();
+            } catch (offErr) {
+                return {
+                    success: false,
+                    message: offErr?.message || 'Verificación biométrica offline no completada.'
+                };
+            }
+        }
+
         try {
             const data = await biometricService.loginWithBiometrics();
             const { user: userData, token } = data;
@@ -1317,12 +1465,24 @@ export const AuthProvider = ({ children }) => {
                     console.warn('[Auth] Error validando clave local durante check online:', err?.message);
                 }
             }
-            sessionStorage.setItem('isaac_pos_session_active', 'true');
+            secureMobileStorage.setSessionActive(true);
             localStorage.removeItem('isaac_pos_is_offline_mode');
             setUser(userData);
             syncService.autoSyncOnLogin().catch((e) => console.warn('[Auth] Auto-sync biométrico falló:', e?.message || e));
             return { success: true, user: userData };
         } catch (err) {
+            // Si el servidor PC no respondió al solicitar el reto (PC apagada / sin Wi-Fi),
+            // autenticar offline mediante firma ECDSA hardware en AndroidKeyStore (nunca ante HTTP 401/403/423)
+            if (!err?.response && err?.isBiometricChallengeNetworkError) {
+                try {
+                    return await resolveOfflineBiometricLogin();
+                } catch (offErr) {
+                    return {
+                        success: false,
+                        message: offErr?.message || 'Verificación biométrica offline no completada.'
+                    };
+                }
+            }
             console.error('Biometric login error:', err);
             const msg = err.response?.data?.error || err.message || 'Error en inicio de sesión biométrico';
             return { success: false, message: msg };

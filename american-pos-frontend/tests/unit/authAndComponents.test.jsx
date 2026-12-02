@@ -345,6 +345,73 @@ describe('Frontend Components & AuthProvider (RTL)', () => {
         expect(screen.getByTestId('auth-locked')).toHaveTextContent('locked');
     });
 
+    it('AuthProvider.loginWithBiometrics permite iniciar sesión en Modo Autónomo Offline (PC apagada) vía AndroidKeyStore ECDSA pero respeta fail-closed ante 401/revocación', async () => {
+        localStorage.setItem('isaac_pos_license_activated', 'true');
+        localStorage.setItem('isaac_pos_license_machine_id', 'TERM-UNIT-BIO-OFF');
+        localStorage.setItem('isaac_pos_last_online_auth_at', String(Date.now() - 10 * 60 * 1000));
+        localStorage.setItem('isaac_pos_saved_user_profile', JSON.stringify({
+            id: 'u-bio-1',
+            username: 'owner_bio',
+            name: 'Owner Bio',
+            role: 'owner',
+            companyId: '2'
+        }));
+
+        mockApiGet.mockRejectedValue(new Error('Network Error'));
+        mockApiPost.mockRejectedValue(new Error('Network Error'));
+        mockBioGetEnrolled.mockReturnValue({
+            version: 2,
+            keyAlias: 'isaac_pos_bio_v2_u-bio-1',
+            userId: 'u-bio-1',
+            username: 'owner_bio',
+            name: 'Owner Bio',
+            role: 'owner'
+        });
+
+        let authRef = null;
+        render(
+            <AuthProvider>
+                <AuthHarness onReady={(ctx) => { authRef = ctx; }} />
+            </AuthProvider>
+        );
+
+        await waitFor(() => expect(screen.getByTestId('auth-user')).toHaveTextContent('anonymous'));
+
+        // 1. PC apagada (preferOffline: true) -> autentica directo con hardware AndroidKeyStore sin esperar red
+        mockBioVerifyOffline.mockResolvedValueOnce({ success: true, isOffline: true, signature: 'sig_hw_login_1' });
+        const bioOfflineRes = await authRef.loginWithBiometrics({ preferOffline: true });
+        expect(bioOfflineRes.success).toBe(true);
+        expect(bioOfflineRes.isOffline).toBe(true);
+        expect(bioOfflineRes.user?.username).toBe('owner_bio');
+        expect(mockBioLogin).not.toHaveBeenCalled();
+        expect(mockBioVerifyOffline).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(screen.getByTestId('auth-user')).toHaveTextContent('owner_bio'));
+
+        // 2. Tras logout explícito, si la PC falla por red en challenge -> fallback automático a hardware offline
+        await authRef.logout(false);
+        await waitFor(() => expect(screen.getByTestId('auth-user')).toHaveTextContent('anonymous'));
+        expect(localStorage.getItem('isaac_pos_explicit_logout')).toBe('true');
+
+        const netErr = Object.assign(new Error('Network Error'), { isBiometricChallengeNetworkError: true });
+        mockBioLogin.mockRejectedValueOnce(netErr);
+        mockBioVerifyOffline.mockResolvedValueOnce({ success: true, isOffline: true, signature: 'sig_hw_login_2' });
+        const bioFallbackRes = await authRef.loginWithBiometrics();
+        expect(bioFallbackRes.success).toBe(true);
+        expect(bioFallbackRes.isOffline).toBe(true);
+        expect(localStorage.getItem('isaac_pos_explicit_logout')).toBeNull();
+        await waitFor(() => expect(screen.getByTestId('auth-user')).toHaveTextContent('owner_bio'));
+
+        // 3. Fail-closed: si el servidor revocó la sesión (isaac_pos_session_revoked), NO permite login biométrico offline
+        await authRef.logout(false);
+        await waitFor(() => expect(screen.getByTestId('auth-user')).toHaveTextContent('anonymous'));
+        localStorage.setItem('isaac_pos_session_revoked', 'true');
+
+        const blockedRevoked = await authRef.loginWithBiometrics({ preferOffline: true });
+        expect(blockedRevoked.success).toBe(false);
+        expect(blockedRevoked.message).toContain('revocada');
+        expect(screen.getByTestId('auth-user')).toHaveTextContent('anonymous');
+    });
+
     it('AuthProvider mantiene activación offline cuando la PC está apagada (herencia del servidor y limpieza de llave vieja) pero respeta suspensión remota', async () => {
         localStorage.setItem('isaac_pos_terminal_id', 'TERM-MOB-OFF1');
         localStorage.setItem('isaac_pos_license_activated', 'true');

@@ -282,7 +282,8 @@ export default function MobilePOSLoginScreen({
                                         {isBioLoggingIn ? 'Leyendo huella dactilar...' : 'Entrar con Huella Dactilar'}
                                     </div>
                                     <div className="text-[10px] text-white/80 lowercase truncate font-semibold mt-0.5">
-                                        Operador: {enrolledBioUser.name || enrolledBioUser.username}
+                                        {serverHealth === false ? 'Modo offline • ' : 'Operador: '}
+                                        {enrolledBioUser.name || enrolledBioUser.username}
                                     </div>
                                 </div>
                             </div>
