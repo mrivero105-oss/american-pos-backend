@@ -82,9 +82,11 @@ export function useMobileCartAndScanner({
     String(prod.id || '').startsWith('manual_')
   ), []);
 
-  // Sincronizar stock y precios del carrito si cambia el catálogo
+  // Sincronizar stock y precios del carrito si cambia el catálogo (notificando al cajero ante agotamientos o cambios de precio)
   useEffect(() => {
     if (!Array.isArray(products) || products.length === 0) return;
+    const removedNames = [];
+    const repricedNames = [];
     setCart((prev) => {
       if (prev.length === 0) return prev;
       let changed = false;
@@ -102,21 +104,41 @@ export function useMobileCartAndScanner({
         const maxStock = mult > 1 ? Math.floor(baseStock / mult) : baseStock;
         if (maxStock <= 0) {
           changed = true;
+          removedNames.push(item.product.name || item.product.nombre || cleanId);
           return null;
         }
+        const isBaseUnitPresentation = mult <= 1 && !item.product.isBulk && !item.product.selectedPresentation && !item.product.selectedVariant;
+        const latestPrice = Number(latest.price ?? latest.precio ?? 0);
+        const currentPrice = Number(item.product.price ?? item.product.precio ?? 0);
+        const priceChanged = isBaseUnitPresentation && latestPrice > 0 && Math.abs(latestPrice - currentPrice) > 0.0001;
+        if (priceChanged) {
+          repricedNames.push(item.product.name || item.product.nombre || cleanId);
+        }
+        const syncedProduct = {
+          ...latest,
+          ...item.product,
+          stockQuantity: latest.stockQuantity,
+          stock: latest.stock,
+          ...(priceChanged ? { price: latest.price, precio: latest.precio ?? latest.price } : {})
+        };
         if (item.quantity > maxStock) {
           changed = true;
-          return { ...item, product: { ...latest, ...item.product, stockQuantity: latest.stockQuantity, stock: latest.stock }, quantity: maxStock };
+          return { ...item, product: syncedProduct, quantity: maxStock };
         }
-        if (latest.stockQuantity !== item.product.stockQuantity || latest.price !== item.product.price) {
+        if (latest.stockQuantity !== item.product.stockQuantity || priceChanged) {
           changed = true;
-          return { ...item, product: { ...latest, ...item.product, stockQuantity: latest.stockQuantity, stock: latest.stock } };
+          return { ...item, product: syncedProduct };
         }
         return item;
       }).filter(Boolean);
       return changed ? next : prev;
     });
-  }, [products, isUnlimitedStockProduct, setCart]);
+    if (removedNames.length > 0) {
+      showToast?.(`⚠️ Sin stock en catálogo: retirado del carrito (${removedNames.slice(0, 2).join(', ')})`);
+    } else if (repricedNames.length > 0) {
+      showToast?.(`ℹ️ Precio actualizado desde catálogo: ${repricedNames.slice(0, 2).join(', ')}`);
+    }
+  }, [products, isUnlimitedStockProduct, setCart, showToast]);
 
   const addToCart = useCallback((product, forcedQty = 1) => {
     const hasVariants = (Array.isArray(product.Variantes) && product.Variantes.length > 0) ||

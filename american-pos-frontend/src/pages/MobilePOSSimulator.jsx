@@ -959,6 +959,7 @@ export default function MobilePOSSimulator() {
         setDocumentType={(v) => setCheckoutField('documentType', v)}
         totalUSD={checkoutFlow.totalDueUSD}
         baseTotalUSD={checkoutFlow.totalUSD}
+        baseTotalBS={checkoutFlow.totalBS}
         totalBS={checkoutFlow.totalDueBS}
         taxUSD={checkoutFlow.taxUSD}
         taxLabel={checkoutFlow.taxLabel}

@@ -15,6 +15,11 @@ import {
 import api from '../../services/api';
 import cloudAuthAndDataService from '../../services/cloudAuthAndDataService';
 import { isDollarOnlyCountry } from '../../utils/format';
+import {
+  extractNetSalePaymentParts,
+  computeGrossMarginStats,
+  isCancelledSale
+} from '../../domain/paymentAccounting';
 
 const RANGE_OPTIONS = [
   { id: 'today', label: 'Hoy', days: 1 },
@@ -22,27 +27,19 @@ const RANGE_OPTIONS = [
   { id: 'month', label: '30 días', days: 30 }
 ];
 
-function getRangeStartMs(rangeId) {
+function getRangeBounds(rangeId) {
   const now = new Date();
-  if (rangeId === 'today') {
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    return start.getTime();
-  }
-  const days = rangeId === 'month' ? 30 : 7;
-  return now.getTime() - days * 24 * 60 * 60 * 1000;
-}
-
-function normalizeMethodLabel(raw) {
-  const k = String(raw || '').toLowerCase();
-  if (k.includes('pago') && k.includes('movil')) return 'Pago Móvil';
-  if (k.includes('zelle')) return 'Zelle';
-  if (k.includes('binance') || k.includes('usdt')) return 'Binance USDT';
-  if (k.includes('eur')) return 'Efectivo EUR';
-  if (k.includes('bs') || k.includes('ves') || k.includes('boliv')) return 'Efectivo Bs';
-  if (k.includes('tarj') || k.includes('card') || k.includes('punto') || k.includes('debito')) return 'Punto / Tarjeta';
-  if (k.includes('cred') || k.includes('fiado')) return 'Crédito';
-  if (k.includes('cash') || k.includes('efectivo') || k.includes('usd')) return 'Efectivo USD';
-  return raw ? String(raw) : 'Otros';
+  const endDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  if (rangeId === 'week') start.setDate(start.getDate() - 6);
+  else if (rangeId === 'month') start.setDate(start.getDate() - 29);
+  const startDateStr = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
+  return {
+    startMs: start.getTime(),
+    startDateStr,
+    endDateStr,
+    timezoneOffset: now.getTimezoneOffset()
+  };
 }
 
 /**
@@ -68,6 +65,7 @@ export default function MobileOwnerDashboardView({
   const [range, setRange] = useState('today');
   const [loading, setLoading] = useState(false);
   const [remoteSales, setRemoteSales] = useState(null);
+  const [salesTruncated, setSalesTruncated] = useState(false);
   const [dataSourceMode, setDataSourceMode] = useState(isOnline ? 'pc' : 'offline');
   const [activeShifts, setActiveShifts] = useState([]);
   const [expensesTotalUsd, setExpensesTotalUsd] = useState(0);
@@ -75,11 +73,15 @@ export default function MobileOwnerDashboardView({
 
   const loadExecutiveData = useCallback(async () => {
     setLoading(true);
+    setSalesTruncated(false);
+    const { startMs, startDateStr, endDateStr, timezoneOffset } = getRangeBounds(range);
     try {
       if (cloudAuthAndDataService.isCloudOnlyMode()) {
-        const cloudSalesRes = await cloudAuthAndDataService.fetchCloudSales(250).catch(() => null);
+        const cloudLimit = range === 'today' ? 250 : 1000;
+        const cloudSalesRes = await cloudAuthAndDataService.fetchCloudSales(cloudLimit).catch(() => null);
         if (cloudSalesRes?.ok && Array.isArray(cloudSalesRes.sales)) {
           setRemoteSales(cloudSalesRes.sales);
+          setSalesTruncated(cloudSalesRes.sales.length >= cloudLimit);
           setDataSourceMode('cloud');
         } else {
           setDataSourceMode('offline');
@@ -88,23 +90,47 @@ export default function MobileOwnerDashboardView({
         return;
       }
 
+      // Paginar ventas del rango real (startDate..endDate) para jamás truncar silenciosamente 7/30 días a 250 tickets
+      const fetchAllSalesForRange = async () => {
+        const pageSize = 250;
+        const maxPages = 12; // hasta 3,000 ventas en rango
+        const collected = [];
+        let truncated = false;
+        for (let page = 1; page <= maxPages; page++) {
+          const resp = await api.get('/sales', {
+            params: { startDate: startDateStr, endDate: endDateStr, timezoneOffset, page, limit: pageSize },
+            timeout: 10000
+          });
+          const raw = resp?.data;
+          const rows = Array.isArray(raw) ? raw : (Array.isArray(raw?.sales) ? raw.sales : (Array.isArray(raw?.data) ? raw.data : []));
+          collected.push(...rows);
+          const totalPages = Number(raw?.pagination?.totalPages || 0);
+          if (rows.length < pageSize || (totalPages > 0 && page >= totalPages)) {
+            break;
+          }
+          if (page === maxPages) {
+            truncated = true;
+          }
+        }
+        return { rows: collected, truncated };
+      };
+
       const [salesRes, shiftRes, expRes] = await Promise.allSettled([
-        api.get('/sales', { params: { limit: 250 }, timeout: 9000 }),
+        fetchAllSalesForRange(),
         api.get('/cash/active', { timeout: 6000 }),
-        api.get('/expenses', { params: { limit: 100 }, timeout: 6000 })
+        api.get('/expenses', { params: { startDate: startDateStr, endDate: endDateStr, limit: 500 }, timeout: 7000 })
       ]);
 
       if (salesRes.status === 'fulfilled') {
-        const raw = salesRes.value?.data;
-        const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.sales) ? raw.sales : (Array.isArray(raw?.data) ? raw.data : null));
-        if (list) {
-          setRemoteSales(list);
-          setDataSourceMode('pc');
-        }
+        setRemoteSales(salesRes.value.rows);
+        setSalesTruncated(Boolean(salesRes.value.truncated));
+        setDataSourceMode('pc');
       } else if (cloudAuthAndDataService.canReadFromSupabaseCloud()) {
-        const cloudSalesRes = await cloudAuthAndDataService.fetchCloudSales(250).catch(() => null);
+        const cloudLimit = range === 'today' ? 250 : 1000;
+        const cloudSalesRes = await cloudAuthAndDataService.fetchCloudSales(cloudLimit).catch(() => null);
         if (cloudSalesRes?.ok && Array.isArray(cloudSalesRes.sales)) {
           setRemoteSales(cloudSalesRes.sales);
+          setSalesTruncated(cloudSalesRes.sales.length >= cloudLimit);
           setDataSourceMode('cloud');
         } else {
           setDataSourceMode('offline');
@@ -128,12 +154,15 @@ export default function MobileOwnerDashboardView({
       if (expRes.status === 'fulfilled') {
         const rawExp = expRes.value?.data;
         const listExp = Array.isArray(rawExp) ? rawExp : (Array.isArray(rawExp?.expenses) ? rawExp.expenses : []);
-        const startMs = getRangeStartMs(range);
         const sumUsd = listExp.reduce((acc, item) => {
           const ts = new Date(item?.date || item?.createdAt || 0).getTime();
           if (!Number.isFinite(ts) || ts < startMs) return acc;
-          const amount = Number(item?.amountUsd ?? item?.amount ?? 0);
-          return acc + (Number.isFinite(amount) ? amount : 0);
+          const isVes = item?.currency === 'VES' || item?.currency === 'BS';
+          const rateUsed = Number(item?.exchangeRate || exchangeRate || 1) || 1;
+          const amtUsd = item?.amountUsd !== undefined && item?.amountUsd !== null
+            ? Number(item.amountUsd)
+            : (isVes ? Number(item?.amount || 0) / rateUsed : Number(item?.amount || 0));
+          return acc + (Number.isFinite(amtUsd) ? amtUsd : 0);
         }, 0);
         setExpensesTotalUsd(sumUsd);
       }
@@ -142,19 +171,17 @@ export default function MobileOwnerDashboardView({
     } finally {
       setLoading(false);
     }
-  }, [range]);
+  }, [range, exchangeRate]);
 
   useEffect(() => {
     loadExecutiveData();
   }, [loadExecutiveData]);
 
   const effectiveSales = useMemo(() => {
-    const source = Array.isArray(remoteSales) && remoteSales.length > 0 ? remoteSales : salesHistory;
-    const startMs = getRangeStartMs(range);
+    const source = Array.isArray(remoteSales) ? remoteSales : salesHistory;
+    const { startMs } = getRangeBounds(range);
     return (Array.isArray(source) ? source : []).filter((s) => {
-      if (!s) return false;
-      const st = String(s.status || '').toLowerCase();
-      if (st === 'cancelled' || st === 'voided' || st === 'anulada' || st === 'refunded') return false;
+      if (!s || isCancelledSale(s)) return false;
       const ts = new Date(s.date || s.createdAt || s.timestamp || 0).getTime();
       return Number.isFinite(ts) && ts >= startMs;
     });
@@ -163,37 +190,29 @@ export default function MobileOwnerDashboardView({
   const metrics = useMemo(() => {
     let totalUsd = 0;
     let totalBs = 0;
-    let totalCostUsd = 0;
     const methodTotals = new Map();
     const productStats = new Map();
 
     for (const sale of effectiveSales) {
       const sUsd = Number(sale.totalUSD ?? sale.total ?? 0);
-      const sRate = Number(sale.exchangeRate || exchangeRate || 1);
+      const sRate = Number(sale.exchangeRate || exchangeRate || 1) || 1;
       const sBs = Number(sale.totalBS ?? (sUsd * sRate));
       totalUsd += Number.isFinite(sUsd) ? sUsd : 0;
       totalBs += Number.isFinite(sBs) ? sBs : 0;
 
-      // Desglose por método de pago
-      const pms = Array.isArray(sale.paymentMethods) && sale.paymentMethods.length > 0
-        ? sale.paymentMethods
-        : [{ method: sale.paymentMethod || sale.method || 'Efectivo USD', convertedAmountUsd: sUsd, amount: sUsd }];
-      for (const pm of pms) {
-        const label = normalizeMethodLabel(pm?.method || pm?.type);
-        const amtUsd = Number(pm?.appliedAmountUsd ?? pm?.convertedAmountUsd ?? pm?.amountUsd ?? pm?.amount ?? 0);
-        if (amtUsd > 0) {
-          methodTotals.set(label, (methodTotals.get(label) || 0) + amtUsd);
+      // Desglose neto de vueltos y conversión segura Bs -> USD
+      const netParts = extractNetSalePaymentParts(sale, sRate, isDollarCountry);
+      for (const part of netParts) {
+        if (part.usd > 0) {
+          methodTotals.set(part.label, (methodTotals.get(part.label) || 0) + part.usd);
         }
       }
 
-      // Top productos y costo estimado
       const items = Array.isArray(sale.items) ? sale.items : (Array.isArray(sale.SaleItems) ? sale.SaleItems : []);
       for (const it of items) {
         const name = String(it?.product?.name || it?.productName || it?.name || 'Producto').trim();
         const qty = Number(it?.quantity || 1);
         const revenue = Number(it?.subtotal ?? it?.finalSubtotal ?? (Number(it?.price || 0) * qty));
-        const unitCost = Number(it?.cost ?? it?.product?.cost ?? 0);
-        if (unitCost > 0) totalCostUsd += unitCost * qty;
         const curr = productStats.get(name) || { name, qty: 0, revenue: 0 };
         curr.qty += qty;
         curr.revenue += Number.isFinite(revenue) ? revenue : 0;
@@ -203,7 +222,8 @@ export default function MobileOwnerDashboardView({
 
     const ticketCount = effectiveSales.length;
     const avgTicketUsd = ticketCount > 0 ? totalUsd / ticketCount : 0;
-    const estimatedGrossProfitUsd = totalCostUsd > 0 ? Math.max(0, totalUsd - totalCostUsd) : null;
+    const marginStats = computeGrossMarginStats(effectiveSales);
+    const estimatedGrossProfitUsd = marginStats.grossProfitUsd;
 
     const paymentBreakdown = Array.from(methodTotals.entries())
       .map(([label, amountUsd]) => ({
@@ -223,10 +243,11 @@ export default function MobileOwnerDashboardView({
       ticketCount,
       avgTicketUsd,
       estimatedGrossProfitUsd,
+      costCoveragePct: marginStats.costCoveragePct,
       paymentBreakdown,
       topProducts
     };
-  }, [effectiveSales, exchangeRate]);
+  }, [effectiveSales, exchangeRate, isDollarCountry]);
 
   const stockAlerts = useMemo(() => {
     const list = Array.isArray(products) ? products : [];
@@ -330,7 +351,7 @@ export default function MobileOwnerDashboardView({
               </span>
             </div>
           )}
-          <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/15 text-center">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-white/15 text-center">
             <div>
               <span className="text-[9.5px] uppercase text-emerald-100/80 block font-bold">Tickets</span>
               <span className="text-sm font-black font-mono">{metrics.ticketCount}</span>
@@ -341,13 +362,22 @@ export default function MobileOwnerDashboardView({
             </div>
             <div>
               <span className="text-[9.5px] uppercase text-emerald-100/80 block font-bold">
-                {metrics.estimatedGrossProfitUsd !== null ? 'Margen Est.' : 'Gastos'}
+                Margen{metrics.costCoveragePct > 0 && metrics.costCoveragePct < 100 ? ` (${metrics.costCoveragePct}%)` : ''}
               </span>
               <span className="text-sm font-black font-mono">
-                ${(metrics.estimatedGrossProfitUsd !== null ? metrics.estimatedGrossProfitUsd : expensesTotalUsd).toFixed(2)}
+                {metrics.estimatedGrossProfitUsd !== null ? `$${metrics.estimatedGrossProfitUsd.toFixed(2)}` : 'N/D'}
               </span>
             </div>
+            <div>
+              <span className="text-[9.5px] uppercase text-emerald-100/80 block font-bold">Gastos</span>
+              <span className="text-sm font-black font-mono">${expensesTotalUsd.toFixed(2)}</span>
+            </div>
           </div>
+          {salesTruncated && (
+            <p className="text-[10px] font-semibold text-amber-100/90 pt-1">
+              ⚠️ Muestra limitada por volumen ({metrics.ticketCount} tickets recientes). Para auditoría completa del mes consulta Reportes PC.
+            </p>
+          )}
         </div>
 
         {/* Accesos Rápidos de Estado: Cajas y Stock */}

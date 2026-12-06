@@ -11,33 +11,26 @@ import { getTerminalId, getActiveMobileRegisterId } from '../../utils/terminalId
 import { getSynchronizedIsoNow, getActiveServerFingerprint } from '../../utils/mobileResilience';
 import { normalizeMobileCartItems } from '../../store/useMobilePosStore';
 import VortexMathEngine from '../../utils/VortexMathEngine';
+import { canonicalizePaymentMethodCode } from '../../domain/paymentAccounting';
 
 const round2 = (v) => VortexMathEngine.round(v, 2);
 
 /**
  * Normaliza etiquetas de UI o alias legados a IDs canónicos del backend
- * (evita corrupción de asientos NIIF y arqueos de caja).
+ * delegando en la fuente única de verdad src/domain/paymentAccounting.js.
  */
 export function canonicalizeMobilePaymentMethod(rawMethod) {
-  const clean = String(rawMethod || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim()
-    .replace(/\s+/g, '_');
-
-  if (!clean || clean === 'efectivo_usd' || clean === 'cash_usd' || clean === 'cash' || clean === 'efectivo') return 'cash_usd';
-  if (clean === 'efectivo_eur' || clean === 'cash_eur' || clean === 'euros' || clean === 'eur') return 'cash_eur';
-  if (clean === 'efectivo_bs' || clean === 'cash_bs' || clean === 'cash_ves' || clean === 'bs' || clean === 'ves') return 'cash_bs';
-  if (clean === 'pago_movil' || clean === 'pagomovil' || clean === 'mobile') return 'pago_movil';
-  if (clean === 'tarjeta' || clean === 'punto_de_venta' || clean === 'punto' || clean === 'debit' || clean === 'debito' || clean === 'card') return 'debit';
-  if (clean === 'biopago') return 'biopago';
-  if (clean === 'transferencia' || clean === 'transfer' || clean === 'transfer_bs') return 'transfer';
-  if (clean === 'zelle') return 'zelle';
-  if (clean === 'binance' || clean === 'binance_usdt' || clean === 'binance_pay' || clean === 'usdt') return 'binance_usdt';
-  if (clean === 'credito' || clean === 'credit' || clean === 'fiado') return 'fiado';
-  if (clean === 'mixto' || clean === 'mixto_/_dividido' || clean === 'split') return 'mixto';
-  return clean;
+  const clean = String(rawMethod || '').trim();
+  if (!clean) return 'cash_usd';
+  const code = canonicalizePaymentMethodCode(clean);
+  if (code === 'otros') {
+    return clean
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, '_');
+  }
+  return code;
 }
 
 export function stripMobileProductSuffix(rawId) {
@@ -880,12 +873,55 @@ export function useMobileCheckoutFlow({
       activeLocalShiftId = null;
     }
 
+    // Desglose exacto de vuelto y montos aplicados netos (evita que pagos mixtos/split inflen el efectivo teórico en Caja)
     const changeBreakdown = [];
     if (finalChangeUSD > 0.005) {
-      if (isVesMethod && !isDollarCountry && finalChangeBS > 0) {
+      const hasCashUsdPart = normalizedPaymentMethods.some((p) => p.method === 'cash_usd' && Number(p.amount || 0) > 0);
+      const hasCashBsPart = normalizedPaymentMethods.some((p) => p.method === 'cash_bs' && Number(p.amount || 0) > 0);
+      if ((isVesMethod || (!hasCashUsdPart && hasCashBsPart)) && !isDollarCountry && finalChangeBS > 0) {
         changeBreakdown.push({ currency: 'VES', method: 'cash_bs', amount: round2(finalChangeBS) });
       } else {
         changeBreakdown.push({ currency: 'USD', method: 'cash_usd', amount: round2(finalChangeUSD) });
+      }
+    }
+
+    // Calcular appliedAmount / appliedAmountUsd netos sobre cada renglón de pagos mixtos/split
+    if (normalizedPaymentMethods.length > 0 && (effectiveMode === 'split' || effectiveCanonicalMethod === 'mixto')) {
+      let remChangeUsd = round2(Math.max(0, finalChangeUSD));
+      const cashPriority = ['cash_usd', 'cash_bs', 'cash_eur'];
+      const orderIndices = normalizedPaymentMethods
+        .map((p, idx) => ({ idx, prio: cashPriority.includes(p.method) ? cashPriority.indexOf(p.method) : 99 }))
+        .sort((a, b) => a.prio - b.prio)
+        .map((x) => x.idx);
+
+      normalizedPaymentMethods = normalizedPaymentMethods.map((p) => {
+        const tendered = round2(Number(p.amount || 0));
+        const convUsd = round2(Number(p.convertedAmountUsd ?? (p.currency === 'VES' ? VortexMathEngine.divide(tendered, effectiveRate) : tendered)));
+        return {
+          ...p,
+          tenderedAmount: tendered,
+          appliedAmount: tendered,
+          appliedAmountUsd: convUsd
+        };
+      });
+
+      for (const idx of orderIndices) {
+        if (remChangeUsd <= 0.005) break;
+        const p = normalizedPaymentMethods[idx];
+        const partUsd = round2(Number(p.appliedAmountUsd || 0));
+        if (partUsd <= 0) continue;
+        const deductUsd = round2(Math.min(partUsd, remChangeUsd));
+        const nextUsd = round2(Math.max(0, partUsd - deductUsd));
+        const isPartVes = String(p.currency || '').toUpperCase() === 'VES';
+        const nextApplied = isPartVes
+          ? round2(Math.max(0, Number(p.appliedAmount || 0) - VortexMathEngine.multiply(deductUsd, effectiveRate)))
+          : nextUsd;
+        normalizedPaymentMethods[idx] = {
+          ...p,
+          appliedAmount: nextApplied,
+          appliedAmountUsd: nextUsd
+        };
+        remChangeUsd = round2(Math.max(0, remChangeUsd - deductUsd));
       }
     }
 

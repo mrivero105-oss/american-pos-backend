@@ -32,6 +32,11 @@ import { getSynchronizedIsoNow, getActiveServerFingerprint } from '../../utils/m
 import { VoiceMicButton } from '../../utils/voiceSearch';
 import { isDollarOnlyCountry } from '../../utils/format';
 import VirtualMobileList from './VirtualMobileList';
+import {
+  extractNetSalePaymentParts,
+  computeGrossMarginStats,
+  isCancelledSale
+} from '../../domain/paymentAccounting';
 
 export default function MobileSalesView({
   sales = [],
@@ -46,7 +51,7 @@ export default function MobileSalesView({
   showToast,
   T,
   isLight,
-  exchangeRate = 950,
+  exchangeRate = 1,
   onBackToPOS
 }) {
   const isDollarCountry = isDollarOnlyCountry(typeof localStorage !== 'undefined' ? localStorage.getItem('pos_country') : null);
@@ -216,7 +221,7 @@ export default function MobileSalesView({
     });
   }, [sales, searchQuery, statusFilter, methodFilter, dateFilter, customStartDate, customEndDate]);
 
-  // Totales y desglose financiero de alto nivel
+  // Totales y desglose financiero exacto (motor contable único, neto de vueltos y multimoneda)
   const totals = useMemo(() => {
     let usd = 0;
     let bs = 0;
@@ -226,74 +231,91 @@ export default function MobileSalesView({
     let creditBs = 0;
 
     let cashUsd = 0;
+    let cashEurUsd = 0;
+    let binanceUsdtUsd = 0;
     let cashBs = 0;
     let pagoMovilBs = 0;
     let cardBs = 0;
+    let cardUsd = 0;
     let zelleUsd = 0;
+    let transferBs = 0;
     let mixedUsd = 0;
 
     let cancelledCount = 0;
     let cancelledUsd = 0;
     let validCount = 0;
     let totalItemsSold = 0;
-    let estimatedCostUsd = 0;
+    const validSales = [];
 
     filteredSales.forEach(s => {
-      const isCancelled = s.status === 'refunded' || s.status === 'cancelled';
-      const sUsd = Number(s.total || s.totalUSD || 0);
-      const sRate = Number(s.exchangeRate || exchangeRate) || exchangeRate;
-      const sBs = Number(s.totalBS || (sUsd * sRate));
-      const method = (s.method || s.paymentMethod || '').toLowerCase();
-      const isCredit = Boolean(
-        s.isCredit || 
-        s.credit || 
-        method.includes('fiado') || 
-        method.includes('credito') || 
-        method.includes('credit')
-      );
+      const isCancelled = isCancelledSale(s);
+      const sUsd = Number(s.totalUSD ?? s.total ?? 0);
+      const sRate = Number(s.exchangeRate) > 0 ? Number(s.exchangeRate) : (Number(exchangeRate) > 0 ? Number(exchangeRate) : 1);
+      const sBs = Number(s.totalBS ?? (sUsd * sRate));
 
       if (isCancelled) {
         cancelledCount++;
         cancelledUsd += sUsd;
       } else {
         validCount++;
+        validSales.push(s);
         usd += sUsd;
         bs += sBs;
 
-        // Suma de unidades de productos
         const items = s.items || s.SaleItems || [];
         if (Array.isArray(items)) {
           items.forEach(it => {
-            const qty = Number(it.quantity || 1);
-            totalItemsSold += qty;
-            const cost = Number(it.cost || it.product?.cost || 0);
-            if (cost > 0) estimatedCostUsd += (cost * qty);
+            totalItemsSold += Number(it.quantity || 1);
           });
         }
 
-        // Segmentación Contado vs Crédito
-        if (isCredit) {
+        const netParts = extractNetSalePaymentParts(s, sRate, isDollarCountry);
+        const hasCreditPart = Boolean(s.isCredit || s.credit) || netParts.some((p) => p.code === 'fiado');
+        const allCredit = Boolean(s.isCredit || s.credit) && netParts.every((p) => p.code === 'fiado');
+
+        if (allCredit) {
           creditCount++;
           creditUsd += sUsd;
           creditBs += sBs;
         } else {
+          if (hasCreditPart) creditCount++;
           cashCount++;
-          // Desglose de ingresos reales liquidados
-          if (method.includes('zelle')) zelleUsd += sUsd;
-          else if (method.includes('pago_movil') || method.includes('movil') || method.includes('pm')) pagoMovilBs += sBs;
-          else if (method.includes('tarjeta') || method.includes('debit') || method.includes('card') || method.includes('punto')) cardBs += sBs;
-          else if (method.includes('cash_bs') || method.includes('efectivo bs')) cashBs += sBs;
-          else if (method.includes('mixto') || method.includes('split') || method.includes('multiple')) mixedUsd += sUsd;
-          else cashUsd += sUsd; // Efectivo USD por defecto
+          if (netParts.length > 1) {
+            mixedUsd += netParts.filter((p) => p.code !== 'fiado').reduce((acc, p) => acc + p.usd, 0);
+          }
+          netParts.forEach((part) => {
+            if (part.code === 'fiado') {
+              creditUsd += part.usd;
+              creditBs += part.bs;
+            } else if (part.code === 'zelle') {
+              zelleUsd += part.usd;
+            } else if (part.code === 'cash_eur') {
+              cashEurUsd += part.usd;
+            } else if (part.code === 'binance_usdt') {
+              binanceUsdtUsd += part.usd;
+            } else if (part.code === 'pago_movil') {
+              pagoMovilBs += part.bs;
+            } else if (part.code === 'debit' || part.code === 'biopago') {
+              if (isDollarCountry) cardUsd += part.usd;
+              else cardBs += part.bs;
+            } else if (part.code === 'transfer') {
+              transferBs += part.bs;
+            } else if (part.code === 'cash_bs') {
+              cashBs += part.bs;
+            } else if (part.code === 'cash_usd') {
+              cashUsd += part.usd;
+            }
+          });
         }
       }
     });
 
     const avgUsd = validCount > 0 ? usd / validCount : 0;
-    const realCobradoUsd = usd - creditUsd;
-    const realCobradoBs = bs - creditBs;
-    const grossProfitUsd = (realCobradoUsd > 0 && estimatedCostUsd > 0) ? (realCobradoUsd - estimatedCostUsd) : 0;
-    const grossProfitMargin = (realCobradoUsd > 0 && estimatedCostUsd > 0) ? ((grossProfitUsd / realCobradoUsd) * 100) : 0;
+    const realCobradoUsd = Math.max(0, usd - creditUsd);
+    const realCobradoBs = Math.max(0, bs - creditBs);
+    const marginStats = computeGrossMarginStats(validSales);
+    const grossProfitUsd = marginStats.grossProfitUsd ?? 0;
+    const grossProfitMargin = marginStats.grossMarginPct ?? 0;
 
     return { 
       totalUsd: usd, 
@@ -307,18 +329,23 @@ export default function MobileSalesView({
       creditCount, 
       creditUsd, 
       creditBs,
-      cashUsd, 
+      cashUsd,
+      cashEurUsd,
+      binanceUsdtUsd,
       cashBs, 
       pagoMovilBs, 
-      cardBs, 
+      cardBs,
+      cardUsd,
+      transferBs,
       zelleUsd, 
       mixedUsd,
       cancelledCount, 
       cancelledUsd,
       grossProfitUsd,
-      grossProfitMargin
+      grossProfitMargin,
+      costCoveragePct: marginStats.costCoveragePct
     };
-  }, [filteredSales, exchangeRate]);
+  }, [filteredSales, exchangeRate, isDollarCountry]);
 
   // Contadores para pestañas de estado
   const statusCounts = useMemo(() => {

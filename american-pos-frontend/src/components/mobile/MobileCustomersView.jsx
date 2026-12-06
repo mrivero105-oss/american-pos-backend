@@ -28,6 +28,7 @@ import { VoiceMicButton } from '../../utils/voiceSearch';
 import { useMobileKeyboardViewport } from '../../hooks/useMobileKeyboardViewport';
 import { useOfflineQueueCounts } from '../../hooks/useOfflineQueueCounts';
 import VirtualMobileList from './VirtualMobileList';
+import { formatWhatsAppPhone } from '../../domain/paymentAccounting';
 
 const stripAccents = (str = '') => String(str).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
@@ -79,18 +80,33 @@ export default function MobileCustomersView({
   const loadCustomers = async () => {
     setIsLoading(true);
     try {
-      const res = await api.get('/customers?limit=200', { timeout: 4000 });
-      const raw = Array.isArray(res.data) ? res.data : (res.data?.customers || []);
-      if (raw.length > 0) {
-        setCustomers(raw);
-        try {
-          if (localDb && localDb.customers) {
-            localDb.customers.bulkPut(raw).catch(() => {});
-          }
-        } catch (caughtErr) { console.warn('[MobileCustomersView] Error en almacenamiento local IndexedDB:', caughtErr?.message || caughtErr); }
-        setIsLoading(false);
-        return;
+      const pageSize = 500;
+      const maxPages = 10; // hasta 5,000 clientes sin truncar silenciosamente a 200
+      const collected = [];
+      for (let page = 1; page <= maxPages; page++) {
+        const res = await api.get('/customers', { params: { limit: pageSize, page }, timeout: 5000 });
+        const raw = Array.isArray(res.data) ? res.data : (res.data?.customers || res.data?.data || []);
+        collected.push(...raw);
+        if (raw.length < pageSize) break;
       }
+
+      // Preservar clientes creados offline (pending_sync) pero nunca revivir clientes borrados del servidor
+      let merged = collected;
+      try {
+        const existingLocal = await primaryDb.getAll('customers').catch(() => []);
+        const remoteIds = new Set(collected.map((c) => String(c?.id || '')));
+        const pendingLocal = (existingLocal || []).filter(
+          (c) => c && (c.status === 'pending_sync' || String(c.id || '').startsWith('cust_off_')) && !remoteIds.has(String(c.id || ''))
+        );
+        merged = [...pendingLocal, ...collected];
+        await primaryDb.replaceAllAtomic('customers', merged, 'id').catch(() => {});
+      } catch (caughtErr) {
+        console.warn('[MobileCustomersView] Error sincronizando caché local de clientes:', caughtErr?.message || caughtErr);
+      }
+
+      setCustomers(merged);
+      setIsLoading(false);
+      return;
     } catch (_netErr) {
       console.warn('Conexión al servidor falló, leyendo clientes locales...');
     }
@@ -628,13 +644,13 @@ export default function MobileCustomersView({
                     {/* WhatsApp */}
                     {phone && (
                       <a
-                        href={`https://wa.me/${phone.replace(/\D/g, '')}`}
+                        href={`https://wa.me/${formatWhatsAppPhone(phone)}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="p-2 rounded-xl bg-emerald-600/15 text-emerald-500 hover:bg-emerald-600/25 transition-all flex items-center justify-center"
+                        className="min-w-[40px] min-h-[40px] p-2 rounded-xl bg-emerald-600/15 text-emerald-500 hover:bg-emerald-600/25 transition-all flex items-center justify-center"
                         title="Enviar WhatsApp"
                       >
-                        <MessageSquare size={13} />
+                        <MessageSquare size={15} />
                       </a>
                     )}
 
@@ -682,8 +698,12 @@ export default function MobileCustomersView({
                     <button
                       onClick={() => {
                         onSelectCustomerForSale?.({
+                          ...cust,
+                          id: cust.id,
                           name: cust.name || cust.nombre,
-                          doc: doc
+                          doc,
+                          idDocument: cust.idDocument || cust.cedula || doc,
+                          phone: cust.phone || cust.telefono || ''
                         });
                         onBackToPOS?.();
                       }}
@@ -1004,8 +1024,12 @@ export default function MobileCustomersView({
               <button
                 onClick={() => {
                   onSelectCustomerForSale?.({
+                    ...detailCustomer,
+                    id: detailCustomer.id,
                     name: detailCustomer.name || detailCustomer.nombre,
-                    doc: detailCustomer.idDocument || detailCustomer.cedula || 'V-00000000'
+                    doc: detailCustomer.idDocument || detailCustomer.cedula || 'V-00000000',
+                    idDocument: detailCustomer.idDocument || detailCustomer.cedula || 'V-00000000',
+                    phone: detailCustomer.phone || detailCustomer.telefono || ''
                   });
                   setDetailCustomer(null);
                   onBackToPOS?.();

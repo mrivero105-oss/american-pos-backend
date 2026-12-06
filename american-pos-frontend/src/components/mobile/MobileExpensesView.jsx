@@ -68,7 +68,7 @@ const EXPENSE_CATEGORIES = [
 ];
 
 export default function MobileExpensesView({
-  exchangeRate = 950,
+  exchangeRate = 1,
   user,
   T,
   onBackToPOS,
@@ -576,8 +576,9 @@ export default function MobileExpensesView({
           renderItem={(exp) => {
             const expAmt = Number(exp.amount || exp.monto || 0);
             const isBs = (exp.currency || '').toUpperCase() === 'BS' || (exp.currency || '').toUpperCase() === 'VES';
-            const amtUSD = isBs ? (expAmt / exchangeRate) : expAmt;
-            const amtBS = isBs ? expAmt : (expAmt * exchangeRate);
+            const effectiveRate = Number(exp.exchangeRate) > 0 ? Number(exp.exchangeRate) : (Number(exchangeRate) > 0 ? Number(exchangeRate) : 1);
+            const amtUSD = isBs ? (expAmt / effectiveRate) : expAmt;
+            const amtBS = isBs ? expAmt : (expAmt * effectiveRate);
             const dateStr = new Date(exp.date || exp.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
             return (

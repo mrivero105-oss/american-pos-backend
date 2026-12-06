@@ -178,6 +178,7 @@ export default function MobileSimulatorModals(props) {
     setDocumentType,
     totalUSD,
     baseTotalUSD = null,
+    baseTotalBS = null,
     totalBS,
     taxUSD,
     taxLabel = 'IVA',
@@ -331,6 +332,7 @@ export default function MobileSimulatorModals(props) {
             setDocumentType={setDocumentType}
             totalUSD={totalUSD}
             baseTotalUSD={baseTotalUSD}
+            baseTotalBS={baseTotalBS}
             totalBS={totalBS}
             taxUSD={taxUSD}
             taxLabel={taxLabel}

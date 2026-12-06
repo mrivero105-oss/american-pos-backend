@@ -548,9 +548,10 @@ export default function MobileInventoryView({
       const prodId = String(found.id);
       const currentTheoretical = Number(found.stockQuantity ?? found.stock ?? 0);
       setAuditCounts((prev) => {
-        const currentCount = prev[prodId] !== undefined ? Number(prev[prodId]) : currentTheoretical;
+        // Conteo físico ciego real: inicia siempre desde 0 (1er escaneo = 1), nunca desde el stock teórico
+        const currentCount = prev[prodId] !== undefined ? Number(prev[prodId]) : 0;
         const nextCount = currentCount + 1;
-        showToast?.(`+1 ${found.name || found.nombre} (Contado: ${nextCount})`);
+        showToast?.(`+1 ${found.name || found.nombre} (Contado: ${nextCount} | Teórico: ${currentTheoretical})`);
         return {
           ...prev,
           [prodId]: nextCount
@@ -604,6 +605,7 @@ export default function MobileInventoryView({
 
     setIsApplyingAudit(true);
     let successCount = 0;
+    const rejectedItems = [];
 
     for (const id of changedProducts) {
       const prod = products.find(p => String(p.id) === String(id));
@@ -636,7 +638,9 @@ export default function MobileInventoryView({
       } catch (err) {
         const httpStatus = err?.response?.status;
         if (httpStatus && httpStatus >= 400 && httpStatus < 500) {
-          console.warn('[MobileInventoryView] Conteo rechazado por servidor:', err?.response?.data?.error || err?.message);
+          const reason = err?.response?.data?.error || err?.response?.data?.message || `HTTP ${httpStatus}`;
+          console.warn('[MobileInventoryView] Conteo rechazado por servidor:', reason);
+          rejectedItems.push({ id: String(id), name: prod.name || prod.nombre || id, reason });
           continue;
         }
         console.warn('[MobileInventoryView] Error de red en conteo físico, encolando:', err?.message || err);
@@ -651,27 +655,41 @@ export default function MobileInventoryView({
             createdAt: countedAtIso
           });
           successCount++;
-        } catch (caughtErr) { console.warn('[MobileInventoryView] Error encolando operación en syncQueue:', caughtErr?.message || caughtErr); }
+        } catch (caughtErr) {
+          console.warn('[MobileInventoryView] Error encolando operación en syncQueue:', caughtErr?.message || caughtErr);
+          rejectedItems.push({ id: String(id), name: prod.name || prod.nombre || id, reason: 'Error guardando en cola local' });
+          continue;
+        }
       }
 
       try {
         await primaryDb.put('products', updatedProd);
-        if (localDb && localDb.products) {
-          await localDb.products.put(updatedProd);
-        }
-      } catch (caughtErr) { console.warn('[MobileInventoryView] Error en almacenamiento local IndexedDB:', caughtErr?.message || caughtErr); }
+      } catch (caughtErr) { console.warn('[MobileInventoryView] Error en almacenamiento local:', caughtErr?.message || caughtErr); }
 
       onProductUpdated?.(updatedProd);
     }
 
-    if (lanSyncService && lanSyncService.socket) {
+    if (lanSyncService && lanSyncService.socket && successCount > 0) {
       lanSyncService.socket.emit('inventory_changed');
     }
 
     setIsApplyingAudit(false);
+    if (rejectedItems.length > 0) {
+      const rejectedIdSet = new Set(rejectedItems.map((r) => r.id));
+      setAuditCounts((prev) => {
+        const remaining = {};
+        Object.keys(prev).forEach((k) => {
+          if (rejectedIdSet.has(String(k))) remaining[k] = prev[k];
+        });
+        return remaining;
+      });
+      showToast?.(`⚠️ Aplicados: ${successCount} | Rechazados: ${rejectedItems.length} (${rejectedItems[0].name}: ${rejectedItems[0].reason})`);
+      return;
+    }
+
     setIsAuditMode(false);
     setAuditCounts({});
-    showToast?.(`✅ Conteo físico aplicado con éxito a ${successCount} productos`);
+    showToast?.(`✅ Conteo físico aplicado con éxito a ${successCount} producto(s)`);
   };
 
   return (

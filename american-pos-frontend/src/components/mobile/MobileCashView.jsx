@@ -28,47 +28,14 @@ import { useMobileKeyboardViewport } from '../../hooks/useMobileKeyboardViewport
 import { useOfflineQueueCounts } from '../../hooks/useOfflineQueueCounts';
 import { getMobileRegisterId, getActiveMobileRegisterId } from '../../utils/terminalIdentity';
 import { getSynchronizedIsoNow, getActiveServerFingerprint } from '../../utils/mobileResilience';
+import { isDollarOnlyCountry } from '../../utils/format';
+import {
+  extractNetSalePaymentParts,
+  isCancelledSale
+} from '../../domain/paymentAccounting';
 
 const PRIVILEGED_CASH_ROLES = new Set(['admin', 'superadmin', 'owner', 'dueño', 'dueno', 'master', 'supervisor']);
 const isPrivilegedCashRole = (userObj) => PRIVILEGED_CASH_ROLES.has(String(userObj?.role || '').trim().toLowerCase());
-
-// Helper para normalizar el nombre del método de pago proveniente de la base de datos
-const normalizePaymentMethod = (rawMethod) => {
-  if (!rawMethod) return 'Otros';
-  const str = String(rawMethod).toLowerCase().trim();
-  
-  if (str.includes('binance') || str.includes('usdt')) {
-    return 'Binance USDT';
-  }
-  if (str.includes('cash_eur') || str.includes('euro') || str.includes('_eur') || str === 'eur') {
-    return 'Efectivo EUR';
-  }
-  if (str.includes('pago_movil') || str.includes('pagomovil') || str.includes('movil') || str.includes('pm')) {
-    return 'Pago Móvil';
-  }
-  if (str.includes('cash_bs') || str.includes('efectivo_bs') || str.includes('bolivares') || str.includes('bs')) {
-    return 'Efectivo Bs';
-  }
-  if (str.includes('cash_usd') || str.includes('efectivo_usd') || str.includes('dolares') || str.includes('usd') || str === 'cash' || str === 'efectivo') {
-    return 'Efectivo USD';
-  }
-  if (str.includes('debit') || str.includes('debito') || str.includes('tarjeta') || str.includes('card') || str.includes('punto')) {
-    return 'Tarjeta';
-  }
-  if (str.includes('zelle')) {
-    return 'Zelle';
-  }
-  if (str.includes('transfer') || str.includes('transf')) {
-    return 'Transferencia';
-  }
-  if (str.includes('credit') || str.includes('credito') || str.includes('fiado')) {
-    return 'Crédito';
-  }
-  if (str.includes('mix') || str.includes('split') || str.includes('multiple')) {
-    return 'Mixto';
-  }
-  return 'Otros';
-};
 
 // Helper para obtener icono y paleta visual por método de pago
 const getMethodMeta = (methodName) => {
@@ -222,11 +189,27 @@ export default function MobileCashView({
     }
   }, [terminalRegisterId]);
 
+  const [offlineCashExpenses, setOfflineCashExpenses] = useState([]);
+  const isDollarCountry = isDollarOnlyCountry(typeof localStorage !== 'undefined' ? localStorage.getItem('pos_country') : null);
+
+  const loadOfflineCashExpenses = useCallback(async () => {
+    try {
+      const list = await primaryDb.getAll('expenses').catch(() => []);
+      const pending = (Array.isArray(list) ? list : []).filter(
+        (e) => e && (e.status === 'pending_sync' || String(e.id || '').startsWith('exp_'))
+      );
+      setOfflineCashExpenses(pending);
+    } catch {
+      setOfflineCashExpenses([]);
+    }
+  }, []);
+
   useEffect(() => {
     fetchCurrentShift();
-  }, [fetchCurrentShift]);
+    loadOfflineCashExpenses();
+  }, [fetchCurrentShift, loadOfflineCashExpenses]);
 
-  // Desglose financiero por método de pago de las ventas del turno
+  // Desglose financiero por método de pago de las ventas del turno (neto de vueltos)
   const metrics = useMemo(() => {
     let totalUSD = 0;
     let totalBS = 0;
@@ -253,18 +236,17 @@ export default function MobileCashView({
 
     const shiftSales = isOpen && shiftStartTime > 0
       ? (sales || []).filter(s => {
-          if (!s) return false;
-          // Ignorar ventas canceladas o reembolsadas para no distorsionar el efectivo teórico ni generar falsos faltantes
-          if (s.status === 'cancelled' || s.status === 'refunded') return false;
+          if (!s || isCancelledSale(s)) return false;
           // Si tiene asignado explícitamente el ID de este turno
           if (s.cashShiftId && String(s.cashShiftId) === String(currentShift.id)) return true;
           if (s.shiftId && String(s.shiftId) === String(currentShift.id)) return true;
           // Si la venta pertenece explícitamente a OTRO turno o a OTRA caja/PC, excluirla del arqueo de este teléfono
-          if (s.cashShiftId && String(s.cashShiftId) !== String(currentShift.id)) return false;
+          if ((s.cashShiftId && String(s.cashShiftId) !== String(currentShift.id)) ||
+              (s.shiftId && String(s.shiftId) !== String(currentShift.id))) {
+            return false;
+          }
           if (s.registerId && activeShiftRegId && String(s.registerId).trim() !== activeShiftRegId) return false;
-          // Ventas pendientes offline en este dispositivo siempre pertenecen a la sesión activa
-          if (s.isOffline || s.status === 'pending_sync') return true;
-          // Fallback retrocompatible: misma caja y fecha posterior a apertura (con 30s de margen de reloj)
+          // Solo incluir ventas sin shiftId (incluidas offline) si ocurrieron dentro de la ventana temporal de ESTE turno
           const sTime = new Date(s.date || s.createdAt || s.timestamp || 0).getTime();
           if (isNaN(sTime) || sTime === 0) return false;
           return sTime >= (shiftStartTime - 30000);
@@ -281,50 +263,13 @@ export default function MobileCashView({
         offlineCount++;
       }
 
-      // Procesar métodos múltiples si la venta fue dividida (Split Payment)
-      let splitMethods = null;
-      if (Array.isArray(s.paymentMethods)) {
-        splitMethods = s.paymentMethods;
-      } else if (typeof s.paymentMethods === 'string' && s.paymentMethods.trim().startsWith('[')) {
-        try { splitMethods = JSON.parse(s.paymentMethods); } catch (caughtErr) { console.warn('[MobileCashView] Error parseando JSON local:', caughtErr?.message || caughtErr); }
-      }
-
-      if (splitMethods && splitMethods.length > 0) {
-        splitMethods.forEach(part => {
-          const partKey = normalizePaymentMethod(part.method || part.type || part.name || part.paymentMethod);
-          const pCurrency = String(part.currency || '').toUpperCase();
-          const isVes = pCurrency === 'VES' || pCurrency === 'BS' || partKey === 'Efectivo Bs' || partKey === 'Pago Móvil';
-          const saleRate = Number(s.exchangeRate) || safeExchangeRate;
-          const pAmt = part.appliedAmount !== undefined && part.appliedAmount !== null && Number.isFinite(Number(part.appliedAmount))
-            ? Number(part.appliedAmount)
-            : Number(part.amount || 0);
-          const pUsd = part.appliedAmountUsd !== undefined && part.appliedAmountUsd !== null && Number.isFinite(Number(part.appliedAmountUsd))
-            ? Number(part.appliedAmountUsd)
-            : Number(part.convertedAmountUsd || part.amountUSD || (isVes ? pAmt / saleRate : pAmt));
-          const pBs = Number(part.convertedAmountBs || part.amountBS || (isVes ? pAmt : pUsd * saleRate));
-
-          if (methods[partKey]) {
-            methods[partKey].count++;
-            methods[partKey].usd += pUsd;
-            methods[partKey].bs += pBs;
-          } else {
-            methods['Otros'].count++;
-            methods['Otros'].usd += pUsd;
-            methods['Otros'].bs += pBs;
-          }
-        });
-      } else {
-        const mKey = normalizePaymentMethod(s.method || s.paymentMethod);
-        if (methods[mKey]) {
-          methods[mKey].count++;
-          methods[mKey].usd += u;
-          methods[mKey].bs += b;
-        } else {
-          methods['Otros'].count++;
-          methods['Otros'].usd += u;
-          methods['Otros'].bs += b;
-        }
-      }
+      const netParts = extractNetSalePaymentParts(s, safeExchangeRate, isDollarCountry);
+      netParts.forEach((part) => {
+        const key = methods[part.label] ? part.label : 'Otros';
+        methods[key].count++;
+        methods[key].usd += part.usd;
+        methods[key].bs += part.bs;
+      });
     });
 
     const hasBreakdown = currentShift?.initialBreakdown && typeof currentShift.initialBreakdown === 'object';
@@ -370,6 +315,27 @@ export default function MobileCashView({
       });
     }
 
+    // Descontar egresos en efectivo registrados offline durante este turno que aún no están en currentShift.movements
+    if (isOpen && shiftStartTime > 0 && Array.isArray(offlineCashExpenses) && offlineCashExpenses.length > 0) {
+      const existingMovIds = new Set((Array.isArray(movements) ? movements : []).map((m) => String(m?.id || '')));
+      offlineCashExpenses.forEach((exp) => {
+        if (!exp || existingMovIds.has(String(exp.id || ''))) return;
+        const expTime = new Date(exp.date || exp.createdAt || 0).getTime();
+        if (!Number.isFinite(expTime) || expTime < (shiftStartTime - 30000)) return;
+        const pm = String(exp.paymentMethod || exp.method || '').toLowerCase();
+        const isDigital = pm.includes('movil') || pm.includes('zelle') || pm.includes('tarjeta') || pm.includes('card') || pm.includes('transf') || pm.includes('debit') || pm.includes('binance');
+        if (isDigital) return;
+        const isVes = exp.currency === 'VES' || exp.currency === 'BS' || pm.includes('bs');
+        const amt = Number(exp.amount || 0);
+        if (!Number.isFinite(amt) || amt <= 0) return;
+        if (isVes) {
+          movementsBs -= amt;
+        } else {
+          movementsUsd -= Number(exp.amountUsd ?? amt);
+        }
+      });
+    }
+
     const cashUsdCollected = methods['Efectivo USD'].usd;
     const cashBsCollected = methods['Efectivo Bs'].bs;
     const theoreticalCashUsd = Math.max(0, initialUsd + cashUsdCollected + movementsUsd);
@@ -386,7 +352,7 @@ export default function MobileCashView({
       theoreticalCashUsd,
       theoreticalCashBs
     };
-  }, [sales, safeExchangeRate, currentShift, terminalRegisterId]);
+  }, [sales, safeExchangeRate, currentShift, terminalRegisterId, offlineCashExpenses, isDollarCountry]);
 
   // Manejador: Abrir Turno de Caja
   const handleOpenShift = async (e) => {
@@ -690,13 +656,15 @@ export default function MobileCashView({
       .filter(([mName]) => mName !== 'Efectivo USD' && mName !== 'Efectivo Bs')
       .forEach(([mName, data]) => {
         let canon = 'otros';
-        if (mName === 'Pago Móvil') canon = 'pago_movil';
+        if (mName === 'Efectivo EUR') canon = 'cash_eur';
+        else if (mName === 'Binance USDT') canon = 'binance_usdt';
+        else if (mName === 'Pago Móvil') canon = 'pago_movil';
         else if (mName === 'Tarjeta') canon = 'debit';
         else if (mName === 'Zelle') canon = 'zelle';
         else if (mName === 'Transferencia') canon = 'transfer';
         else if (mName === 'Crédito') canon = 'fiado';
         else if (mName === 'Mixto') canon = 'mixto';
-        const isVes = mName === 'Pago Móvil' || mName === 'Tarjeta';
+        const isVes = !isDollarCountry && (mName === 'Pago Móvil' || mName === 'Tarjeta');
         const val = isVes ? data.bs : data.usd;
         finalBreakdown[canon] = Number(((finalBreakdown[canon] || 0) + val).toFixed(2));
       });
@@ -714,13 +682,20 @@ export default function MobileCashView({
       differenceBs: diffBS
     };
 
-    // Tolerancia alineada con CashReconciliationService (por defecto $1.0 USD)
+    // Tolerancia alineada con CashReconciliationService (por defecto $1.0 USD y su equivalente exacto en Bs)
     const configuredTolerance = Number(businessInfo?.cashDifferenceToleranceUsd ?? 1);
     const toleranceUsd = Number.isFinite(configuredTolerance) && configuredTolerance >= 0 ? configuredTolerance : 1;
-    if (Math.abs(diffUSD) > toleranceUsd && !isPrivileged) {
+    const toleranceBs = Number((toleranceUsd * safeExchangeRate).toFixed(2));
+    const hasUsdDiscrepancy = Math.abs(diffUSD) > toleranceUsd;
+    const hasBsDiscrepancy = !isDollarCountry && Math.abs(diffBS) > toleranceBs;
+
+    if ((hasUsdDiscrepancy || hasBsDiscrepancy) && !isPrivileged) {
+      const reasons = [];
+      if (hasUsdDiscrepancy) reasons.push(`$${diffUSD.toFixed(2)} USD (tol. $${toleranceUsd.toFixed(2)})`);
+      if (hasBsDiscrepancy) reasons.push(`Bs. ${diffBS.toFixed(2)} (tol. Bs. ${toleranceBs.toFixed(2)})`);
       setSupervisorAuthRequest({
         title: 'Autorizar Cierre con Diferencia',
-        reason: `Discrepancia detectada: $${diffUSD.toFixed(2)} USD (tolerancia $${toleranceUsd.toFixed(2)})`,
+        reason: `Discrepancia detectada: ${reasons.join(' | ')}`,
         actionType: 'cash_discrepancy',
         referenceId: String(currentShift?.id || activeRegId),
         onAuthorized: (approvalData) => executeCloseShift({

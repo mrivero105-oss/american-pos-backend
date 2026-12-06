@@ -41,11 +41,16 @@ router.post('/public-sync', require('../middleware/auth').verifyToken, async (re
                     saleData.id = String(saleData.id);
                     if (saleData.customerId) saleData.customerId = String(saleData.customerId);
                     if (saleData.items) {
-                        saleData.items = saleData.items.map(item => ({
-                            ...item,
-                            id: String(item.id),
-                            productId: item.productId ? String(item.productId) : String(item.id)
-                        }));
+                        saleData.items = saleData.items.map(item => {
+                            const resolvedId = item.id !== undefined && item.id !== null && String(item.id).trim() !== ''
+                                ? String(item.id)
+                                : String(item.productId || '');
+                            return {
+                                ...item,
+                                id: resolvedId,
+                                productId: item.productId ? String(item.productId) : resolvedId
+                            };
+                        });
                     }
 
                     const saleId = saleData.id;

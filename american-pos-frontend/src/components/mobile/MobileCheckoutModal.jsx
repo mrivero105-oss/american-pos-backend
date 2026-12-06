@@ -13,6 +13,7 @@ export default function MobileCheckoutModal({
   setDocumentType,
   totalUSD,
   baseTotalUSD = null,
+  baseTotalBS = null,
   totalBS,
   taxUSD,
   taxLabel = 'IVA',
@@ -592,31 +593,37 @@ export default function MobileCheckoutModal({
                             </div>
                           </div>
 
-                          {/* Chips en Bolívares */}
-                          {!isDollarCountry && (
+                          {/* Chips en Bolívares — SIEMPRE sobre monto base sin IGTF */}
+                          {!isDollarCountry && (() => {
+                            const exactBaseBs = Number.isFinite(Number(baseTotalBS)) && Number(baseTotalBS) > 0
+                              ? Number(baseTotalBS)
+                              : (baseTotalUSD !== null && baseTotalUSD !== undefined && Number(exchangeRate) > 0
+                                  ? VortexMathEngine.round(VortexMathEngine.multiply(Number(baseTotalUSD), Number(exchangeRate)), 2)
+                                  : Number(totalBS || 0));
+                            const exactBaseBsStr = exactBaseBs.toFixed(2);
+                            return (
                             <div className="space-y-1 pt-0.5">
                               <span className="text-[9px] font-black text-amber-600 dark:text-amber-400 uppercase tracking-wider block">Pago en Bolívares (Bs):</span>
                               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-                                {/* Exacto Bs */}
+                                {/* Exacto Bs (sin IGTF) */}
                                 <button
                                   type="button"
                                   onClick={() => {
                                     triggerHaptic(12);
                                     playScanSound();
-                                    if (selectedMethod === 'Efectivo USD' || selectedMethod === 'Zelle' || selectedMethod === 'Mixto') {
+                                    if (selectedMethod === 'Efectivo USD' || selectedMethod === 'Zelle' || selectedMethod === 'Mixto' || selectedMethod === 'Efectivo EUR' || selectedMethod === 'Binance USDT') {
                                       handleSelectPaymentMethod('Efectivo Bs');
-                                    } else {
-                                      setAmountPaidBS(totalBS.toFixed(2));
-                                      setAmountPaidUSD('');
                                     }
+                                    setAmountPaidBS(exactBaseBsStr);
+                                    setAmountPaidUSD('');
                                   }}
                                   className={`px-2.5 py-1 rounded-xl text-xs font-black shrink-0 cursor-pointer active:scale-95 transition-colors ${
-                                    amountPaidBS === totalBS.toFixed(2) && !amountPaidUSD
+                                    amountPaidBS === exactBaseBsStr && !amountPaidUSD
                                       ? 'bg-amber-500 text-slate-950 shadow-sm'
                                       : 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30'
                                   }`}
                                 >
-                                  🇻🇪 Exacto Bs ({totalBS.toFixed(2)})
+                                  🇻🇪 Exacto Bs ({exactBaseBsStr})
                                 </button>
 
                                 {[100, 200, 500, 1000].map(bsVal => (
@@ -645,7 +652,8 @@ export default function MobileCheckoutModal({
                                 ))}
                               </div>
                             </div>
-                          )}
+                            );
+                          })()}
                         </div>
 
                         {/* Montos Recibidos Manuales */}
