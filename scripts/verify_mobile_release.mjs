@@ -12,6 +12,8 @@ const FRONTEND = path.join(ROOT, 'american-pos-frontend');
 const BACKEND_PUBLIC = path.join(ROOT, 'american-pos-backend', 'public');
 const DIST_MOBILE = path.join(FRONTEND, 'dist-mobile');
 const APK_PATH = path.join(ROOT, 'dist_installers', 'Isaac-POS-Mobile.apk');
+const AAB_PATH = path.join(ROOT, 'dist_installers', 'Isaac-POS-Mobile.aab');
+const LEGACY_PRE_FLAVOR_APK = path.join(FRONTEND, 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
 const LOCAL_OTA_DIR = process.env.LOCALAPPDATA
   ? path.join(process.env.LOCALAPPDATA, 'Programs', 'Isaac POS', 'resources', 'mobile-ota')
   : '';
@@ -20,10 +22,44 @@ const require = createRequire(import.meta.url);
 const AdmZip = require(path.join(FRONTEND, 'node_modules', 'adm-zip'));
 
 const SKIP_BUILD_CHECKS = process.argv.includes('--artifacts-only');
+const SKIP_AAB_CHECKS = process.argv.includes('--skip-aab');
 const MAX_APK_MB = Number(process.env.MOBILE_MAX_APK_MB || 16);
+const MAX_AAB_MB = Number(process.env.MOBILE_MAX_AAB_MB || 18);
 const MAX_OTA_MB = Number(process.env.MOBILE_MAX_OTA_MB || 3.8);
 // Incluye el chunk diferido (React.lazy) de CatalogImporter.jsx completo (~171 KB, 43 KB gzip) para paridad 1:1 con escritorio y escáner de impresora
 const MAX_DIST_MOBILE_MB = Number(process.env.MOBILE_MAX_DIST_MB || 2.45);
+
+function findJdk21Home() {
+  if (process.env.JAVA_HOME && fs.existsSync(path.join(process.env.JAVA_HOME, 'bin'))) {
+    return process.env.JAVA_HOME;
+  }
+  if (process.platform === 'win32') {
+    const roots = ['C:\\Program Files\\Eclipse Adoptium', 'C:\\Program Files\\Java', 'C:\\Program Files\\Microsoft'];
+    for (const root of roots) {
+      if (!fs.existsSync(root)) continue;
+      const matches = fs.readdirSync(root).filter((d) => /^jdk-21/i.test(d)).sort().reverse();
+      for (const match of matches) {
+        const candidate = path.join(root, match);
+        if (fs.existsSync(path.join(candidate, 'bin', 'java.exe'))) return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function findJarSigner(javaHome) {
+  const candidates = [];
+  if (javaHome) {
+    candidates.push(path.join(javaHome, 'bin', process.platform === 'win32' ? 'jarsigner.exe' : 'jarsigner'));
+  }
+  if (process.env.JAVA_HOME) {
+    candidates.push(path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'jarsigner.exe' : 'jarsigner'));
+  }
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
 
 function readGradleVersionCode() {
   const gradleSrc = fs.readFileSync(path.join(FRONTEND, 'android', 'app', 'build.gradle'), 'utf8');
@@ -137,34 +173,31 @@ function findApkSigner() {
 }
 
 async function main() {
-  console.log('=== ISAAC POS MOBILE RELEASE GATE (8 COMPUERTAS) ===\n');
+  console.log('=== ISAAC POS MOBILE RELEASE GATE (10 COMPUERTAS — DUAL FLAVOR) ===\n');
+  const detectedJavaHome = findJdk21Home();
 
   // Gate 1: ESLint strict
   if (!SKIP_BUILD_CHECKS) {
     try {
       runShell('npx', ['eslint', '.', '--max-warnings=0'], FRONTEND);
-      pass('Gate 1/8 ESLint', '0 errores, 0 warnings');
+      pass('Gate 1/10 ESLint', '0 errores, 0 warnings');
     } catch (err) {
-      fail('Gate 1/8 ESLint', err.message);
+      fail('Gate 1/10 ESLint', err.message);
     }
 
     // Gate 2: Vitest unit tests
     try {
       const out = runShell('npm', ['run', 'test:unit'], FRONTEND);
       const m = out.match(/Tests\s+([^\n]+)/);
-      pass('Gate 2/8 Vitest', m ? m[1].trim() : 'Suite PASS');
+      pass('Gate 2/10 Vitest', m ? m[1].trim() : 'Suite PASS');
     } catch (err) {
-      fail('Gate 2/8 Vitest', err.message);
+      fail('Gate 2/10 Vitest', err.message);
     }
 
     // Gate 3: Gradle JUnit + Lint Release (JDK 21 multiplataforma)
     try {
-      const winJdk21 = 'C:\\Program Files\\Eclipse Adoptium\\jdk-21.0.13.10002-hotspot';
-      const javaHome = (process.platform === 'win32' && fs.existsSync(winJdk21))
-        ? winJdk21
-        : process.env.JAVA_HOME;
-      const envPatch = javaHome
-        ? { JAVA_HOME: javaHome, PATH: `${path.join(javaHome, 'bin')}${path.delimiter}${process.env.PATH || ''}` }
+      const envPatch = detectedJavaHome
+        ? { JAVA_HOME: detectedJavaHome, PATH: `${path.join(detectedJavaHome, 'bin')}${path.delimiter}${process.env.PATH || ''}` }
         : {};
       const gradleCmd = process.platform === 'win32' ? '.\\gradlew.bat' : './gradlew';
       runShell(
@@ -173,12 +206,12 @@ async function main() {
         path.join(FRONTEND, 'android'),
         envPatch
       );
-      pass('Gate 3/8 Gradle JUnit + Lint (Dual Flavor)', 'BUILD SUCCESSFUL (playStore + enterpriseDirect, 0 errores Lint)');
+      pass('Gate 3/10 Gradle JUnit + Lint (Dual Flavor)', 'BUILD SUCCESSFUL (playStore + enterpriseDirect, 0 errores Lint)');
     } catch (err) {
-      fail('Gate 3/8 Gradle JUnit + Lint (Dual Flavor)', err.message);
+      fail('Gate 3/10 Gradle JUnit + Lint (Dual Flavor)', err.message);
     }
   } else {
-    pass('Gate 1-3/8 (modo --artifacts-only)', 'Omitidos en modo validación rápida de artefactos');
+    pass('Gate 1-3/10 (modo --artifacts-only)', 'Omitidos en modo validación rápida de artefactos');
   }
 
   // Gate 4: capacitor.config.json sincronizado en ambos flavors (enterpriseDirect y playStore)
@@ -199,9 +232,9 @@ async function main() {
     ) {
       throw new Error(`Configuración playStore insegura en playStore/assets/capacitor.config.json: ${JSON.stringify(playCfg)}`);
     }
-    pass('Gate 4/8 Capacitor Config (Dual Flavor)', 'enterpriseDirect (LAN) + playStore (HTTPS estricto) verificados');
+    pass('Gate 4/10 Capacitor Config (Dual Flavor)', 'enterpriseDirect (LAN) + playStore (HTTPS estricto) verificados');
   } catch (err) {
-    fail('Gate 4/8 Capacitor Config (Dual Flavor)', err.message);
+    fail('Gate 4/10 Capacitor Config (Dual Flavor)', err.message);
   }
 
   // Gate 5: Alineación 16 KB ELF64 en arm64-v8a dentro del APK
@@ -217,9 +250,9 @@ async function main() {
     if (badLibs.length > 0) {
       throw new Error(`Librerías sin alineación 16 KB: ${badLibs.join(', ')}`);
     }
-    pass('Gate 5/8 ELF64 16 KB', `${arm64Libs.length}/${arm64Libs.length} librerías arm64-v8a alineadas a >=16 KB`);
+    pass('Gate 5/10 ELF64 16 KB (APK)', `${arm64Libs.length}/${arm64Libs.length} librerías arm64-v8a alineadas a >=16 KB`);
   } catch (err) {
-    fail('Gate 5/8 ELF64 16 KB', err.message);
+    fail('Gate 5/10 ELF64 16 KB (APK)', err.message);
   }
 
   // Gate 6: Paridad estricta VITE_MOBILE_BUILD_VERSION === version.json.version === APK assets/public/version.json + Contrato v2
@@ -255,9 +288,9 @@ async function main() {
         throw new Error(`Desfase con PC local: local=${localManifest.version} vs build=${marker.version}`);
       }
     }
-    pass('Gate 6/8 Paridad Build/OTA/APK + Contrato v2', `v${marker.version} | minAPK=${backendManifest.minApkVersionCode} | apiMajor=${backendManifest.apiMajor} | APK interno sincronizado`);
+    pass('Gate 6/10 Paridad Build/OTA/APK + Contrato v2', `v${marker.version} | minAPK=${backendManifest.minApkVersionCode} | apiMajor=${backendManifest.apiMajor} | APK interno sincronizado`);
   } catch (err) {
-    fail('Gate 6/8 Paridad Build/OTA/APK + Contrato v2', err.message);
+    fail('Gate 6/10 Paridad Build/OTA/APK + Contrato v2', err.message);
   }
 
   // Gate 7: Firma RSA-SHA256 (ZIP + Manifiesto v1 + Contrato v2) y firma APK v2+v3 con apksigner
@@ -294,9 +327,9 @@ async function main() {
     } else {
       execFileSync(apksigner, ['verify', '--print-certs', APK_PATH], { stdio: 'pipe' });
     }
-    pass('Gate 7/8 Criptografía OTA v2 + APK', `RSA-SHA256 (ZIP + v1 + v2) verificado en ${dirsToVerify.length} destino(s) y apksigner OK`);
+    pass('Gate 7/10 Criptografía OTA v2 + APK', `RSA-SHA256 (ZIP + v1 + v2) verificado en ${dirsToVerify.length} destino(s) y apksigner OK`);
   } catch (err) {
-    fail('Gate 7/8 Criptografía OTA v2 + APK', err.message);
+    fail('Gate 7/10 Criptografía OTA v2 + APK', err.message);
   }
 
   // Gate 8: Presupuesto de tamaño (APK, OTA, dist-mobile), preload limpio y archivo mapping.txt R8
@@ -325,9 +358,81 @@ async function main() {
     if (!hasMapping) {
       throw new Error(`Falta mapping.txt R8 archivado en ${mappingPath}`);
     }
-    pass('Gate 8/8 Presupuesto, Preload & R8 Mapping', `APK=${apkMB.toFixed(2)} MB | OTA=${otaMB.toFixed(2)} MB | dist-mobile=${distMobileMB.toFixed(2)} MB | mapping-v${vCode}.txt OK`);
+    pass('Gate 8/10 Presupuesto, Preload & R8 Mapping (enterpriseDirect)', `APK=${apkMB.toFixed(2)} MB | OTA=${otaMB.toFixed(2)} MB | dist-mobile=${distMobileMB.toFixed(2)} MB | mapping-v${vCode}.txt OK`);
   } catch (err) {
-    fail('Gate 8/8 Presupuesto, Preload & R8 Mapping', err.message);
+    fail('Gate 8/10 Presupuesto, Preload & R8 Mapping (enterpriseDirect)', err.message);
+  }
+
+  // Gate 9: Validación integral del AAB Play Store (16 KB ELF64, paridad version.json, firma y mapping-playStore)
+  if (!SKIP_AAB_CHECKS) {
+    try {
+      if (!fs.existsSync(AAB_PATH)) {
+        throw new Error(`Falta AAB de Play Store en ${AAB_PATH}. Compila :app:bundlePlayStoreRelease.`);
+      }
+      const aabMB = fs.statSync(AAB_PATH).size / 1048576;
+      if (aabMB > MAX_AAB_MB) {
+        throw new Error(`AAB excede presupuesto: ${aabMB.toFixed(2)} MB > ${MAX_AAB_MB} MB`);
+      }
+      const aabZip = new AdmZip(AAB_PATH);
+      const aabEntries = aabZip.getEntries();
+      const arm64AabLibs = aabEntries.filter((e) => e.entryName.startsWith('base/lib/arm64-v8a/') && e.entryName.endsWith('.so'));
+      const badAabLibs = [];
+      for (const entry of arm64AabLibs) {
+        const check = checkElf16KbAlignment(entry.getData());
+        if (!check.ok) badAabLibs.push(`${entry.entryName} (${check.reason})`);
+      }
+      if (badAabLibs.length > 0) {
+        throw new Error(`AAB librerías sin alineación 16 KB: ${badAabLibs.join(', ')}`);
+      }
+      const backendManifest = JSON.parse(fs.readFileSync(path.join(BACKEND_PUBLIC, 'version.json'), 'utf8'));
+      const aabVerEntry = aabZip.getEntry('base/assets/public/version.json');
+      if (!aabVerEntry) {
+        throw new Error('Falta base/assets/public/version.json dentro del AAB');
+      }
+      const aabManifest = JSON.parse(aabVerEntry.getData().toString('utf8'));
+      if (aabManifest.version !== backendManifest.version || aabManifest.checksum !== backendManifest.checksum) {
+        throw new Error(`Desfase AAB vs backend: aab=${aabManifest.version}/${aabManifest.checksum?.slice(0, 8)} vs backend=${backendManifest.version}/${backendManifest.checksum?.slice(0, 8)}`);
+      }
+      const hasSigEntry = aabEntries.some((e) => /^META-INF\/.+\.(RSA|EC|DSA)$/i.test(e.entryName));
+      if (!hasSigEntry) {
+        throw new Error('AAB sin firma criptográfica en META-INF');
+      }
+      const jarsigner = findJarSigner(detectedJavaHome);
+      if (jarsigner) {
+        const res = spawnSync(jarsigner, ['-verify', AAB_PATH], { stdio: 'pipe', encoding: 'utf8' });
+        if (res.status !== 0) {
+          throw new Error(`jarsigner -verify falló sobre AAB: ${(res.stderr || res.stdout || '').trim()}`);
+        }
+      }
+      const vCode = readGradleVersionCode();
+      const playMappingPath = path.join(ROOT, 'dist_installers', 'mappings', `mapping-playStore-v${vCode}.txt`);
+      if (!fs.existsSync(playMappingPath)) {
+        throw new Error(`Falta mapping-playStore-v${vCode}.txt en ${playMappingPath}`);
+      }
+      pass('Gate 9/10 Play Store AAB + 16 KB + Firma + R8 Mapping', `AAB=${aabMB.toFixed(2)} MB | ${arm64AabLibs.length}/${arm64AabLibs.length} ELF64 >=16 KB | v${aabManifest.version} | mapping-playStore-v${vCode}.txt OK`);
+    } catch (err) {
+      fail('Gate 9/10 Play Store AAB + 16 KB + Firma + R8 Mapping', err.message);
+    }
+  } else {
+    pass('Gate 9/10 Play Store AAB (--skip-aab)', 'Omitido explícitamente por bandera --skip-aab');
+  }
+
+  // Gate 10: Higiene de artefactos (sin APK pre-flavors residual, sin .map/.apk en dist.zip)
+  try {
+    if (fs.existsSync(LEGACY_PRE_FLAVOR_APK)) {
+      throw new Error(`Existe APK residual pre-flavors obsoleto en ${LEGACY_PRE_FLAVOR_APK}; elimínalo para impedir sobrescrituras accidentales`);
+    }
+    const otaZip = new AdmZip(path.join(BACKEND_PUBLIC, 'dist.zip'));
+    const badZipEntries = otaZip
+      .getEntries()
+      .map((e) => e.entryName)
+      .filter((name) => /\.(map|apk)$/i.test(name) || /(^|\/)(version|version-canary)\.json$/i.test(name));
+    if (badZipEntries.length > 0) {
+      throw new Error(`dist.zip contiene archivos prohibidos: ${badZipEntries.join(', ')}`);
+    }
+    pass('Gate 10/10 Higiene OTA & Pre-Flavors', 'Sin APK pre-flavors residual; dist.zip libre de .map/.apk/version.json');
+  } catch (err) {
+    fail('Gate 10/10 Higiene OTA & Pre-Flavors', err.message);
   }
 
   const failed = results.filter((r) => r.status === 'FAIL');

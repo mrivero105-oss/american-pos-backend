@@ -81,7 +81,14 @@ function collectDeterministicFiles(rootDir, currentDir = rootDir, acc = []) {
     } else if (entry.isFile()) {
       const lower = relPosix.toLowerCase();
       const base = path.basename(lower);
-      if (!lower.endsWith('.apk') && base !== 'version.json' && base !== 'version-canary.json' && base !== '.build-version') {
+      if (
+        !lower.endsWith('.apk') &&
+        !lower.endsWith('.map') &&
+        base !== 'sw.js' &&
+        base !== 'version.json' &&
+        base !== 'version-canary.json' &&
+        base !== '.build-version'
+      ) {
         acc.push({ absPath, relPosix });
       }
     }
@@ -144,8 +151,8 @@ const versionPayload = {
   apkUrl: '/Isaac-POS-Mobile.apk'
 };
 
-// Guardar version.json en dist-mobile (fuera del dist.zip) para referencia del APK nativo
-fs.writeFileSync(path.join(srcDir, 'version.json'), JSON.stringify(versionPayload, null, 2), 'utf8');
+// Guardar manifiesto en dist-mobile (fuera del dist.zip) sin pisar version.json estable cuando se compila canary
+fs.writeFileSync(path.join(srcDir, manifestFileName), JSON.stringify(versionPayload, null, 2), 'utf8');
 
 console.log(
   `[MOBILE OTA SYNC] Paquete OTA móvil listo: v${fullVersion} [${otaChannel}] (${(zipBuffer.length / (1024 * 1024)).toFixed(2)} MB) | minAPK=${minApkVersionCode} | apiMajor=${apiMajor} | SHA-256: ${checksum.slice(0, 12)}... | Firmado RSA-SHA256 v2: ${otaManifestSignatureV2 ? 'SÍ' : 'NO'}`
@@ -157,7 +164,7 @@ const targetDirs = [
   ...(process.env.ISAAC_EXTRA_PUBLIC_DIR ? [path.resolve(process.env.ISAAC_EXTRA_PUBLIC_DIR)] : [])
 ];
 
-const apkReleasePath = path.resolve(__dirname, 'android/app/build/outputs/apk/release/app-release.apk');
+const apkReleasePath = path.resolve(__dirname, 'android/app/build/outputs/apk/enterpriseDirect/release/app-enterpriseDirect-release.apk');
 
 for (const targetDir of targetDirs) {
   if (!fs.existsSync(targetDir)) {
