@@ -8,8 +8,10 @@ import android.database.sqlite.SQLiteOpenHelper;
 import android.database.sqlite.SQLiteStatement;
 import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import android.util.Log;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginCall;
@@ -23,9 +25,12 @@ import java.util.concurrent.TimeUnit;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
+import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 /**
  * Motor SQLite nativo Android en modo WAL con transacciones ACID precompiladas,
@@ -34,6 +39,7 @@ import org.json.JSONObject;
  */
 final class NativeSqliteManager {
 
+    private static final String TAG = "IsaacPosSqlite";
     private static final String SQLITE_DB_NAME = "IsaacPosNativeStorage.db";
     private static final int SQLITE_DB_VERSION = 1;
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
@@ -60,6 +66,25 @@ final class NativeSqliteManager {
         this.appContext = context.getApplicationContext();
     }
 
+    private boolean detectStrongBoxBacking(SecretKey key) {
+        if (key == null) return false;
+        try {
+            SecretKeyFactory factory = SecretKeyFactory.getInstance(key.getAlgorithm(), KEYSTORE_PROVIDER);
+            KeyInfo info = (KeyInfo) factory.getKeySpec(key, KeyInfo.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                return info.getSecurityLevel() == KeyProperties.SECURITY_LEVEL_STRONGBOX;
+            }
+            return info.isInsideSecureHardware();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private synchronized void resetKeyCache() {
+        cachedDek = null;
+        cachedEnvelopeDek = null;
+    }
+
     private synchronized SecretKey getOrCreateSqliteDek() {
         if (cachedDek != null) {
             return cachedDek;
@@ -71,6 +96,7 @@ final class NativeSqliteManager {
                 KeyStore.Entry entry = ks.getEntry(SQLITE_DEK_ALIAS, null);
                 if (entry instanceof KeyStore.SecretKeyEntry) {
                     cachedDek = ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+                    strongBoxBacked = detectStrongBoxBacking(cachedDek);
                     return cachedDek;
                 }
             }
@@ -108,7 +134,8 @@ final class NativeSqliteManager {
             cachedDek = keyGenerator.generateKey();
             strongBoxBacked = false;
             return cachedDek;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.e(TAG, "Fallo obteniendo/creando KEK en AndroidKeyStore: " + e.getMessage());
             return null;
         }
     }
@@ -117,6 +144,7 @@ final class NativeSqliteManager {
      * Envelope Encryption (AES-256-GCM en CPU envuelta por KEK en AndroidKeyStore/StrongBox):
      * Evita 1000 viajes SPI al chip StrongBox al guardar/leer el catálogo (de ~25s a ~15ms)
      * manteniendo cifrado en reposo AES-256-GCM respaldado por hardware y compatibilidad con enc:v1:.
+     * NUNCA sobreescribe una DEK envuelta existente si falla el unwrap (protege registros enc:v2: previos).
      */
     private synchronized SecretKey getOrCreateEnvelopeDek() {
         if (cachedEnvelopeDek != null) {
@@ -131,17 +159,21 @@ final class NativeSqliteManager {
             String wrapped = prefs.getString(ENVELOPE_WRAPPED_DEK_KEY, null);
             if (wrapped != null && !wrapped.isEmpty()) {
                 int sep = wrapped.indexOf(':');
-                if (sep > 0) {
-                    byte[] iv = Base64.decode(wrapped.substring(0, sep), Base64.NO_WRAP);
-                    byte[] ct = Base64.decode(wrapped.substring(sep + 1), Base64.NO_WRAP);
-                    Cipher unwrapCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
-                    unwrapCipher.init(Cipher.DECRYPT_MODE, kek, new GCMParameterSpec(GCM_TAG_BITS, iv));
-                    byte[] rawKey = unwrapCipher.doFinal(ct);
-                    if (rawKey != null && rawKey.length == 32) {
-                        cachedEnvelopeDek = new SecretKeySpec(rawKey, "AES");
-                        return cachedEnvelopeDek;
-                    }
+                if (sep <= 0) {
+                    Log.e(TAG, "Envelope DEK almacenada con formato inválido; abortando creación para no destruir datos enc:v2:");
+                    return null;
                 }
+                byte[] iv = Base64.decode(wrapped.substring(0, sep), Base64.NO_WRAP);
+                byte[] ct = Base64.decode(wrapped.substring(sep + 1), Base64.NO_WRAP);
+                Cipher unwrapCipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
+                unwrapCipher.init(Cipher.DECRYPT_MODE, kek, new GCMParameterSpec(GCM_TAG_BITS, iv));
+                byte[] rawKey = unwrapCipher.doFinal(ct);
+                if (rawKey != null && rawKey.length == 32) {
+                    cachedEnvelopeDek = new SecretKeySpec(rawKey, "AES");
+                    return cachedEnvelopeDek;
+                }
+                Log.e(TAG, "Envelope DEK descifrada con longitud inválida; abortando rotación silenciosa");
+                return null;
             }
 
             byte[] freshRawKey = new byte[32];
@@ -159,14 +191,13 @@ final class NativeSqliteManager {
             }
             cachedEnvelopeDek = new SecretKeySpec(freshRawKey, "AES");
             return cachedEnvelopeDek;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.e(TAG, "Error en Envelope DEK: " + e.getMessage());
             return null;
         }
     }
 
-    private String encryptPayload(String plainJson) {
-        if (plainJson == null || plainJson.isEmpty()) return "";
-        if (plainJson.startsWith(ENC_PREFIX_V2) || plainJson.startsWith(ENC_PREFIX_V1)) return plainJson;
+    private String encryptPayloadOnce(String plainJson) {
         SecretKey envDek = getOrCreateEnvelopeDek();
         if (envDek != null) {
             try {
@@ -179,12 +210,12 @@ final class NativeSqliteManager {
                     + Base64.encodeToString(iv, Base64.NO_WRAP)
                     + ":"
                     + Base64.encodeToString(cipherBytes, Base64.NO_WRAP);
-            } catch (Exception ignored) {
-                // Fallback a v1 directo en KeyStore
+            } catch (Exception e) {
+                Log.w(TAG, "Fallo cifrando enc:v2:, intentando enc:v1: directo: " + e.getMessage());
             }
         }
         SecretKey dek = getOrCreateSqliteDek();
-        if (dek == null) return plainJson;
+        if (dek == null) return null;
         try {
             Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, dek);
@@ -194,9 +225,25 @@ final class NativeSqliteManager {
                 + Base64.encodeToString(iv, Base64.NO_WRAP)
                 + ":"
                 + Base64.encodeToString(cipherBytes, Base64.NO_WRAP);
-        } catch (Exception ignored) {
-            return plainJson;
+        } catch (Exception e) {
+            Log.e(TAG, "Fallo cifrando enc:v1: en KeyStore: " + e.getMessage());
+            return null;
         }
+    }
+
+    /**
+     * Cifrado fail-closed: nunca degrada silenciosamente a JSON plano.
+     * Si AndroidKeyStore falla en el primer intento (ej. tras desbloqueo OEM), limpia caché y reintenta una vez.
+     */
+    private String encryptPayload(String plainJson) {
+        if (plainJson == null || plainJson.isEmpty()) return "";
+        if (plainJson.startsWith(ENC_PREFIX_V2) || plainJson.startsWith(ENC_PREFIX_V1)) return plainJson;
+        String encrypted = encryptPayloadOnce(plainJson);
+        if (encrypted != null) return encrypted;
+        resetKeyCache();
+        encrypted = encryptPayloadOnce(plainJson);
+        if (encrypted != null) return encrypted;
+        throw new IllegalStateException("SQLITE_KEYSTORE_UNAVAILABLE: No se pudo cifrar el registro en reposo con AndroidKeyStore");
     }
 
     private String decryptPayload(String storedPayload) {
@@ -506,8 +553,9 @@ final class NativeSqliteManager {
 
                 // Solo purgar stagings huérfanos con más de 5 minutos de antigüedad (jamás tocar otro staging activo)
                 long staleThreshold = System.currentTimeMillis() - (5L * 60L * 1000L);
-                cleanupStmt = db.compileStatement("DELETE FROM kv_records WHERE store_name LIKE ? AND updated_at < ?;");
-                cleanupStmt.bindString(1, "__staging_" + storeName + "_%");
+                String escapedStore = storeName.replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%");
+                cleanupStmt = db.compileStatement("DELETE FROM kv_records WHERE store_name LIKE ? ESCAPE '\\' AND updated_at < ?;");
+                cleanupStmt.bindString(1, "\\_\\_staging\\_" + escapedStore + "\\_%");
                 cleanupStmt.bindLong(2, staleThreshold);
                 cleanupStmt.executeUpdateDelete();
 
@@ -538,6 +586,118 @@ final class NativeSqliteManager {
         });
     }
 
+    /**
+     * Ejecuta un lote heterogéneo de operaciones (put, delete, clear) sobre múltiples stores
+     * dentro de una única transacción SQLite ACID real (commit atómico o rollback total).
+     */
+    void batchTransaction(PluginCall call) {
+        final JSArray operations = call.getArray("operations");
+        if (operations == null) {
+            call.reject("operations requerido en sqliteBatchTransaction");
+            return;
+        }
+
+        sqliteExecutor.execute(() -> {
+            SQLiteDatabase db = null;
+            SQLiteStatement putStmt = null;
+            SQLiteStatement delStmt = null;
+            SQLiteStatement clearStmt = null;
+            try {
+                db = getSqliteHelper(appContext).getWritableDatabase();
+                db.beginTransactionNonExclusive();
+
+                putStmt = db.compileStatement(
+                    "INSERT OR REPLACE INTO kv_records (store_name, record_id, json_payload, status, search_text, updated_at) VALUES (?, ?, ?, ?, ?, ?);"
+                );
+                delStmt = db.compileStatement("DELETE FROM kv_records WHERE store_name = ? AND record_id = ?;");
+                clearStmt = db.compileStatement("DELETE FROM kv_records WHERE store_name = ?;");
+
+                long now = System.currentTimeMillis();
+                int executed = 0;
+                int len = operations.length();
+                for (int i = 0; i < len; i++) {
+                    JSONObject opObj = operations.optJSONObject(i);
+                    if (opObj == null) continue;
+                    String op = opObj.optString("op", "").toLowerCase(Locale.ROOT);
+                    String storeName = opObj.optString("storeName", "");
+                    if (storeName.isEmpty()) {
+                        throw new IllegalArgumentException("storeName vacío en operación #" + i);
+                    }
+                    if ("put".equals(op)) {
+                        String recordId = opObj.optString("recordId", "");
+                        String jsonPayload = opObj.optString("jsonPayload", "");
+                        if (recordId.isEmpty() || jsonPayload.isEmpty()) continue;
+                        String status = opObj.optString("status", "");
+                        String searchText = opObj.optString("searchText", "");
+
+                        putStmt.clearBindings();
+                        putStmt.bindString(1, storeName);
+                        putStmt.bindString(2, recordId);
+                        putStmt.bindString(3, encryptPayload(jsonPayload));
+                        putStmt.bindString(4, status);
+                        putStmt.bindString(5, searchText.toLowerCase(Locale.ROOT));
+                        putStmt.bindLong(6, now);
+                        putStmt.executeInsert();
+                        executed++;
+                    } else if ("delete".equals(op)) {
+                        String recordId = opObj.optString("recordId", "");
+                        if (recordId.isEmpty()) continue;
+                        delStmt.clearBindings();
+                        delStmt.bindString(1, storeName);
+                        delStmt.bindString(2, recordId);
+                        delStmt.executeUpdateDelete();
+                        executed++;
+                    } else if ("clear".equals(op)) {
+                        clearStmt.clearBindings();
+                        clearStmt.bindString(1, storeName);
+                        clearStmt.executeUpdateDelete();
+                        executed++;
+                    } else {
+                        throw new IllegalArgumentException("Operación SQLite no soportada: " + op);
+                    }
+                }
+
+                db.setTransactionSuccessful();
+                JSObject res = new JSObject();
+                res.put("success", true);
+                res.put("executed", executed);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Error en sqliteBatchTransaction: " + e.getMessage());
+            } finally {
+                if (putStmt != null) {
+                    try { putStmt.close(); } catch (Exception ignored) {}
+                }
+                if (delStmt != null) {
+                    try { delStmt.close(); } catch (Exception ignored) {}
+                }
+                if (clearStmt != null) {
+                    try { clearStmt.close(); } catch (Exception ignored) {}
+                }
+                if (db != null && db.inTransaction()) {
+                    try { db.endTransaction(); } catch (Exception ignored) {}
+                }
+            }
+        });
+    }
+
+    private static boolean isValidJsonRecord(String payload) {
+        if (payload == null) return false;
+        String trimmed = payload.trim();
+        if (trimmed.length() < 2) return false;
+        char first = trimmed.charAt(0);
+        char last = trimmed.charAt(trimmed.length() - 1);
+        if (!((first == '{' && last == '}') || (first == '[' && last == ']'))) {
+            return false;
+        }
+        try {
+            Object parsed = new JSONTokener(trimmed).nextValue();
+            return (parsed instanceof JSONObject) || (parsed instanceof JSONArray);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private static final class DecryptedBatch {
         final String jsonArray;
         final int validCount;
@@ -560,7 +720,7 @@ final class NativeSqliteManager {
             String rawPayload = cursor.getString(0);
             if (rawPayload == null || rawPayload.isEmpty()) continue;
             String payload = decryptPayload(rawPayload);
-            if (payload == null || payload.isEmpty()) {
+            if (payload == null || payload.isEmpty() || !isValidJsonRecord(payload)) {
                 decryptErrors++;
                 continue;
             }

@@ -773,39 +773,49 @@ export const AuthProvider = ({ children }) => {
         const shouldClearProducts = !isMobileClient;
         (async () => {
             try {
+                const isProtectedOfflineSale = (s) => {
+                    if (!s?.id) return false;
+                    const st = String(s.status || '');
+                    return (
+                        st === 'pending_sync' ||
+                        st === 'quarantined' ||
+                        st === 'pending' ||
+                        (st !== 'synced' && (s.isOffline === true || String(s.id).startsWith('off_')))
+                    );
+                };
+
                 if (primaryDb && typeof primaryDb.clear === 'function') {
                     if (shouldClearProducts) {
                         await primaryDb.clear('products').catch(() => {});
                     }
-                    if (typeof primaryDb.getAll === 'function') {
+                    let protectedSales = [];
+                    if (typeof primaryDb.getOfflineProtectedSales === 'function') {
+                        protectedSales = await primaryDb.getOfflineProtectedSales().catch(() => []);
+                    } else if (typeof primaryDb.getAll === 'function') {
                         const cachedSales = await primaryDb.getAll('sales').catch(() => []);
-                        const pendingOnly = (cachedSales || []).filter(
-                            (s) => s?.id && (s.status === 'pending_sync' || String(s.id).startsWith('off_'))
-                        );
-                        if (pendingOnly.length < (cachedSales || []).length) {
-                            if (typeof primaryDb.replaceAllAtomic === 'function') {
-                                await primaryDb.replaceAllAtomic('sales', pendingOnly).catch(() => {});
-                            } else if (typeof primaryDb.delete === 'function') {
-                                for (const s of (cachedSales || [])) {
-                                    if (s?.id && s.status !== 'pending_sync' && !String(s.id).startsWith('off_')) {
-                                        await primaryDb.delete('sales', s.id).catch(() => {});
-                                    }
-                                }
+                        protectedSales = (cachedSales || []).filter(isProtectedOfflineSale);
+                    }
+                    if (typeof primaryDb.replaceAllAtomic === 'function') {
+                        await primaryDb.replaceAllAtomic('sales', protectedSales, 'id').catch(() => {});
+                    } else if (typeof primaryDb.getAll === 'function' && typeof primaryDb.delete === 'function') {
+                        const cachedSales = await primaryDb.getAll('sales').catch(() => []);
+                        for (const s of (cachedSales || [])) {
+                            if (s?.id && !isProtectedOfflineSale(s)) {
+                                await primaryDb.delete('sales', s.id).catch(() => {});
                             }
                         }
                     }
-                }
-                if (shouldClearProducts && localDb?.products?.clear) {
-                    await localDb.products.clear().catch(() => {});
-                }
-                if (localDb?.sales?.where) {
+                } else if (localDb?.sales?.where) {
                     const dexieSales = await localDb.sales.toArray().catch(() => []);
                     const syncedIds = (dexieSales || [])
-                        .filter((s) => s?.id && s.status !== 'pending_sync' && !String(s.id).startsWith('off_'))
+                        .filter((s) => s?.id && !isProtectedOfflineSale(s))
                         .map((s) => s.id);
                     if (syncedIds.length > 0 && typeof localDb.sales.bulkDelete === 'function') {
                         await localDb.sales.bulkDelete(syncedIds).catch(() => {});
                     }
+                }
+                if (shouldClearProducts && !primaryDb?.clear && localDb?.products?.clear) {
+                    await localDb.products.clear().catch(() => {});
                 }
             } catch (_purgeErr) {
                 // Limpieza best-effort en entornos sin IndexedDB/SQLite

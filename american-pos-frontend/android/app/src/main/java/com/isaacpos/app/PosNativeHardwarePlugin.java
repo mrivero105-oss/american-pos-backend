@@ -533,6 +533,11 @@ public class PosNativeHardwarePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void sqliteBatchTransaction(PluginCall call) {
+        sqliteManager.batchTransaction(call);
+    }
+
+    @PluginMethod
     public void discoverLanServersUdp(PluginCall call) {
         networkManager.discoverLanServersUdp(call);
     }

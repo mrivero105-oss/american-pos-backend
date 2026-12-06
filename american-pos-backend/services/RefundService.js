@@ -87,7 +87,12 @@ class RefundService {
                 });
             }
 
-            if (!sale) throw new Error('Venta no encontrada.');
+            if (!sale) {
+                const notFoundErr = new Error('Venta no encontrada.');
+                notFoundErr.statusCode = 404;
+                notFoundErr.code = 'SALE_NOT_FOUND';
+                throw notFoundErr;
+            }
             if (sale.status === 'refunded') throw new Error('Esta venta ya fue devuelta en su totalidad.');
 
             // --- REGLA DE NEGOCIO: AUTORIZACIÓN DE DEVOLUCIONES ---

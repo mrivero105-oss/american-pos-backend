@@ -22,6 +22,20 @@ const STORE_KEY_FIELDS = {
 
 let txChain = Promise.resolve();
 let activeUndoLog = null;
+let inActiveTransaction = false;
+
+/**
+ * Serializa cualquier mutación directa hecha fuera de localDb.transaction() contra txChain
+ * para impedir que operaciones concurrentes contaminen activeUndoLog de una transacción en curso.
+ */
+function runSerializedWrite(fn) {
+    if (inActiveTransaction) {
+        return fn();
+    }
+    const next = txChain.then(fn, fn);
+    txChain = next.catch(() => {});
+    return next;
+}
 
 const cloneValue = (val) => {
     if (val === undefined || val === null) return val;
@@ -49,40 +63,48 @@ async function recordSingleDelta(storeName, key) {
 }
 
 async function txPut(storeName, item) {
-    if (activeUndoLog) {
-        const key = extractKey(storeName, item);
-        await recordSingleDelta(storeName, key);
-    }
-    return await unifiedDb.put(storeName, item);
-}
-
-async function txPutAll(storeName, items = []) {
-    if (activeUndoLog && Array.isArray(items) && items.length > 0) {
-        for (const item of items) {
+    return runSerializedWrite(async () => {
+        if (activeUndoLog) {
             const key = extractKey(storeName, item);
             await recordSingleDelta(storeName, key);
         }
-    }
-    return await unifiedDb.putAll(storeName, items);
+        return await unifiedDb.put(storeName, item);
+    });
+}
+
+async function txPutAll(storeName, items = []) {
+    return runSerializedWrite(async () => {
+        if (activeUndoLog && Array.isArray(items) && items.length > 0) {
+            for (const item of items) {
+                const key = extractKey(storeName, item);
+                await recordSingleDelta(storeName, key);
+            }
+        }
+        return await unifiedDb.putAll(storeName, items);
+    });
 }
 
 async function txDelete(storeName, id) {
-    if (activeUndoLog) {
-        await recordSingleDelta(storeName, id);
-    }
-    return await unifiedDb.delete(storeName, id);
+    return runSerializedWrite(async () => {
+        if (activeUndoLog) {
+            await recordSingleDelta(storeName, id);
+        }
+        return await unifiedDb.delete(storeName, id);
+    });
 }
 
 async function txClear(storeName) {
-    if (activeUndoLog) {
-        const prevAll = await unifiedDb.getAll(storeName).catch(() => []);
-        activeUndoLog.push({
-            type: 'clear',
-            storeName,
-            prevItems: cloneValue(Array.isArray(prevAll) ? prevAll : [])
-        });
-    }
-    return await unifiedDb.clear(storeName);
+    return runSerializedWrite(async () => {
+        if (activeUndoLog) {
+            const prevAll = await unifiedDb.getAll(storeName).catch(() => []);
+            activeUndoLog.push({
+                type: 'clear',
+                storeName,
+                prevItems: cloneValue(Array.isArray(prevAll) ? prevAll : [])
+            });
+        }
+        return await unifiedDb.clear(storeName);
+    });
 }
 
 const createWhereClause = (storeName, fieldName) => {
@@ -255,6 +277,8 @@ const localDb = {
         const runAtomic = async () => {
             const undoLog = isWriteTx ? [] : null;
             const prevActive = activeUndoLog;
+            const prevInTx = inActiveTransaction;
+            inActiveTransaction = true;
             if (isWriteTx) {
                 activeUndoLog = undoLog;
             }
@@ -280,12 +304,16 @@ const localDb = {
                 throw txErr;
             } finally {
                 activeUndoLog = prevActive;
+                inActiveTransaction = prevInTx;
             }
         };
 
         const nextTx = txChain.then(runAtomic, runAtomic);
         txChain = nextTx.catch(() => {});
         return nextTx;
+    },
+    execAtomicBatch: async (operations = []) => {
+        return runSerializedWrite(() => unifiedDb.runNativeBatchTransaction(operations));
     },
     open: async () => localDb,
     isOpen: () => true,

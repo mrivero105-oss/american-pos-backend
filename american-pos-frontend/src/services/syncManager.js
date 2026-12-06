@@ -520,7 +520,13 @@ class SyncManager {
 
         console.warn('[SyncManager] Error al procesar item en syncQueue:', itemErr.message);
         const retries = (Number(item.retryCount) || 0) + 1;
-        if (status === 404 && item.ignoreIfNotFound) {
+        const serverErrCode = String(itemErr.response?.data?.code || '');
+        const serverErrMsg = String(itemErr.response?.data?.message || itemErr.response?.data?.error || '');
+        const isNotFoundResponse =
+          status === 404 ||
+          serverErrCode === 'SALE_NOT_FOUND' ||
+          (status === 400 && /venta no encontrada|not found/i.test(serverErrMsg));
+        if (isNotFoundResponse && item.ignoreIfNotFound) {
           // Operación condicional (ej. reembolso tras timeout de venta offline que finalmente no llegó a la PC)
           await primaryDb.delete('syncQueue', item.id);
           continue;
@@ -762,62 +768,86 @@ class SyncManager {
           const errorItems = details.errors || [];
           salesSyncedCount = syncedIds.length;
 
-          await db.transaction('rw', db.sales, async () => {
-            if (syncedIds && syncedIds.length > 0) {
-              await db.sales
-                .where('id')
-                .anyOf(syncedIds)
-                .modify({ status: 'synced', isOffline: false, syncedAt: new Date().toISOString() });
+          const syncedIdSet = new Set(syncedIds.map((id) => String(id)));
+          const nowIso = new Date().toISOString();
+          const atomicOps = [];
 
-              for (const sId of syncedIds) {
-                try {
-                  const sItem = await primaryDb.getById('sales', sId);
-                  if (sItem) {
-                    await primaryDb.put('sales', { ...sItem, status: 'synced', isOffline: false, syncedAt: new Date().toISOString() });
-                  }
-                } catch (_pUpdErr) {
-                  console.warn('[SyncManager] Error marcando venta sincronizada en primaryDb:', _pUpdErr?.message || _pUpdErr);
-                }
-              }
+          for (const saleObj of pendingSales) {
+            const sKey = String(saleObj.id);
+            if (syncedIdSet.has(sKey)) {
+              atomicOps.push({
+                op: 'put',
+                storeName: 'sales',
+                item: { ...saleObj, status: 'synced', isOffline: false, syncedAt: nowIso }
+              });
             }
+          }
 
-            for (const errItem of errorItems) {
-              if (!errItem?.id) continue;
-              const isImmediateQuarantine = Boolean(
-                errItem.quarantined ||
-                errItem.error?.includes('INTEGRITY_ERROR') ||
-                errItem.error?.includes('HMAC') ||
-                errItem.error?.includes('FRAUDE_')
-              );
-              const currentSaleRec = await primaryDb.getById('sales', errItem.id).catch(() => null);
-              const nextRetries = (Number(currentSaleRec?.syncRetryCount) || 0) + 1;
+          for (const errItem of errorItems) {
+            if (!errItem?.id) continue;
+            const isImmediateQuarantine = Boolean(
+              errItem.quarantined ||
+              errItem.error?.includes('INTEGRITY_ERROR') ||
+              errItem.error?.includes('HMAC') ||
+              errItem.error?.includes('FRAUDE_')
+            );
+            const currentSaleRec =
+              pendingSales.find((s) => String(s.id) === String(errItem.id)) ||
+              (await primaryDb.getById('sales', errItem.id).catch(() => null));
+            const nextRetries = (Number(currentSaleRec?.syncRetryCount) || 0) + 1;
 
-              if (isImmediateQuarantine || nextRetries >= 3) {
-                console.warn(`[OutboxDaemon] Venta ${errItem.id} desviada a cuarentena local en IndexedDB (${nextRetries} intento(s)): ${errItem.error}`);
-                recordDiagnosticEvent('sync', 'error', `Venta ${errItem.id} desviada a cuarentena`, {
-                  saleId: errItem.id,
-                  reason: errItem.error
-                });
-                await db.sales
-                  .where('id')
-                  .equals(errItem.id)
-                  .modify({
+            if (isImmediateQuarantine || nextRetries >= 3) {
+              console.warn(`[OutboxDaemon] Venta ${errItem.id} desviada a cuarentena local (${nextRetries} intento(s)): ${errItem.error}`);
+              recordDiagnosticEvent('sync', 'error', `Venta ${errItem.id} desviada a cuarentena`, {
+                saleId: errItem.id,
+                reason: errItem.error
+              });
+              if (currentSaleRec) {
+                atomicOps.push({
+                  op: 'put',
+                  storeName: 'sales',
+                  item: {
+                    ...currentSaleRec,
                     status: 'quarantined',
                     syncRetryCount: nextRetries,
                     quarantineReason: errItem.error || 'Error permanente al sincronizar venta',
-                    quarantinedAt: new Date().toISOString()
-                  });
-              } else {
+                    quarantinedAt: nowIso
+                  }
+                });
+              }
+            } else if (currentSaleRec) {
+              atomicOps.push({
+                op: 'put',
+                storeName: 'sales',
+                item: {
+                  ...currentSaleRec,
+                  syncRetryCount: nextRetries,
+                  lastSyncError: errItem.error || 'Error temporal al sincronizar venta'
+                }
+              });
+            }
+          }
+
+          if (atomicOps.length > 0 && primaryDb.isNativeSqlite?.() && typeof db.execAtomicBatch === 'function') {
+            await db.execAtomicBatch(atomicOps);
+          } else if (atomicOps.length > 0) {
+            await db.transaction('rw', db.sales, async () => {
+              if (syncedIds.length > 0) {
                 await db.sales
                   .where('id')
-                  .equals(errItem.id)
-                  .modify({
-                    syncRetryCount: nextRetries,
-                    lastSyncError: errItem.error || 'Error temporal al sincronizar venta'
-                  });
+                  .anyOf(syncedIds)
+                  .modify({ status: 'synced', isOffline: false, syncedAt: nowIso });
               }
-            }
-          });
+              for (const opEntry of atomicOps) {
+                if (opEntry.op === 'put' && opEntry.item && !syncedIdSet.has(String(opEntry.item.id))) {
+                  await db.sales
+                    .where('id')
+                    .equals(opEntry.item.id)
+                    .modify(opEntry.item);
+                }
+              }
+            });
+          }
 
           if (syncedIds.length > 0) {
             console.log(`[SyncManager] ✅ ${syncedIds.length} venta(s) sincronizada(s) con éxito en el servidor.`);

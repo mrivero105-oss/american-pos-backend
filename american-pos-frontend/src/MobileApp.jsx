@@ -9,6 +9,7 @@ import { useAuth } from './hooks/AuthContext';
 import { useTheme } from './hooks/ThemeContext';
 import { otaUpdateService } from './services/otaUpdateService';
 import { initFleetTelemetry } from './services/fleetTelemetryService';
+import { recordDiagnosticEvent } from './services/mobileDiagnosticsService';
 import lanSyncService from './services/lanSyncService';
 import api, { getBaseUrl, PosNativeHardware } from './services/api';
 import { Capacitor } from '@capacitor/core';
@@ -127,6 +128,26 @@ export default function MobileApp() {
       }
     };
     syncCloudFromActiveServer();
+    const handleSqliteDecryptError = (ev) => {
+      const storeName = ev?.detail?.storeName || 'local';
+      const count = Number(ev?.detail?.decryptErrors || 1);
+      recordDiagnosticEvent('storage', 'error', `Error de descifrado SQLite en ${storeName} (${count} registro(s))`, ev?.detail);
+      toast.error(`⚠️ ${count} registro(s) local(es) en "${storeName}" no pudieron descifrarse. Revisa Centro de Sync.`, {
+        id: `sqlite-decrypt-${storeName}`,
+        duration: 6000
+      });
+    };
+    const handleSqliteEncryptError = (ev) => {
+      const storeName = ev?.detail?.storeName || 'local';
+      recordDiagnosticEvent('storage', 'error', `Keystore Android no disponible al cifrar ${storeName}`, ev?.detail);
+      toast.error('🔒 Error de cifrado local (AndroidKeyStore). Bloquea/desbloquea tu teléfono e intenta de nuevo.', {
+        id: 'sqlite-encrypt-error',
+        duration: 7000
+      });
+    };
+
+    window.addEventListener('isaac-sqlite-decrypt-error', handleSqliteDecryptError);
+    window.addEventListener('isaac-sqlite-encrypt-error', handleSqliteEncryptError);
     window.addEventListener('server-discovered', syncCloudFromActiveServer);
     window.addEventListener('api-base-url-changed', syncCloudFromActiveServer);
 
@@ -134,6 +155,8 @@ export default function MobileApp() {
       unsubOta();
       window.removeEventListener('isaac-api-upgrade-required', handleUpgradeRequired);
       window.removeEventListener('isaac-apk-upgrade-required', handleUpgradeRequired);
+      window.removeEventListener('isaac-sqlite-decrypt-error', handleSqliteDecryptError);
+      window.removeEventListener('isaac-sqlite-encrypt-error', handleSqliteEncryptError);
       window.removeEventListener('server-discovered', syncCloudFromActiveServer);
       window.removeEventListener('api-base-url-changed', syncCloudFromActiveServer);
     };

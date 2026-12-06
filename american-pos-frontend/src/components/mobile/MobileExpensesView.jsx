@@ -24,23 +24,27 @@ import VirtualMobileList from './VirtualMobileList';
 
 const LOCAL_EXPENSES_KEY = 'isaac_pos_mobile_expenses';
 
-const persistExpensesLocally = async (list) => {
+const persistExpensesLocally = async (list, { deletedIds = [] } = {}) => {
   const incoming = Array.isArray(list) ? list : [];
-  let merged = incoming;
+  const deletedSet = new Set((Array.isArray(deletedIds) ? deletedIds : []).map((id) => String(id || '')));
+  let merged = incoming.filter((e) => e && !deletedSet.has(String(e.id || '')));
   try {
     if (localDb && localDb.expenses) {
       const existing = await localDb.expenses.toArray().catch(() => []);
-      const incomingIds = new Set(incoming.map(e => String(e?.id || '')));
-      const pendingOnly = (existing || []).filter(
-        e => e && (e.status === 'pending_sync' || String(e.id || '').startsWith('exp_')) && !incomingIds.has(String(e.id || ''))
-      );
-      merged = [...pendingOnly, ...incoming].slice(0, 200);
+      const incomingIds = new Set(merged.map((e) => String(e?.id || '')));
+      const pendingOnly = (existing || []).filter((e) => {
+        const idStr = String(e?.id || '');
+        if (!idStr || deletedSet.has(idStr) || incomingIds.has(idStr)) return false;
+        return e.status === 'pending_sync' || idStr.startsWith('exp_');
+      });
+      merged = [...pendingOnly, ...merged].slice(0, 200);
       await primaryDb.replaceAllAtomic('expenses', merged, 'id');
     }
   } catch (caughtErr) { console.warn('[MobileExpensesView] Error en almacenamiento local IndexedDB:', caughtErr?.message || caughtErr); }
   try {
     localStorage.setItem(LOCAL_EXPENSES_KEY, JSON.stringify(merged.slice(0, 200)));
   } catch (caughtErr) { console.warn('[MobileExpensesView] Error accediendo almacenamiento web local:', caughtErr?.message || caughtErr); }
+  return merged;
 };
 
 const triggerHaptic = (ms = 15) => {
@@ -111,8 +115,8 @@ export default function MobileExpensesView({
     try {
       const res = await api.get('/expenses?limit=100', { timeout: 4000 });
       const raw = Array.isArray(res.data) ? res.data : (res.data?.expenses || []);
-      setExpenses(raw);
-      persistExpensesLocally(raw);
+      const merged = await persistExpensesLocally(raw);
+      setExpenses(merged);
       setIsLoading(false);
       return;
     } catch (_e) {
@@ -351,15 +355,42 @@ export default function MobileExpensesView({
   const handleExecuteDelete = async () => {
     if (!deleteConfirm?.expense) return;
     const exp = deleteConfirm.expense;
+    const expIdStr = String(exp.id || '');
+    const isOfflineOnlyExpense = exp.status === 'pending_sync' || expIdStr.startsWith('exp_');
     setIsDeleting(true);
 
     try {
+      if (isOfflineOnlyExpense) {
+        // Gasto creado offline que aún no existe en servidor: eliminar físicamente y cancelar su POST pendiente en syncQueue
+        const next = expenses.filter((e) => String(e.id) !== expIdStr);
+        await primaryDb.delete('expenses', exp.id).catch(() => {});
+        const mergedAfterDelete = await persistExpensesLocally(next, { deletedIds: [expIdStr] });
+        setExpenses(mergedAfterDelete);
+        try {
+          const queueItems = await primaryDb.getAll('syncQueue').catch(() => []);
+          for (const q of (queueItems || [])) {
+            const matchesTemp =
+              String(q?.tempLocalId || q?.tempId || '') === expIdStr ||
+              String(q?.payload?.id || '') === expIdStr ||
+              String(q?.endpoint || '') === `/expenses/${expIdStr}`;
+            if (matchesTemp && q?.id) {
+              await primaryDb.delete('syncQueue', q.id).catch(() => {});
+            }
+          }
+        } catch (qErr) {
+          console.warn('[MobileExpensesView] Error cancelando POST offline de gasto eliminado:', qErr?.message || qErr);
+        }
+        showToast?.('✅ Gasto local eliminado (no se sincronizará)');
+        setDeleteConfirm(null);
+        if (detailExpense?.id === exp.id) setDetailExpense(null);
+        return;
+      }
+
       await api.delete(`/expenses/${exp.id}`, { timeout: 4000 });
-      setExpenses(prev => {
-        const next = prev.filter(e => e.id !== exp.id);
-        persistExpensesLocally(next);
-        return next;
-      });
+      const next = expenses.filter((e) => String(e.id) !== expIdStr);
+      await primaryDb.delete('expenses', exp.id).catch(() => {});
+      const mergedAfterDelete = await persistExpensesLocally(next, { deletedIds: [expIdStr] });
+      setExpenses(mergedAfterDelete);
       showToast?.('✅ Gasto eliminado exitosamente');
       setDeleteConfirm(null);
       if (detailExpense?.id === exp.id) setDetailExpense(null);
@@ -371,16 +402,16 @@ export default function MobileExpensesView({
         return;
       }
       console.warn('Fallo de red al eliminar en servidor, removiendo localmente:', err);
-      setExpenses(prev => {
-        const next = prev.filter(e => e.id !== exp.id);
-        persistExpensesLocally(next);
-        return next;
-      });
+      const next = expenses.filter((e) => String(e.id) !== expIdStr);
+      await primaryDb.delete('expenses', exp.id).catch(() => {});
+      const mergedAfterDelete = await persistExpensesLocally(next, { deletedIds: [expIdStr] });
+      setExpenses(mergedAfterDelete);
       try {
         await primaryDb.put('syncQueue', {
           id: `exp_del_${Date.now()}`,
           endpoint: `/expenses/${exp.id}`,
           method: 'DELETE',
+          ignoreIfNotFound: true,
           createdAt: new Date().toISOString()
         });
       } catch (caughtErr) { console.warn('[MobileExpensesView] Error encolando operación en syncQueue:', caughtErr?.message || caughtErr); }

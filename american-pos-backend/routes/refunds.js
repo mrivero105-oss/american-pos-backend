@@ -39,8 +39,10 @@ router.post('/', idempotencyMiddleware, async (req, res) => {
         res.status(201).json(refund);
     } catch (error) {
         console.error('Refund process error:', error);
-        res.status(400).json({ 
-            message: error.message || 'Error al procesar la devolución' 
+        const statusCode = Number(error?.statusCode) || 400;
+        res.status(statusCode).json({
+            code: error?.code || 'REFUND_ERROR',
+            message: error.message || 'Error al procesar la devolución'
         });
     }
 });

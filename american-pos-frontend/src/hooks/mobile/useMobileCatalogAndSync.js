@@ -424,8 +424,29 @@ export function useMobileCatalogAndSync({
       }
     }
 
+    // Lectura íntegra de ventas protegidas (pending_sync + quarantined + pending) SIN límite 100 ni corte 350ms
+    let protectedOfflineSales = [];
+    try {
+      if (primaryDb && typeof primaryDb.getOfflineProtectedSales === 'function') {
+        protectedOfflineSales = await primaryDb.getOfflineProtectedSales();
+      } else {
+        protectedOfflineSales = localItems.filter(
+          (s) => s && (s.status === 'pending_sync' || s.status === 'quarantined' || s.status === 'pending' || (s.status !== 'synced' && (s.isOffline === true || String(s.id || '').startsWith('off_'))))
+        );
+      }
+    } catch {
+      protectedOfflineSales = localItems.filter(
+        (s) => s && (s.status === 'pending_sync' || s.status === 'quarantined' || s.status === 'pending' || (s.status !== 'synced' && (s.isOffline === true || String(s.id || '').startsWith('off_'))))
+      );
+    }
+
     const map = new Map();
-    localItems.forEach((s) => map.set(String(s.id), s));
+    protectedOfflineSales.forEach((s) => map.set(String(s.id), s));
+    localItems.forEach((s) => {
+      if (s?.id && !map.has(String(s.id))) {
+        map.set(String(s.id), s);
+      }
+    });
     remoteItems.forEach((s) => {
       if (!map.has(String(s.id))) {
         map.set(String(s.id), { ...s, status: s.status || 'synced', isOffline: false });
@@ -441,19 +462,16 @@ export function useMobileCatalogAndSync({
     const merged = Array.from(map.values()).sort((a, b) => getSortableTime(b) - getSortableTime(a));
     setSalesHistory(merged);
 
-    // Persistir caché de ventas recientes (PC o Nube) en SQLite preservando siempre las ventas pending_sync
+    // Persistir caché de ventas recientes (PC o Nube) en SQLite preservando SIEMPRE el 100% de pending_sync y quarantined
     if ((fetchedFromPc || remoteItems.length > 0) && primaryDb && typeof primaryDb.replaceAllAtomic === 'function') {
       try {
-        const pendingLocal = localItems.filter(
-          (s) => s && (s.status === 'pending_sync' || s.isOffline === true || String(s.id || '').startsWith('off_'))
-        );
-        const pendingIds = new Set(pendingLocal.map((s) => String(s.id)));
+        const protectedIds = new Set(protectedOfflineSales.map((s) => String(s.id)));
         const syncedRemote = remoteItems
-          .filter((s) => s?.id && !pendingIds.has(String(s.id)))
+          .filter((s) => s?.id && !protectedIds.has(String(s.id)))
           .slice(0, 120)
           .map((s) => ({ ...s, status: s.status || 'synced', isOffline: false }));
         if (syncedRemote.length > 0) {
-          await primaryDb.replaceAllAtomic('sales', [...pendingLocal, ...syncedRemote], 'id');
+          await primaryDb.replaceAllAtomic('sales', [...protectedOfflineSales, ...syncedRemote], 'id');
         }
       } catch { /* Caché best-effort */ }
     }
