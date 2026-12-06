@@ -43,19 +43,19 @@ class OnlineLicenseService {
         if (explicitUrl && typeof explicitUrl === 'string' && explicitUrl.trim()) {
             return explicitUrl.trim().replace(/\/+$/, '');
         }
-        const fromEnv = process.env.LICENSE_GATEWAY_URL || SecretVault.getSecret('LICENSE_GATEWAY_URL') || '';
-        if (fromEnv && fromEnv.trim()) {
-            return fromEnv.trim().replace(/\/+$/, '');
-        }
         try {
             const cfgPath = path.join(BASE_PATH, 'cloud_license_config.json');
             if (fs.existsSync(cfgPath)) {
                 const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-                if (parsed?.gatewayUrl && typeof parsed.gatewayUrl === 'string') {
+                if (typeof parsed?.gatewayUrl === 'string') {
                     return parsed.gatewayUrl.trim().replace(/\/+$/, '');
                 }
             }
         } catch (_) {}
+        const fromEnv = process.env.LOCKED_LICENSE_GATEWAY_URL || process.env.LICENSE_GATEWAY_URL || SecretVault.getSecret('LICENSE_GATEWAY_URL') || '';
+        if (fromEnv && fromEnv.trim()) {
+            return fromEnv.trim().replace(/\/+$/, '');
+        }
         return '';
     }
 
@@ -297,9 +297,18 @@ class OnlineLicenseService {
 
             const httpPost = options.httpPost || ((url, body, cfg) => axios.post(url, body, cfg));
             const timeoutMs = Number(options.timeoutMs || 6000);
+            const isLoopbackGateway = (() => {
+                try {
+                    const host = new URL(gatewayUrl).hostname.toLowerCase();
+                    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+                } catch (_) {
+                    return false;
+                }
+            })();
             const resp = await httpPost(`${gatewayUrl}/heartbeat`, payload, {
                 headers: { 'Content-Type': 'application/json' },
-                timeout: timeoutMs
+                timeout: timeoutMs,
+                ...(isLoopbackGateway ? { proxy: false } : {})
             });
 
             const resData = resp?.data || {};

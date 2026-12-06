@@ -415,6 +415,11 @@ class SupabaseSyncService {
             case 'cashshift':
             case 'cashshifts':
                 return 'cloud_cierres_caja';
+            case 'usuarios':
+            case 'usuario':
+            case 'users':
+            case 'user':
+                return 'cloud_usuarios';
             default:
                 return null;
         }
@@ -566,19 +571,42 @@ class SupabaseSyncService {
                         const groupKey = String(fItem.payload?.id ?? fItem.entity_id ?? fItem.id);
                         const matchingItems = outboxIdsByEntity.get(groupKey) || [fItem];
                         try {
-                            await axios.post(
-                                `${this.supabaseUrl}/rest/v1/${table}`,
-                                [singlePayload],
-                                {
-                                    headers: {
-                                        'apikey': this.serviceKey,
-                                        'Authorization': `Bearer ${this.serviceKey}`,
-                                        'Content-Type': 'application/json',
-                                        'Prefer': 'resolution=merge-duplicates'
-                                    },
-                                    timeout: 10000
+                            try {
+                                await axios.post(
+                                    `${this.supabaseUrl}/rest/v1/${table}`,
+                                    [singlePayload],
+                                    {
+                                        headers: {
+                                            'apikey': this.serviceKey,
+                                            'Authorization': `Bearer ${this.serviceKey}`,
+                                            'Content-Type': 'application/json',
+                                            'Prefer': 'resolution=merge-duplicates'
+                                        },
+                                        timeout: 10000
+                                    }
+                                );
+                            } catch (firstSingleErr) {
+                                const errCode = firstSingleErr?.response?.data?.code || '';
+                                if (table === 'cloud_productos' && errCode === 'PGRST204') {
+                                    this._supportsExtendedCloudProducts = false;
+                                    const baseProductPayload = this._buildProductCloudPayload(singlePayload, false);
+                                    await axios.post(
+                                        `${this.supabaseUrl}/rest/v1/${table}`,
+                                        [baseProductPayload],
+                                        {
+                                            headers: {
+                                                'apikey': this.serviceKey,
+                                                'Authorization': `Bearer ${this.serviceKey}`,
+                                                'Content-Type': 'application/json',
+                                                'Prefer': 'resolution=merge-duplicates'
+                                            },
+                                            timeout: 10000
+                                        }
+                                    );
+                                } else {
+                                    throw firstSingleErr;
                                 }
-                            );
+                            }
                             for (const m of matchingItems) {
                                 await sequelize.query(`
                                     UPDATE sync_outbox
@@ -721,28 +749,425 @@ class SupabaseSyncService {
     }
 
     /**
+     * Construye el payload de producto para Supabase (extendido v2 o base v1)
+     */
+    _buildProductCloudPayload(product, extended = true) {
+        const resolvedStock = product.stockQuantity !== undefined && product.stockQuantity !== null
+            ? product.stockQuantity
+            : (product.stock !== undefined && product.stock !== null ? product.stock : (product.stock_actual || 0));
+        const categoryVal = String(product.category || product.categoria || 'General');
+        const isServiceVal = Boolean(product.isService) || categoryVal.trim().toLowerCase() === 'servicios';
+        const base = {
+            id: String(product.id),
+            sucursal_id: String(product.sucursal_id || this.branchId || 'principal'),
+            codigo_barra: String(product.barcode || product.codigo_barra || ''),
+            nombre: String(product.name || product.nombre || ''),
+            categoria: categoryVal,
+            precio_venta: Number(Number(product.price || product.precio_venta || 0).toFixed(2)),
+            stock_actual: isServiceVal ? 0 : (Number(resolvedStock) || 0),
+            actualizado_el: new Date().toISOString()
+        };
+        if (!extended) return base;
+        return {
+            ...base,
+            company_id: String(product.companyId || product.company_id || '2'),
+            precio_bs: Number(Number(product.priceBs || product.precio_bs || 0).toFixed(2)),
+            stock_minimo: Number(product.minStock || product.stock_minimo || 0) || 0,
+            unidades_bulto: Number(product.unitsPerBulk || product.unidades_bulto || 1) || 1,
+            precio_bulto: Number(Number(product.bulkPrice || product.precio_bulto || 0).toFixed(2)),
+            precio_bulto_bs: Number(Number(product.bulkPriceBs || product.precio_bulto_bs || 0).toFixed(2)),
+            unidades_empaque: Number(product.unitsPerMidBulk || product.unidades_empaque || 0) || 0,
+            precio_empaque: Number(Number(product.midBulkPrice || product.precio_empaque || 0).toFixed(2)),
+            precio_empaque_bs: Number(Number(product.midBulkPriceBs || product.precio_empaque_bs || 0).toFixed(2)),
+            impuesto_tipo: String(product.taxStatus || product.impuesto_tipo || 'gravable'),
+            es_servicio: isServiceVal,
+            venta_por_peso: isServiceVal ? false : Boolean(product.isSoldByWeight || product.venta_por_peso),
+            es_fraccionable: isServiceVal ? false : Boolean(product.isFractional || product.es_fraccionable),
+            permite_negativo: isServiceVal ? true : Boolean(product.allowNegative || product.permite_negativo),
+            unidad_stock: isServiceVal ? 'un' : String(product.stockUnit || product.unidad_stock || 'un'),
+            imagen_url: String(product.imageUri || product.imageUrl || product.imagen_url || ''),
+            estado: String(product.status || product.estado || 'active')
+        };
+    }
+
+    /**
+     * Construye el payload de usuario para `cloud_usuarios` (solo hashes bcrypt, nunca texto plano)
+     */
+    async _buildUserCloudPayload(user) {
+        const bcrypt = require('bcryptjs');
+        const crypto = require('crypto');
+        const raw = typeof user?.toJSON === 'function' ? user.toJSON() : { ...user };
+        const isBcrypt = (v) => {
+            const s = String(v || '');
+            return s.startsWith('$2a$') || s.startsWith('$2b$') || s.startsWith('$2y$');
+        };
+
+        let passwordHash = null;
+        if (raw.password) {
+            passwordHash = isBcrypt(raw.password)
+                ? String(raw.password)
+                : await bcrypt.hash(String(raw.password), 10);
+        }
+
+        let supervisorPinHash = null;
+        if (raw.supervisorPin) {
+            if (isBcrypt(raw.supervisorPin)) {
+                supervisorPinHash = String(raw.supervisorPin);
+            } else {
+                const cleanPin = String(raw.supervisorPin).trim();
+                const isSha256 = cleanPin.length === 64 && /^[a-f0-9]{64}$/i.test(cleanPin);
+                const shaPin = isSha256 ? cleanPin : crypto.createHash('sha256').update(cleanPin).digest('hex');
+                supervisorPinHash = await bcrypt.hash(shaPin, 10);
+            }
+        }
+
+        let parsedPermissions = raw.permissions || {};
+        if (typeof parsedPermissions === 'string') {
+            try { parsedPermissions = JSON.parse(parsedPermissions); } catch (_) { parsedPermissions = {}; }
+        }
+
+        const effectiveCompanyId =
+            raw.companyId && !['default', 'admin', raw.id].includes(String(raw.companyId))
+                ? String(raw.companyId)
+                : '2';
+
+        return {
+            id: String(raw.id),
+            company_id: effectiveCompanyId,
+            sucursal_id: this.branchId || 'principal',
+            active_branch_id: raw.activeBranchId ? String(raw.activeBranchId) : null,
+            username: String(raw.username || raw.email || raw.id).trim().toLowerCase(),
+            email: String(raw.email || '').trim().toLowerCase(),
+            name: String(raw.name || raw.username || 'Usuario').trim(),
+            role: String(raw.role || 'cashier').trim(),
+            status: String(raw.status || 'active').trim().toLowerCase(),
+            permissions: parsedPermissions && typeof parsedPermissions === 'object' ? parsedPermissions : {},
+            password_hash: passwordHash,
+            supervisor_pin_hash: supervisorPinHash,
+            actualizado_el: new Date().toISOString()
+        };
+    }
+
+    async _upsertChunks(table, rows, { fallbackMapper = null, chunkSize = 200 } = {}) {
+        if (!Array.isArray(rows) || rows.length === 0) return { synced: 0, skipped: false };
+        let synced = 0;
+        let useFallback = false;
+        const headers = {
+            apikey: this.serviceKey,
+            Authorization: `Bearer ${this.serviceKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates'
+        };
+
+        for (let i = 0; i < rows.length; i += chunkSize) {
+            const slice = rows.slice(i, i + chunkSize);
+            const payload = useFallback && fallbackMapper ? slice.map(fallbackMapper) : slice;
+            try {
+                await axios.post(`${this.supabaseUrl}/rest/v1/${table}`, payload, {
+                    headers,
+                    timeout: 20000
+                });
+                synced += slice.length;
+            } catch (err) {
+                const code = err?.response?.data?.code || '';
+                const status = err?.response?.status || 0;
+                // Si el esquema remoto es v1 sin columnas extendidas, reintentar automáticamente con payload base
+                if (!useFallback && fallbackMapper && (code === 'PGRST204' || status === 400)) {
+                    useFallback = true;
+                    const basePayload = slice.map(fallbackMapper);
+                    await axios.post(`${this.supabaseUrl}/rest/v1/${table}`, basePayload, {
+                        headers,
+                        timeout: 20000
+                    });
+                    synced += slice.length;
+                } else {
+                    throw err;
+                }
+            }
+        }
+        return { synced, skipped: false, usedFallbackSchema: useFallback };
+    }
+
+    /**
      * Encola la sincronización de un producto creado o actualizado
      */
     async queueProduct(product) {
         if (!product) return;
         try {
-            const resolvedStock = product.stockQuantity !== undefined && product.stockQuantity !== null
-                ? product.stockQuantity
-                : (product.stock !== undefined && product.stock !== null ? product.stock : (product.stock_actual || 0));
-            const payload = {
-                id: String(product.id),
-                sucursal_id: this.branchId,
-                codigo_barra: String(product.barcode || product.codigo_barra || ''),
-                nombre: String(product.name || product.nombre || ''),
-                categoria: String(product.category || product.categoria || 'General'),
-                precio_venta: Number(Number(product.price || product.precio_venta || 0).toFixed(2)),
-                stock_actual: Number(resolvedStock) || 0,
-                actualizado_el: new Date().toISOString()
-            };
+            const payload = this._buildProductCloudPayload(product, this._supportsExtendedCloudProducts !== false);
             await this.queueEvent('products', product.id, 'UPSERT', payload);
         } catch (err) {
             console.warn('[OUTBOX PRODUCT ERROR]:', err.message);
         }
+    }
+
+    /**
+     * Encola la sincronización de un usuario (crear, editar, cambiar clave/PIN o desactivar)
+     */
+    async queueUser(user) {
+        if (!user || !user.id) return;
+        try {
+            const payload = await this._buildUserCloudPayload(user);
+            await this.queueEvent('users', user.id, 'UPSERT', payload);
+            if (payload.status !== 'active' && !this._isRealCloudTargetInIsolatedEnv() && this.supabaseUrl && this.serviceKey) {
+                this._revokeCloudAuthUserIfNeeded(payload.id).catch(() => {});
+            }
+        } catch (err) {
+            console.warn('[OUTBOX USER ERROR]:', err.message);
+        }
+    }
+
+    async _revokeCloudAuthUserIfNeeded(posUserId) {
+        if (!posUserId || !this.supabaseUrl || !this.serviceKey) return;
+        const headers = {
+            apikey: this.serviceKey,
+            Authorization: `Bearer ${this.serviceKey}`,
+            'Content-Type': 'application/json'
+        };
+        const lookupRes = await axios.get(
+            `${this.supabaseUrl}/rest/v1/cloud_usuarios?id=eq.${encodeURIComponent(String(posUserId))}&select=id,auth_user_id,role,username,company_id&limit=1`,
+            { headers, timeout: 8000, validateStatus: () => true }
+        );
+        const row = Array.isArray(lookupRes.data) ? lookupRes.data[0] : null;
+        if (row?.auth_user_id) {
+            await axios.put(
+                `${this.supabaseUrl}/auth/v1/admin/users/${encodeURIComponent(String(row.auth_user_id))}`,
+                {
+                    app_metadata: {
+                        pos_active: false,
+                        pos_user_id: String(row.id),
+                        pos_username: String(row.username || ''),
+                        pos_role: String(row.role || 'cashier'),
+                        pos_company_id: String(row.company_id || '2')
+                    }
+                },
+                { headers, timeout: 8000, validateStatus: () => true }
+            );
+        }
+    }
+
+    /**
+     * Volcado completo e idempotente de catálogo, clientes, ventas recientes, cierres y usuarios a Supabase Cloud
+     * para garantizar autonomía 24/7 en terminales móviles incluso con la PC apagada.
+     */
+    async syncFullSnapshot({ force = false, includeSalesDays = 30 } = {}) {
+        if (!this._isIsolatedEnv()) {
+            this.refreshCredentials();
+        }
+        if (this._isRealCloudTargetInIsolatedEnv()) {
+            return { success: false, skipped: true, reason: 'isolated_env' };
+        }
+        if (!this.supabaseUrl || !this.serviceKey) {
+            return { success: false, skipped: true, reason: 'not_configured' };
+        }
+        if (this._fullSyncInFlight) {
+            return this._fullSyncInFlight;
+        }
+
+        const paths = require('../config/paths');
+        const metaFile = path.join(path.dirname(paths.SETTINGS_FILE), 'cloud_full_sync_meta.json');
+        const FULL_SYNC_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+        if (!force) {
+            try {
+                if (fs.existsSync(metaFile)) {
+                    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+                    if (meta?.lastFullSyncAt && (Date.now() - Number(meta.lastFullSyncAt)) < FULL_SYNC_COOLDOWN_MS) {
+                        return { success: true, skipped: true, reason: 'cooldown', lastFullSyncAt: meta.lastFullSyncAt };
+                    }
+                }
+            } catch (_) {}
+        }
+
+        this._fullSyncInFlight = runWithTenantContext({ companyId: '', userId: 'system-supabase-full-sync', isSuperAdmin: true }, async () => {
+            const { Op } = require('sequelize');
+            const { Product, Customer, Sale, SaleItem, CashShift, User } = require('../database/models');
+            const companyKey = normalizeCompanyId(process.env.COMPANY_ID || '2');
+            const companyCond = (companyKey === '2' || companyKey === 'default')
+                ? { [Op.or]: [{ companyId: '2' }, { companyId: 'default' }, { companyId: null }] }
+                : { companyId: companyKey };
+
+            const summary = {
+                config: false,
+                products: 0,
+                customers: 0,
+                sales: 0,
+                cashShifts: 0,
+                users: 0,
+                warnings: []
+            };
+
+            try {
+                await this.syncConfig(true);
+                summary.config = true;
+            } catch (e) {
+                summary.warnings.push(`config: ${e.message}`);
+            }
+
+            // 1. Productos completos (activos e inactivos relevantes)
+            try {
+                const allProducts = await Product.findAll({
+                    where: { ...companyCond, status: 'active' },
+                    raw: true
+                });
+                const prodPayloads = (allProducts || []).map((p) => this._buildProductCloudPayload(p, true));
+                const prodRes = await this._upsertChunks('cloud_productos', prodPayloads, {
+                    fallbackMapper: (row) => this._buildProductCloudPayload(row, false),
+                    chunkSize: 200
+                });
+                if (prodRes.usedFallbackSchema) {
+                    this._supportsExtendedCloudProducts = false;
+                }
+                summary.products = prodRes.synced;
+            } catch (e) {
+                summary.warnings.push(`products: ${e?.response?.data?.message || e.message}`);
+            }
+
+            // 2. Clientes activos
+            try {
+                const allCustomers = await Customer.findAll({
+                    where: { ...companyCond },
+                    raw: true
+                });
+                const custPayloads = (allCustomers || []).map((c) => ({
+                    id: String(c.id),
+                    sucursal_id: this.branchId || 'principal',
+                    nombre: String(c.name || ''),
+                    identificacion: String(c.idDocument || '').substring(0, 50),
+                    telefono: String(c.phone || '').substring(0, 50),
+                    direccion: String(c.address || ''),
+                    limite_credito: Number(Number(c.creditLimit || 0).toFixed(2)),
+                    saldo_pendiente: Number(Number(c.creditBalance || 0).toFixed(2)),
+                    actualizado_el: new Date().toISOString()
+                }));
+                const custRes = await this._upsertChunks('cloud_clientes', custPayloads, {
+                    fallbackMapper: (row) => {
+                        const { sucursal_id: _s, ...base } = row;
+                        return base;
+                    },
+                    chunkSize: 200
+                });
+                summary.customers = custRes.synced;
+            } catch (e) {
+                summary.warnings.push(`customers: ${e?.response?.data?.message || e.message}`);
+            }
+
+            // 3. Ventas recientes (últimos N días, máx 300)
+            try {
+                const cutoffDate = new Date(Date.now() - Math.max(1, includeSalesDays) * 24 * 60 * 60 * 1000);
+                const recentSales = await Sale.findAll({
+                    attributes: ['id', 'date', 'total', 'paymentMethod', 'subtotal', 'tax', 'customerName', 'status', 'exchangeRate', 'createdAt', 'branchId', 'cashierName'],
+                    where: {
+                        ...companyCond,
+                        createdAt: { [Op.gte]: cutoffDate }
+                    },
+                    include: SaleItem ? [{
+                        model: SaleItem,
+                        as: 'SaleItems',
+                        attributes: ['id', 'saleId', 'productId', 'name', 'quantity', 'price', 'subtotal'],
+                        required: false
+                    }] : [],
+                    order: [['createdAt', 'DESC']],
+                    limit: 300
+                });
+                const buildSaleBase = (s) => ({
+                    id: String(s.id),
+                    sucursal_id: String(s.branchId || this.branchId || 'principal'),
+                    numero_factura: String(s.id),
+                    cliente_nombre: String(s.customerName || 'Consumidor Final'),
+                    subtotal: Number(Number(s.subtotal || 0).toFixed(2)),
+                    impuesto: Number(Number(s.tax || 0).toFixed(2)),
+                    total: Number(Number(s.total || 0).toFixed(2)),
+                    metodo_pago: String(s.paymentMethod || 'EFECTIVO'),
+                    items_detalle: Array.isArray(s.SaleItems)
+                        ? s.SaleItems.map((it) => ({
+                            id: it.productId || it.id,
+                            nombre: it.name || 'Producto',
+                            cantidad: Number(it.quantity || 1),
+                            precio: Number(it.price || 0),
+                            total: Number(it.subtotal || 0)
+                        }))
+                        : [],
+                    fecha_hora: s.createdAt || s.date || new Date().toISOString()
+                });
+                const salePayloads = (recentSales || []).map((rec) => {
+                    const s = typeof rec.toJSON === 'function' ? rec.toJSON() : rec;
+                    const rateVal = Number(s.exchangeRate || 1) || 1;
+                    return {
+                        ...buildSaleBase(s),
+                        total_bs: Number((Number(s.total || 0) * rateVal).toFixed(2)),
+                        tasa_cambio: rateVal,
+                        cajero_nombre: String(s.cashierName || ''),
+                        estado: String(s.status || 'completed')
+                    };
+                });
+                const salesRes = await this._upsertChunks('cloud_ventas', salePayloads, {
+                    fallbackMapper: (row) => {
+                        const { total_bs: _tb, tasa_cambio: _tc, cajero_nombre: _cn, estado: _st, ...base } = row;
+                        return base;
+                    },
+                    chunkSize: 100
+                });
+                summary.sales = salesRes.synced;
+            } catch (e) {
+                summary.warnings.push(`sales: ${e?.response?.data?.message || e.message}`);
+            }
+
+            // 4. Cierres de caja recientes (últimos 30)
+            try {
+                const recentShifts = await CashShift.findAll({
+                    where: { ...companyCond },
+                    order: [['closedAt', 'DESC']],
+                    limit: 30,
+                    raw: true
+                });
+                const shiftPayloads = (recentShifts || []).map((sh) => ({
+                    id: String(sh.id),
+                    sucursal_id: String(sh.branchId || this.branchId || 'principal'),
+                    cajero_nombre: String(sh.userName || sh.cashierName || 'Cajero'),
+                    monto_apertura: Number(Number(sh.initialAmount || sh.openingAmount || 0).toFixed(2)),
+                    total_ventas: Number(Number(sh.totalSales || sh.expectedAmount || 0).toFixed(2)),
+                    total_efectivo: Number(Number(sh.cashSales || sh.finalAmount || 0).toFixed(2)),
+                    total_electronico: Number(Number(sh.electronicSales || 0).toFixed(2)),
+                    diferencia: Number(Number(sh.difference || 0).toFixed(2)),
+                    fecha_apertura: sh.openedAt || sh.createdAt || null,
+                    fecha_cierre: sh.closedAt || sh.updatedAt || new Date().toISOString()
+                }));
+                const shiftsRes = await this._upsertChunks('cloud_cierres_caja', shiftPayloads, { chunkSize: 100 });
+                summary.cashShifts = shiftsRes.synced;
+            } catch (e) {
+                summary.warnings.push(`cashShifts: ${e?.response?.data?.message || e.message}`);
+            }
+
+            // 5. Directorio privado de usuarios (solo hashes bcrypt) para login Cloud 24/7
+            try {
+                const allUsers = await User.findAll({
+                    where: { ...companyCond },
+                    raw: true
+                });
+                const userPayloads = [];
+                for (const u of (allUsers || [])) {
+                    userPayloads.push(await this._buildUserCloudPayload(u));
+                }
+                const usersRes = await this._upsertChunks('cloud_usuarios', userPayloads, { chunkSize: 100 });
+                summary.users = usersRes.synced;
+            } catch (e) {
+                summary.warnings.push(`users: ${e?.response?.data?.message || e.message}`);
+            }
+
+            try {
+                fs.writeFileSync(metaFile, JSON.stringify({
+                    lastFullSyncAt: Date.now(),
+                    summary
+                }, null, 2), 'utf8');
+            } catch (_) {}
+
+            console.log(`☁️ [SUPABASE FULL SYNC] Snapshot completado: ${summary.products} productos, ${summary.customers} clientes, ${summary.sales} ventas, ${summary.users} usuarios.`);
+            return { success: summary.warnings.length === 0 || summary.products > 0 || summary.users > 0, summary };
+        }).finally(() => {
+            this._fullSyncInFlight = null;
+        });
+
+        return this._fullSyncInFlight;
     }
 
     /**
@@ -810,6 +1235,14 @@ class SupabaseSyncService {
         if (typeof this.purgeTimer.unref === 'function') this.purgeTimer.unref();
         // Purga inicial al arrancar
         this.purgeOldSyncedRecords(30).catch(() => {});
+
+        // Snapshot completo inicial (productos, clientes, ventas, cierres y usuarios) a los 6s del arranque
+        this.initialSnapshotTimer = setTimeout(() => {
+            this.syncFullSnapshot({ force: false }).catch((err) => {
+                console.warn('[SUPABASE FULL SYNC] Aviso en snapshot inicial:', err?.message || err);
+            });
+        }, 6000);
+        if (typeof this.initialSnapshotTimer.unref === 'function') this.initialSnapshotTimer.unref();
     }
 
     stop() {
@@ -820,6 +1253,10 @@ class SupabaseSyncService {
         if (this.purgeTimer) {
             clearInterval(this.purgeTimer);
             this.purgeTimer = null;
+        }
+        if (this.initialSnapshotTimer) {
+            clearTimeout(this.initialSnapshotTimer);
+            this.initialSnapshotTimer = null;
         }
     }
 }

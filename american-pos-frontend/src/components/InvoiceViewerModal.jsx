@@ -5,6 +5,7 @@ import {
     Expand, Shrink, RefreshCw
 } from 'lucide-react';
 import useAuthenticatedInvoiceUrl from '../hooks/useAuthenticatedInvoiceUrl';
+import { printBlobUrl } from '../utils/printHtmlDocument';
 
 export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title = 'Factura Real Digitalizada', details = {} }) {
     const [zoom, setZoom] = useState(1);
@@ -110,28 +111,7 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
 
     const handlePrint = () => {
         if (!resolvedUrl) return;
-        if (isPdf) {
-            const printWindow = window.open(resolvedUrl, '_blank');
-            if (printWindow) {
-                printWindow.focus();
-                printWindow.print();
-            }
-        } else {
-            const printWindow = window.open('', '_blank');
-            if (printWindow) {
-                const doc = printWindow.document;
-                doc.open();
-                doc.write('<html><head><title>Imprimir Factura - Isaac POS</title><style>body{margin:0;display:flex;align-items:center;justify-content:center;background:#fff;}img{max-width:100%;height:auto;}@page{margin:5mm;}</style></head><body></body></html>');
-                doc.close();
-                const img = doc.createElement('img');
-                img.src = resolvedUrl;
-                img.onload = () => {
-                    printWindow.print();
-                    printWindow.close();
-                };
-                doc.body.appendChild(img);
-            }
-        }
+        printBlobUrl(resolvedUrl, { isPdf, title: 'Imprimir Factura - Isaac POS' });
     };
 
     const handleDownload = () => {

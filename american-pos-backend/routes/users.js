@@ -5,6 +5,7 @@ const { isAdmin, isSuperAdmin, invalidateUserAuthCache } = require('../middlewar
 const { disconnectUserSockets } = require('../services/SocketGateway');
 const { revokeSession } = require('../utils/sessionRegistry');
 const { generateRobustId, safeSecretEqual } = require('../utils/helpers');
+const SupabaseSyncService = require('../services/SupabaseSyncService');
 const validate = require('../middleware/validate');
 const { createUserSchema, updateUserSchema, supervisorPinSchema } = require('../schemas/userSchema');
 const { Op } = require('sequelize');
@@ -145,6 +146,7 @@ router.post('/', validate(createUserSchema), async (req, res) => {
         });
 
         const { password: _, supervisorPin: _pin, quickPin: _qpin, biometricTokenHash: _bio, ...safeUser } = newUser.toJSON();
+        SupabaseSyncService.queueUser(newUser).catch(() => {});
         const safeCreatedUser = {
             ...safeUser,
             hasPin: Boolean(hashedSupervisorPin),
@@ -293,6 +295,10 @@ router.put('/:id', validate(updateUserSchema), async (req, res) => {
                 where: { id, companyId: companyCondition },
                 attributes: { exclude: ['password', 'quickPin', 'biometricTokenHash', 'currentSessionId'] }
             });
+            const fullFreshUser = await User.findOne({ where: { id, companyId: companyCondition } }).catch(() => null);
+            if (fullFreshUser) {
+                SupabaseSyncService.queueUser(fullFreshUser).catch(() => {});
+            }
             let userPermissions = freshUser?.permissions || {};
             if (typeof userPermissions === 'string') {
                 try { userPermissions = JSON.parse(userPermissions); } catch (e) { userPermissions = {}; }
@@ -372,6 +378,7 @@ router.delete('/:id', async (req, res) => {
                 currentSessionId: revokeSession(null, null, { allDevices: true })
             });
             invalidateUserAuthCache(id);
+            SupabaseSyncService.queueUser(targetUser).catch(() => {});
             const io = req.app.get('io') || global.io;
             if (io) disconnectUserSockets(io, id, 'Cuenta desactivada por administrador');
             return res.json({ message: 'Usuario desactivado correctamente' });
@@ -475,6 +482,7 @@ router.post('/:id/supervisor-pin', validate(supervisorPinSchema), async (req, re
         // 5. Actualizar Usuario
         await user.update({ supervisorPin: hashedPin });
         invalidateUserAuthCache(id);
+        SupabaseSyncService.queueUser(user).catch(() => {});
 
         // 6. Log de Auditoría Obligatorio
         await AuditLog.create({
@@ -517,6 +525,7 @@ router.patch('/:id/toggle-status', async (req, res) => {
         }
         await targetUser.update(statusUpdate);
         invalidateUserAuthCache(targetUser.id);
+        SupabaseSyncService.queueUser(targetUser).catch(() => {});
         if (newStatus !== 'active') {
             const io = req.app.get('io') || global.io;
             if (io) disconnectUserSockets(io, targetUser.id, 'Cuenta suspendida por administrador');

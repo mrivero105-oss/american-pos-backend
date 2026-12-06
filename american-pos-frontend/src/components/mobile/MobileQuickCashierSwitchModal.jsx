@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react';
 import { X, UserCheck, Lock, Delete, RefreshCw } from 'lucide-react';
-import { Capacitor } from '@capacitor/core';
-import api, { PosNativeHardware } from '../../services/api';
+import api from '../../services/api';
 
 const CACHED_CASHIERS_KEY = 'isaac_pos_cached_cashiers';
 
@@ -27,9 +26,6 @@ export default function MobileQuickCashierSwitchModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    if (Capacitor.isNativePlatform()) {
-      PosNativeHardware?.setScreenSecure?.({ secure: true, enabled: true }).catch(() => {});
-    }
     setPin('');
     setError('');
     setSelectedCashier(null);
@@ -51,12 +47,6 @@ export default function MobileQuickCashierSwitchModal({
         }
       })
       .catch(() => {});
-
-    return () => {
-      if (Capacitor.isNativePlatform()) {
-        PosNativeHardware?.setScreenSecure?.({ secure: false, enabled: false }).catch(() => {});
-      }
-    };
   }, [isOpen]);
 
   if (!isOpen) return null;

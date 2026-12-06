@@ -635,14 +635,34 @@ export const probeLanFailbackIfWifi = async () => {
     return null;
 };
 
+let lastAutoFailoverAt = 0;
+const tryAutoSwitchNetworkIfNeeded = async () => {
+    const returnedToLan = await probeLanFailbackIfWifi().catch(() => null);
+    if (returnedToLan) return returnedToLan;
+    const now = Date.now();
+    if (now - lastAutoFailoverAt < 15000) return null;
+    const isDesktop = typeof window !== 'undefined' && Boolean(window.electronAPI);
+    const currentRole = typeof localStorage !== 'undefined' ? (localStorage.getItem('isaac_pos_node_role') || 'client') : 'client';
+    if (isDesktop && currentRole !== 'client') return null;
+    const currentUrl = api.defaults.baseURL || getBaseUrl();
+    const remoteUrl = getRemoteServerUrl();
+    if (!remoteUrl || !currentUrl || isRemotePublicUrl(currentUrl)) return null;
+    lastAutoFailoverAt = now;
+    const lanAlive = await checkServerHealth(currentUrl, { timeoutMs: 1200 }).catch(() => false);
+    if (!lanAlive) {
+        return await autoDiscoverServer().catch(() => null);
+    }
+    return null;
+};
+
 if (typeof window !== 'undefined') {
     window.addEventListener('online', () => {
-        probeLanFailbackIfWifi().catch(() => {});
+        tryAutoSwitchNetworkIfNeeded().catch(() => {});
     });
     if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
-                probeLanFailbackIfWifi().catch(() => {});
+                tryAutoSwitchNetworkIfNeeded().catch(() => {});
             }
         });
     }
@@ -982,11 +1002,26 @@ api.interceptors.response.use(
                 const isLogin = error.config && error.config.url && error.config.url.includes('/auth/login');
                 const isMe = error.config && error.config.url && error.config.url.includes('/auth/me');
                 const isLoginPage = window.location.hash.includes('/login') || window.location.pathname.includes('/login');
-
                 const isLockScreen = document.body?.dataset?.screenLocked === 'true';
 
+                const reqHeaders = error.config?.headers || {};
+                const rawAuthHeader = typeof reqHeaders.get === 'function'
+                    ? reqHeaders.get('Authorization')
+                    : (reqHeaders.Authorization || reqHeaders.authorization || '');
+                const sentBearerToken = String(rawAuthHeader || '').trim().toLowerCase().startsWith('bearer ');
+                const isOfflineNoToken = typeof localStorage !== 'undefined'
+                    && localStorage.getItem('isaac_pos_is_offline_mode') === 'true'
+                    && !secureMobileStorage.getToken();
+                const hasActiveSession = secureMobileStorage.isSessionActive();
+
                 if (!isLogout && !isLogin && !isMe && !isLoginPage && !isLockScreen) {
-                    window.dispatchEvent(new CustomEvent('auth-unauthorized'));
+                    if (isOfflineNoToken && !sentBearerToken) {
+                        window.dispatchEvent(new CustomEvent('auth-online-reauth-needed', {
+                            detail: { reason: 'Sesión offline detectó retorno del servidor PC; se requiere obtener JWT fresco.' }
+                        }));
+                    } else if (hasActiveSession || sentBearerToken) {
+                        window.dispatchEvent(new CustomEvent('auth-unauthorized'));
+                    }
                 }
             } else if (error.response.status === 426) {
                 const data = error.response.data || {};
@@ -1015,7 +1050,13 @@ api.interceptors.response.use(
                     window.dispatchEvent(new CustomEvent('license-required', { detail: data }));
                 }
             }
-        } else if (typeof window !== 'undefined' && !window.electronAPI && navigator.onLine !== false) {
+        } else if (
+            typeof window !== 'undefined' &&
+            !window.electronAPI &&
+            navigator.onLine !== false &&
+            localStorage.getItem('isaac_pos_is_cloud_mode') !== 'true' &&
+            !(localStorage.getItem('isaac_pos_is_offline_mode') === 'true' && !secureMobileStorage.getToken())
+        ) {
             const now = Date.now();
             if (!window.__lastDhcpHealAt || now - window.__lastDhcpHealAt > 30000) {
                 window.__lastDhcpHealAt = now;

@@ -471,7 +471,17 @@ router.get('/pago-movil', async (req, res) => {
 
 router.post('/business', async (req, res) => {
     try {
-        const info = req.body;
+        const rawBody = req.body;
+        if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+            return res.status(400).json({ error: 'Datos de configuración de negocio inválidos.' });
+        }
+        const FORBIDDEN_INFO_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'jwtSecret', 'emailPassword', 'adminPin', 'licenseKey', 'dbPassword', 'syncSecretKey']);
+        const info = {};
+        for (const [k, v] of Object.entries(rawBody)) {
+            if (!FORBIDDEN_INFO_KEYS.has(k)) {
+                info[k] = v;
+            }
+        }
         const role = req.user?.role?.toLowerCase();
         const hasPermission = req.user?.permissions?.canManageSettings;
         
@@ -491,9 +501,13 @@ router.post('/business', async (req, res) => {
         const companyId = (!req.user?.companyId || req.user?.companyId === 'default' || req.user?.companyId === 'admin') ? '2' : req.user.companyId;
         const allSettings = getCachedSettings();
         const userSettings = allSettings[companyId] || { exchangeRate: 1.0, businessInfo: {} };
-        userSettings.businessInfo = info;
+        const mergedBusinessInfo = {
+            ...(userSettings.businessInfo && typeof userSettings.businessInfo === 'object' ? userSettings.businessInfo : {}),
+            ...info
+        };
+        userSettings.businessInfo = mergedBusinessInfo;
         if (companyId === '2' && allSettings['default']) {
-            allSettings['default'].businessInfo = info;
+            allSettings['default'].businessInfo = mergedBusinessInfo;
         }
         if (info && info.cashDifferenceToleranceUsd !== undefined) {
             userSettings.cashDifferenceToleranceUsd = Number(info.cashDifferenceToleranceUsd);

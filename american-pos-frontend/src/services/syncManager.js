@@ -2,6 +2,7 @@ import api from './api';
 import { db as primaryDb } from './db';
 import db from '../db/localDb';
 import { recordDiagnosticEvent } from './mobileDiagnosticsService';
+import secureMobileStorage from '../utils/secureMobileStorage';
 
 const SYNC_ALERTS_STORAGE_KEY = 'pos_mobile_sync_alerts_v1';
 
@@ -58,6 +59,13 @@ class SyncManager {
   }
 
   canAttemptNetworkSync() {
+    if (
+      typeof localStorage !== 'undefined' &&
+      localStorage.getItem('isaac_pos_is_offline_mode') === 'true' &&
+      !secureMobileStorage.getToken()
+    ) {
+      return false;
+    }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       // Permitir intento únicamente si el endpoint apunta a un servidor LAN local (Wi-Fi sin salida WAN)
       const baseUrl = String(api?.defaults?.baseURL || '');
@@ -512,10 +520,18 @@ class SyncManager {
 
         console.warn('[SyncManager] Error al procesar item en syncQueue:', itemErr.message);
         const retries = (Number(item.retryCount) || 0) + 1;
+        if (status === 404 && item.ignoreIfNotFound) {
+          // Operación condicional (ej. reembolso tras timeout de venta offline que finalmente no llegó a la PC)
+          await primaryDb.delete('syncQueue', item.id);
+          continue;
+        }
         if (status === 409) {
+          const existingShift = itemErr.response?.data?.existingShift || itemErr.response?.data?.shift;
           const existingEntity = itemErr.response?.data?.product || itemErr.response?.data?.customer || itemErr.response?.data?.expense || itemErr.response?.data?.existing;
           const tempIdRef = item.tempLocalId || item.tempId || null;
-          if (item.endpoint === '/products' && existingEntity?.id && tempIdRef) {
+          if (item.endpoint === '/cash/open' && existingShift?.id && tempIdRef) {
+            await this.reconcileOfflineShift(tempIdRef, existingShift);
+          } else if (item.endpoint === '/products' && existingEntity?.id && tempIdRef) {
             await this.reconcileOfflineProduct(item.payload, existingEntity, tempIdRef);
           } else if (item.endpoint === '/customers' && existingEntity?.id && tempIdRef) {
             await this.reconcileOfflineCustomer(item.payload, existingEntity, tempIdRef);
@@ -681,8 +697,15 @@ class SyncManager {
           }
         }
 
+        const activeCompanyId = String(
+          localStorage.getItem('companyId') || secureMobileStorage.getUserProfile?.()?.companyId || ''
+        ).trim();
+
         if (pendingPrimary.length > 0 && db.sales) {
           for (const ps of pendingPrimary) {
+            if (activeCompanyId && ps?.companyId && String(ps.companyId) !== activeCompanyId) {
+              continue;
+            }
             const existsInDexie = await db.sales.get(ps.id);
             if (!existsInDexie) {
               await db.sales.put({ ...ps, status: 'pending_sync' });
@@ -693,11 +716,29 @@ class SyncManager {
         console.warn('[SyncManager] Error migrando ventas pendientes desde primaryDb:', e?.message || e);
       }
 
-      const pendingSales = await db.sales
+      const activeSyncCompanyId = String(
+        localStorage.getItem('companyId') || secureMobileStorage.getUserProfile?.()?.companyId || ''
+      ).trim();
+
+      const allPendingSales = await db.sales
         .where('status')
         .equals('pending_sync')
-        .limit(this.batchSize)
         .toArray();
+
+      const skippedCrossTenant = [];
+      const pendingSales = allPendingSales
+        .filter((sale) => {
+          if (activeSyncCompanyId && sale?.companyId && String(sale.companyId) !== activeSyncCompanyId) {
+            skippedCrossTenant.push(sale.id);
+            return false;
+          }
+          return true;
+        })
+        .slice(0, this.batchSize);
+
+      if (skippedCrossTenant.length > 0) {
+        console.warn(`[SyncManager] Omitiendo ${skippedCrossTenant.length} venta(s) offline pertenecientes a otra empresa distinta de ${activeSyncCompanyId}.`);
+      }
 
       if (pendingSales.length > 0) {
         console.log(`[SyncManager] DAG Fase 3: Sincronizando ${pendingSales.length} ventas offline hacia el servidor...`);

@@ -11,10 +11,13 @@ import api, {
 } from '../../services/api';
 import { parseMobilePairingPayload, scanPairingQrNative } from '../../utils/mobilePairingQr';
 import { resetLocalTenantWorkspace } from '../../utils/mobileResilience';
+import secureMobileStorage from '../../utils/secureMobileStorage';
 import localDb from '../../db/localDb';
 import { db as primaryDb } from '../../services/db';
 import lanSyncService from '../../services/lanSyncService';
 import syncManager from '../../services/syncManager';
+import syncService from '../../services/syncService';
+import cloudAuthAndDataService from '../../services/cloudAuthAndDataService';
 import cloudRateSyncService from '../../services/cloudRateSyncService';
 import mobilePrinterService from '../../services/mobilePrinterService';
 import { cacheAllProductImages } from '../../services/imageCache';
@@ -44,6 +47,37 @@ const computeCatalogSignature = (list) => {
   const first = list[0];
   const last = list[len - 1];
   return `${len}:${Math.round(sum)}:${first?.id || ''}:${last?.id || ''}:${last?.updatedAt || ''}`;
+};
+
+/**
+ * Lee un store local con presupuesto blando (por defecto 350ms) para que la red (PC LAN o Supabase Cloud)
+ * JAMÁS quede bloqueada detrás de una lectura lenta de filas legadas en SQLite.
+ * Si la lectura termina tarde (ej. dispositivo sin red), invoca onLateData para hidratar igualmente la UI.
+ */
+const readLocalWithSoftBudget = async (readPromise, budgetMs = 350, onLateData = null) => {
+  let settled = false;
+  let timer = null;
+  const safeRead = Promise.resolve(readPromise)
+    .then((items) => {
+      const list = Array.isArray(items) ? items : [];
+      if (settled && list.length > 0 && typeof onLateData === 'function') {
+        try { onLateData(list); } catch { /* noop */ }
+      }
+      return { timedOut: false, items: list };
+    })
+    .catch(() => ({ timedOut: false, items: [] }));
+
+  const timeoutRace = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      settled = true;
+      resolve({ timedOut: true, items: [] });
+    }, budgetMs);
+  });
+
+  const winner = await Promise.race([safeRead, timeoutRace]);
+  settled = true;
+  if (timer) clearTimeout(timer);
+  return winner;
 };
 
 /**
@@ -338,35 +372,56 @@ export function useMobileCatalogAndSync({
     let localItems = [];
     try {
       if (localDb && localDb.sales) {
-        const orderedLocal = await localDb.sales.orderBy('created_at').reverse().limit(100).toArray();
-        localItems = Array.isArray(orderedLocal) ? orderedLocal : [];
+        const readLocalSales = async () => {
+          try {
+            const orderedLocal = await localDb.sales.orderBy('created_at').reverse().limit(100).toArray();
+            return Array.isArray(orderedLocal) ? orderedLocal : [];
+          } catch (localErr) {
+            console.warn('[MobilePOS] Error ordenando ventas locales, usando respaldo:', localErr?.message || localErr);
+            const rawLocal = await localDb.sales.toArray();
+            const sortedFallback = Array.isArray(rawLocal)
+              ? [...rawLocal].sort((a, b) => {
+                  const ta = new Date(a?.created_at || a?.createdAt || a?.date || 0).getTime() || 0;
+                  const tb = new Date(b?.created_at || b?.createdAt || b?.date || 0).getTime() || 0;
+                  return tb - ta;
+                })
+              : [];
+            return sortedFallback.slice(0, 100);
+          }
+        };
+        const localRes = await readLocalWithSoftBudget(readLocalSales(), 350, (lateSales) => {
+          setSalesHistory((prev) => (Array.isArray(prev) && prev.length > 0 ? prev : lateSales));
+        });
+        localItems = localRes.items;
       }
-    } catch (localErr) {
-      console.warn('[MobilePOS] Error ordenando ventas locales, usando respaldo:', localErr?.message || localErr);
-      try {
-        const rawLocal = await localDb.sales.toArray();
-        const sortedFallback = Array.isArray(rawLocal)
-          ? [...rawLocal].sort((a, b) => {
-              const ta = new Date(a?.created_at || a?.createdAt || a?.date || 0).getTime() || 0;
-              const tb = new Date(b?.created_at || b?.createdAt || b?.date || 0).getTime() || 0;
-              return tb - ta;
-            })
-          : [];
-        localItems = sortedFallback.slice(0, 100);
-      } catch (fallbackErr) {
-        console.warn('[MobilePOS] Error leyendo ventas locales:', fallbackErr?.message || fallbackErr);
-      }
+    } catch (fallbackErr) {
+      console.warn('[MobilePOS] Error leyendo ventas locales:', fallbackErr?.message || fallbackErr);
     }
 
     let remoteItems = [];
-    try {
-      const res = await api.get('/sales?limit=100', { timeout: 8000 });
-      const rawList = Array.isArray(res.data)
-        ? res.data
-        : (res.data?.data || res.data?.sales || res.data?.rows || []);
-      remoteItems = Array.isArray(rawList) ? rawList : [];
-    } catch (_e) {
-      console.warn('[MobilePOS] Error al cargar ventas del servidor:', _e);
+    let fetchedFromPc = false;
+    if (cloudAuthAndDataService.isCloudOnlyMode()) {
+      const cloudRes = await cloudAuthAndDataService.fetchCloudSales(150).catch(() => null);
+      if (cloudRes?.ok && Array.isArray(cloudRes.sales)) {
+        remoteItems = cloudRes.sales;
+      }
+    } else {
+      try {
+        const res = await api.get('/sales?limit=100', { timeout: 8000 });
+        const rawList = Array.isArray(res.data)
+          ? res.data
+          : (res.data?.data || res.data?.sales || res.data?.rows || []);
+        remoteItems = Array.isArray(rawList) ? rawList : [];
+        fetchedFromPc = true;
+      } catch (_e) {
+        console.warn('[MobilePOS] Error al cargar ventas del servidor:', _e);
+        if (cloudAuthAndDataService.canReadFromSupabaseCloud()) {
+          const cloudRes = await cloudAuthAndDataService.fetchCloudSales(150).catch(() => null);
+          if (cloudRes?.ok && Array.isArray(cloudRes.sales)) {
+            remoteItems = cloudRes.sales;
+          }
+        }
+      }
     }
 
     const map = new Map();
@@ -385,6 +440,24 @@ export function useMobileCatalogAndSync({
 
     const merged = Array.from(map.values()).sort((a, b) => getSortableTime(b) - getSortableTime(a));
     setSalesHistory(merged);
+
+    // Persistir caché de ventas recientes (PC o Nube) en SQLite preservando siempre las ventas pending_sync
+    if ((fetchedFromPc || remoteItems.length > 0) && primaryDb && typeof primaryDb.replaceAllAtomic === 'function') {
+      try {
+        const pendingLocal = localItems.filter(
+          (s) => s && (s.status === 'pending_sync' || s.isOffline === true || String(s.id || '').startsWith('off_'))
+        );
+        const pendingIds = new Set(pendingLocal.map((s) => String(s.id)));
+        const syncedRemote = remoteItems
+          .filter((s) => s?.id && !pendingIds.has(String(s.id)))
+          .slice(0, 120)
+          .map((s) => ({ ...s, status: s.status || 'synced', isOffline: false }));
+        if (syncedRemote.length > 0) {
+          await primaryDb.replaceAllAtomic('sales', [...pendingLocal, ...syncedRemote], 'id');
+        }
+      } catch { /* Caché best-effort */ }
+    }
+
     await countPendingOfflineSales();
   }, [countPendingOfflineSales]);
 
@@ -399,6 +472,28 @@ export function useMobileCatalogAndSync({
       }
     } catch (caughtErr) {
       console.warn('[MobileCatalogSync] Error leyendo caché local de ajustes:', caughtErr?.message || caughtErr);
+    }
+
+    if (cloudAuthAndDataService.isCloudOnlyMode()) {
+      const cloudCfg = await cloudAuthAndDataService.fetchCloudBusinessConfig().catch(() => null);
+      if (cloudCfg?.ok && cloudCfg.config) {
+        const cfg = cloudCfg.config;
+        if (cfg.exchangeRate > 0) {
+          setExchangeRate(cfg.exchangeRate);
+          try {
+            localStorage.setItem('pos_cached_exchange_rate', String(cfg.exchangeRate));
+            localStorage.setItem('pos_exchange_rate', String(cfg.exchangeRate));
+          } catch { /* noop */ }
+        }
+        if (cfg.businessInfo) {
+          setBusinessInfo((prev) => {
+            const updated = { ...prev, ...cfg.businessInfo };
+            try { localStorage.setItem('pos_cached_business_info', JSON.stringify(updated)); } catch { /* noop */ }
+            return updated;
+          });
+        }
+      }
+      return;
     }
 
     try {
@@ -477,12 +572,18 @@ export function useMobileCatalogAndSync({
   const loadPromotions = useCallback(async () => {
     try {
       if (localDb && localDb.promotions) {
-        const cachedPromos = await localDb.promotions.toArray();
-        if (Array.isArray(cachedPromos) && cachedPromos.length > 0) {
-          setPromotions(cachedPromos.filter((p) => p.isActive));
+        const promoRes = await readLocalWithSoftBudget(localDb.promotions.toArray(), 300, (latePromos) => {
+          setPromotions((prev) => (Array.isArray(prev) && prev.length > 0 ? prev : latePromos.filter((p) => p.isActive)));
+        });
+        if (promoRes.items.length > 0) {
+          setPromotions(promoRes.items.filter((p) => p.isActive));
         }
       }
     } catch { /* noop */ }
+
+    if (cloudAuthAndDataService.isCloudOnlyMode()) {
+      return;
+    }
 
     try {
       const res = await api.get('/promotions', { timeout: 3500 });
@@ -504,12 +605,18 @@ export function useMobileCatalogAndSync({
     let localCount = 0;
     let localItems = [];
     try {
-      if (localDb && localDb.products) {
-        localItems = await localDb.products.toArray();
-      }
-      if ((!localItems || localItems.length === 0) && primaryDb) {
-        localItems = await primaryDb.getAll('products');
-      }
+      const localReader = (localDb && localDb.products)
+        ? localDb.products.toArray()
+        : (primaryDb ? primaryDb.getAll('products') : Promise.resolve([]));
+      const localRes = await readLocalWithSoftBudget(localReader, 350, (lateItems) => {
+        if (!Array.isArray(lateItems) || lateItems.length === 0) return;
+        setProducts((prev) => {
+          if (Array.isArray(prev) && prev.length > 0) return prev;
+          catalogSignatureRef.current = computeCatalogSignature(lateItems);
+          return lateItems;
+        });
+      });
+      localItems = localRes.items;
       if (localItems && localItems.length > 0) {
         localCount = localItems.length;
         const localSig = computeCatalogSignature(localItems);
@@ -556,8 +663,41 @@ export function useMobileCatalogAndSync({
     };
 
     const PRODUCTS_LAST_SYNC_KEY = 'pos_mobile_products_last_sync';
+    const PRODUCTS_EXPECTED_COUNT_KEY = 'pos_mobile_products_expected_count';
+    const CATALOG_INTEGRITY_FLAG_KEY = 'pos_mobile_catalog_integrity_v2446';
+
+    // Fast-Path 0ms en Modo Nube 24/7: evitar 10-25s de timeouts TCP contra IP LAN privada inalcanzable
+    if (cloudAuthAndDataService.isCloudOnlyMode()) {
+      const needsIntegrityHeal = !localStorage.getItem(CATALOG_INTEGRITY_FLAG_KEY);
+      const cloudSyncRes = await syncService.syncFromSupabaseCloud({ force: isForceFull || needsIntegrityHeal }).catch(() => null);
+      const cloudList = (Array.isArray(cloudSyncRes?.products) && cloudSyncRes.products.length > 0)
+        ? cloudSyncRes.products
+        : (localItems.length > 0 ? localItems : await primaryDb.getAll('products').catch(() => []));
+      if (Array.isArray(cloudList) && cloudList.length > 0) {
+        const nextSig = computeCatalogSignature(cloudList);
+        if (catalogSignatureRef.current !== nextSig) {
+          catalogSignatureRef.current = nextSig;
+          setProducts(cloudList);
+        }
+        if (cloudSyncRes?.success && Array.isArray(cloudSyncRes?.products) && cloudSyncRes.products.length > 0) {
+          try {
+            localStorage.setItem(CATALOG_INTEGRITY_FLAG_KEY, 'ok');
+            localStorage.setItem(PRODUCTS_EXPECTED_COUNT_KEY, String(cloudSyncRes.products.length));
+          } catch { /* noop */ }
+        }
+      } else if (cloudSyncRes?.authError) {
+        showToast?.('⚠️ Sesión nube requerida: inicia sesión con tu usuario y clave para sincronizar 24/7');
+      }
+      return;
+    }
+
     try {
-      const lastSyncIso = !isForceFull && localCount > 0 ? localStorage.getItem(PRODUCTS_LAST_SYNC_KEY) : null;
+      const needsIntegrityHeal = !localStorage.getItem(CATALOG_INTEGRITY_FLAG_KEY);
+      const expectedLocalCount = Number(localStorage.getItem(PRODUCTS_EXPECTED_COUNT_KEY) || 0);
+      const looksTruncated = expectedLocalCount > 50 && localCount < Math.floor(expectedLocalCount * 0.8);
+      const lastSyncIso = (!isForceFull && !needsIntegrityHeal && !looksTruncated && localCount > 0)
+        ? localStorage.getItem(PRODUCTS_LAST_SYNC_KEY)
+        : null;
       if (lastSyncIso) {
         const deltaRes = await api.get(`/products?minimal=true&limit=0&since=${encodeURIComponent(lastSyncIso)}`, { timeout: 10000 });
         const deltaPayload = deltaRes?.data;
@@ -673,9 +813,11 @@ export function useMobileCatalogAndSync({
         if (needsPersistence) {
           let mergedCatalog = adjustedRaw;
           try {
-            const existingAll = await primaryDb.getAll('products').catch(() => []);
+            const existingOffline = typeof primaryDb?.getOfflinePendingRecords === 'function'
+              ? await primaryDb.getOfflinePendingRecords('products').catch(() => [])
+              : await primaryDb.getAll('products').catch(() => []);
             const incomingIds = new Set(adjustedRaw.map((p) => String(p.id)).filter(Boolean));
-            const offlineOnly = (existingAll || []).filter(
+            const offlineOnly = (existingOffline || []).filter(
               (p) => p?.id && String(p.id).startsWith('off_prod_') && !incomingIds.has(String(p.id))
             );
             if (offlineOnly.length > 0) mergedCatalog = [...offlineOnly, ...adjustedRaw];
@@ -687,15 +829,29 @@ export function useMobileCatalogAndSync({
             await primaryDb.replaceAllAtomic('products', mergedCatalog, 'id');
             try {
               localStorage.setItem(PRODUCTS_LAST_SYNC_KEY, activeServerTime || new Date().toISOString());
+              localStorage.setItem(PRODUCTS_EXPECTED_COUNT_KEY, String(mergedCatalog.length));
+              localStorage.setItem(CATALOG_INTEGRITY_FLAG_KEY, 'ok');
             } catch { /* noop */ }
           } catch (persistErr) {
             console.warn('[MobilePOSSimulator] Error guardando catálogo offline en BD local:', persistErr?.message || persistErr);
           }
-          cacheAllProductImages(adjustedRaw, { concurrency: 2, yieldMs: 25 }).catch(() => {});
+          // Pre-cachear solo el bloque inicial visible (60 ítems) para no saturar red/CPU; el resto se cachea bajo demanda al hacer scroll
+          cacheAllProductImages(adjustedRaw.slice(0, 60), { concurrency: 3, yieldMs: 15 }).catch(() => {});
         } else {
           try {
             localStorage.setItem(PRODUCTS_LAST_SYNC_KEY, activeServerTime || new Date().toISOString());
+            localStorage.setItem(PRODUCTS_EXPECTED_COUNT_KEY, String(adjustedRaw.length));
+            localStorage.setItem(CATALOG_INTEGRITY_FLAG_KEY, 'ok');
           } catch { /* noop */ }
+        }
+      } else if (activeRes.status === 'rejected' && inactiveRes.status === 'rejected' && cloudAuthAndDataService.canReadFromSupabaseCloud()) {
+        const cloudSyncRes = await syncService.syncFromSupabaseCloud().catch(() => null);
+        const cloudList = (Array.isArray(cloudSyncRes?.products) && cloudSyncRes.products.length > 0)
+          ? cloudSyncRes.products
+          : await primaryDb.getAll('products').catch(() => []);
+        if (Array.isArray(cloudList) && cloudList.length > 0) {
+          catalogSignatureRef.current = computeCatalogSignature(cloudList);
+          setProducts(cloudList);
         }
       } else if (!isRetryRun && localCount === 0) {
         loadProductsRetryTimerRef.current = setTimeout(() => {
@@ -704,20 +860,43 @@ export function useMobileCatalogAndSync({
       }
     } catch (netErr) {
       console.warn('[MobilePOSSimulator] Error cargando productos:', netErr?.message || netErr);
+      if (cloudAuthAndDataService.canReadFromSupabaseCloud()) {
+        const cloudSyncRes = await syncService.syncFromSupabaseCloud().catch(() => null);
+        const cloudList = (Array.isArray(cloudSyncRes?.products) && cloudSyncRes.products.length > 0)
+          ? cloudSyncRes.products
+          : await primaryDb.getAll('products').catch(() => []);
+        if (Array.isArray(cloudList) && cloudList.length > 0) {
+          catalogSignatureRef.current = computeCatalogSignature(cloudList);
+          setProducts(cloudList);
+          return;
+        }
+      }
       if (!isRetryRun) {
         loadProductsRetryTimerRef.current = setTimeout(() => {
           loadProductsRef.current?.(true);
         }, 2200);
       }
     }
-  }, []);
+  }, [showToast]);
 
   const loadCustomers = useCallback(async () => {
     if (localDb && localDb.customers) {
       try {
-        const localC = await localDb.customers.toArray();
-        if (localC && localC.length > 0) setCustomers(localC);
+        const custRes = await readLocalWithSoftBudget(localDb.customers.toArray(), 300, (lateCust) => {
+          setCustomers((prev) => (Array.isArray(prev) && prev.length > 0 ? prev : lateCust));
+        });
+        if (custRes.items.length > 0) setCustomers(custRes.items);
       } catch { /* noop */ }
+    }
+    if (cloudAuthAndDataService.isCloudOnlyMode()) {
+      const cloudCust = await cloudAuthAndDataService.fetchCloudCustomers(500).catch(() => null);
+      if (cloudCust?.ok && Array.isArray(cloudCust.customers) && cloudCust.customers.length > 0) {
+        setCustomers(cloudCust.customers);
+        if (localDb && localDb.customers) {
+          localDb.customers.bulkPut(cloudCust.customers).catch(() => {});
+        }
+      }
+      return;
     }
     try {
       const res = await api.get('/customers?limit=100', { timeout: 3500 });
@@ -728,7 +907,17 @@ export function useMobileCatalogAndSync({
           localDb.customers.bulkPut(raw).catch(() => {});
         }
       }
-    } catch { /* Modo offline */ }
+    } catch {
+      if (cloudAuthAndDataService.canReadFromSupabaseCloud()) {
+        const cloudCust = await cloudAuthAndDataService.fetchCloudCustomers(500).catch(() => null);
+        if (cloudCust?.ok && Array.isArray(cloudCust.customers) && cloudCust.customers.length > 0) {
+          setCustomers(cloudCust.customers);
+          if (localDb && localDb.customers) {
+            localDb.customers.bulkPut(cloudCust.customers).catch(() => {});
+          }
+        }
+      }
+    }
   }, []);
 
   const syncOfflineSalesQueue = useCallback(async () => {
@@ -828,12 +1017,17 @@ export function useMobileCatalogAndSync({
     const handleStockUpdate = (evt) => {
       const items = evt.detail || [];
       if (Array.isArray(items) && items.length > 0) {
+        const normalizePid = (raw) => String(raw || '').trim().replace(/__bulk$|__mid$|__pres_.*$|__wpres_.*$|__srv_.*$/, '');
         setProducts((prev) => prev.map((p) => {
-          const match = items.find((it) => String(it.productId || it.id) === String(p.id));
-          if (match) {
+          const pid = String(p.id);
+          const matches = items.filter((it) => normalizePid(it.productId || it.producto_id || it.id) === pid);
+          if (matches.length > 0) {
+            const totalDeduct = matches.reduce((sum, match) => {
+              const mult = Math.max(1, Number(match.factorConversion || match.unitsMultiplier || 1));
+              return sum + (Number(match.quantity || 1) * mult);
+            }, 0);
             const cur = Number(p.stockQuantity ?? p.stock ?? 0);
-            const mult = Math.max(1, Number(match.factorConversion || match.unitsMultiplier || 1));
-            const next = Math.max(0, cur - (Number(match.quantity || 1) * mult));
+            const next = Math.max(0, cur - totalDeduct);
             return { ...p, stockQuantity: next, stock: next };
           }
           return p;
@@ -841,6 +1035,15 @@ export function useMobileCatalogAndSync({
       }
     };
     const handleServerDiscovered = () => {
+      const isOfflineNoToken = typeof localStorage !== 'undefined'
+        && localStorage.getItem('isaac_pos_is_offline_mode') === 'true'
+        && !secureMobileStorage.getToken();
+      if (isOfflineNoToken) {
+        window.dispatchEvent(new CustomEvent('auth-online-reauth-needed', {
+          detail: { reason: 'PC detectada: reautentica para sincronizar el catálogo y ventas pendientes.' }
+        }));
+        return;
+      }
       loadProductsRef.current?.();
       loadSettingsRef.current?.();
       syncOfflineSalesQueueRef.current?.();
@@ -885,6 +1088,57 @@ export function useMobileCatalogAndSync({
       setHeldSales((prev) => prev.filter((s) => String(s.id) !== claimedId && String(s.code || '') !== claimedId));
     };
 
+    const handlePosDataSynced = async (evt) => {
+      try {
+        const detail = evt?.detail || {};
+        const directProducts = Array.isArray(detail.products) && detail.products.length > 0
+          ? detail.products
+          : await primaryDb.getAll('products').catch(() => []);
+        if (Array.isArray(directProducts) && directProducts.length > 0) {
+          const nextSig = computeCatalogSignature(directProducts);
+          if (catalogSignatureRef.current !== nextSig) {
+            catalogSignatureRef.current = nextSig;
+            setProducts(directProducts);
+          }
+        }
+        const directCustomers = Array.isArray(detail.customers) && detail.customers.length > 0
+          ? detail.customers
+          : await primaryDb.getAll('customers').catch(() => []);
+        if (Array.isArray(directCustomers) && directCustomers.length > 0) {
+          setCustomers(directCustomers);
+        }
+        if (Array.isArray(detail.sales) && detail.sales.length > 0) {
+          setSalesHistory((prev) => {
+            const map = new Map();
+            (Array.isArray(prev) ? prev : []).forEach((s) => {
+              if (s?.id && (s.status === 'pending_sync' || s.isOffline)) map.set(String(s.id), s);
+            });
+            detail.sales.forEach((s) => {
+              if (s?.id && !map.has(String(s.id))) map.set(String(s.id), s);
+            });
+            return Array.from(map.values()).sort((a, b) => {
+              const ta = new Date(a?.created_at || a?.createdAt || a?.date || 0).getTime() || 0;
+              const tb = new Date(b?.created_at || b?.createdAt || b?.date || 0).getTime() || 0;
+              return tb - ta;
+            });
+          });
+        }
+        const cachedBiz = localStorage.getItem('pos_cached_business_info');
+        if (cachedBiz) {
+          const parsedBiz = JSON.parse(cachedBiz);
+          if (parsedBiz && typeof parsedBiz === 'object') {
+            setBusinessInfo((prev) => ({ ...prev, ...parsedBiz }));
+          }
+        }
+        const cachedRate = parseFloat(localStorage.getItem('pos_cached_exchange_rate') || localStorage.getItem('pos_exchange_rate') || '');
+        if (Number.isFinite(cachedRate) && cachedRate > 0) {
+          setExchangeRate(cachedRate);
+        }
+      } catch (hydrateErr) {
+        console.warn('[MobileCatalogSync] Aviso hidratando pos-data-synced:', hydrateErr?.message || hydrateErr);
+      }
+    };
+
     window.addEventListener('online', handleNetworkOnline);
     window.addEventListener('offline', handleNetworkOffline);
     window.addEventListener('lan-sync-trigger', handleLanSyncTrigger);
@@ -892,6 +1146,7 @@ export function useMobileCatalogAndSync({
     window.addEventListener('server-discovered', handleServerDiscovered);
     window.addEventListener('offline-sales-synced', handleSyncQueueUpdated);
     window.addEventListener('sync-queue-updated', handleSyncQueueUpdated);
+    window.addEventListener('pos-data-synced', handlePosDataSynced);
 
     const primarySocket = socketContext?.socket || lanSyncService.socket || null;
     if (primarySocket) {
@@ -978,6 +1233,7 @@ export function useMobileCatalogAndSync({
       window.removeEventListener('server-discovered', handleServerDiscovered);
       window.removeEventListener('offline-sales-synced', handleSyncQueueUpdated);
       window.removeEventListener('sync-queue-updated', handleSyncQueueUpdated);
+      window.removeEventListener('pos-data-synced', handlePosDataSynced);
       clearTimeout(secondaryInitTimer);
       if (loadProductsRetryTimerRef.current) clearTimeout(loadProductsRetryTimerRef.current);
     };

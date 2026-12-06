@@ -226,17 +226,20 @@ async function readFromLocalDb(canonicalKey, rawUri) {
         }
     }
 
-    for (const k of keysToTry) {
-        if (!k) continue;
-        try {
-            if (localDb && localDb.imageCache) {
-                const dexDoc = await localDb.imageCache.get(k);
-                if (dexDoc && typeof dexDoc.data === 'string' && dexDoc.data.startsWith('data:')) {
-                    return dexDoc.data;
+    // Evitar doble consulta redundante en Android nativo (localDb delega al mismo motor `db`)
+    if (!db.isNativeSqlite || !db.isNativeSqlite()) {
+        for (const k of keysToTry) {
+            if (!k) continue;
+            try {
+                if (localDb && localDb.imageCache) {
+                    const dexDoc = await localDb.imageCache.get(k);
+                    if (dexDoc && typeof dexDoc.data === 'string' && dexDoc.data.startsWith('data:')) {
+                        return dexDoc.data;
+                    }
                 }
+            } catch (_) {
+                // Continuar fallback
             }
-        } catch (_) {
-            // Continuar fallback
         }
     }
 

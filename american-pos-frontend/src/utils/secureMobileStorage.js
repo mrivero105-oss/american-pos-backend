@@ -8,11 +8,17 @@
 
 const TOKEN_KEY = 'auth_token';
 const SYNC_KEY_STORAGE = 'sync_secret_key';
+const CLOUD_TOKEN_KEY = 'isaac_pos_cloud_access_token';
+const CLOUD_REFRESH_KEY = 'isaac_pos_cloud_refresh_token';
+const CLOUD_EXPIRES_KEY = 'isaac_pos_cloud_expires_at';
 const USER_PROFILE_KEY = 'isaac_pos_saved_user_profile';
 const SESSION_ACTIVE_KEY = 'isaac_pos_session_active';
 
 let memoryToken = null;
 let memorySyncKey = null;
+let memoryCloudToken = null;
+let memoryCloudRefreshToken = null;
+let memoryCloudExpiresAt = 0;
 
 function sanitizeProfileForCache(profile) {
   if (!profile || typeof profile !== 'object') return null;
@@ -262,8 +268,135 @@ export const secureMobileStorage = {
     }
   },
 
+  getCloudToken: () => {
+    if (memoryCloudToken) return memoryCloudToken;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        const tok = sessionStorage.getItem(CLOUD_TOKEN_KEY);
+        if (tok) {
+          memoryCloudToken = tok;
+          return tok;
+        }
+      }
+    } catch { /* noop */ }
+    return null;
+  },
+
+  getCloudRefreshToken: () => {
+    if (memoryCloudRefreshToken) return memoryCloudRefreshToken;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        const tok = sessionStorage.getItem(CLOUD_REFRESH_KEY);
+        if (tok) {
+          memoryCloudRefreshToken = tok;
+          return tok;
+        }
+      }
+    } catch { /* noop */ }
+    return null;
+  },
+
+  getCloudExpiresAt: () => {
+    if (memoryCloudExpiresAt > 0) return memoryCloudExpiresAt;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        const raw = Number(sessionStorage.getItem(CLOUD_EXPIRES_KEY) || '0');
+        if (Number.isFinite(raw) && raw > 0) {
+          memoryCloudExpiresAt = raw;
+          return raw;
+        }
+      }
+    } catch { /* noop */ }
+    return 0;
+  },
+
+  setCloudSession: ({ accessToken, refreshToken, expiresAt } = {}) => {
+    const cleanAccess = accessToken ? String(accessToken).trim() : null;
+    const cleanRefresh = refreshToken ? String(refreshToken).trim() : null;
+    const parsedExp = Number(expiresAt || 0);
+    const expMs = parsedExp > 0 && parsedExp < 1e12 ? parsedExp * 1000 : parsedExp;
+    memoryCloudToken = cleanAccess;
+    memoryCloudRefreshToken = cleanRefresh;
+    memoryCloudExpiresAt = Number.isFinite(expMs) ? expMs : 0;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        if (cleanAccess) sessionStorage.setItem(CLOUD_TOKEN_KEY, cleanAccess);
+        else sessionStorage.removeItem(CLOUD_TOKEN_KEY);
+        if (cleanRefresh) sessionStorage.setItem(CLOUD_REFRESH_KEY, cleanRefresh);
+        else sessionStorage.removeItem(CLOUD_REFRESH_KEY);
+        if (memoryCloudExpiresAt > 0) sessionStorage.setItem(CLOUD_EXPIRES_KEY, String(memoryCloudExpiresAt));
+        else sessionStorage.removeItem(CLOUD_EXPIRES_KEY);
+      }
+      if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.PosNativeHardware) {
+        const hw = window.Capacitor.Plugins.PosNativeHardware;
+        if (cleanAccess && hw.saveSecureSecret) {
+          hw.saveSecureSecret({ key: CLOUD_TOKEN_KEY, value: cleanAccess }).catch(() => {});
+        } else if (!cleanAccess && hw.removeSecureSecret) {
+          hw.removeSecureSecret({ key: CLOUD_TOKEN_KEY }).catch(() => {});
+        }
+        if (cleanRefresh && hw.saveSecureSecret) {
+          hw.saveSecureSecret({ key: CLOUD_REFRESH_KEY, value: cleanRefresh }).catch(() => {});
+        } else if (!cleanRefresh && hw.removeSecureSecret) {
+          hw.removeSecureSecret({ key: CLOUD_REFRESH_KEY }).catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.warn('[SecureStorage] Error guardando sesión cloud:', err?.message);
+    }
+  },
+
+  restoreCloudSessionFromNative: async () => {
+    if (memoryCloudToken || memoryCloudRefreshToken) {
+      return { accessToken: memoryCloudToken, refreshToken: memoryCloudRefreshToken };
+    }
+    try {
+      if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.PosNativeHardware?.getSecureSecret) {
+        const hw = window.Capacitor.Plugins.PosNativeHardware;
+        const [accRes, refRes] = await Promise.all([
+          hw.getSecureSecret({ key: CLOUD_TOKEN_KEY }).catch(() => null),
+          hw.getSecureSecret({ key: CLOUD_REFRESH_KEY }).catch(() => null)
+        ]);
+        if (accRes?.value) {
+          memoryCloudToken = String(accRes.value);
+          if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(CLOUD_TOKEN_KEY, memoryCloudToken);
+        }
+        if (refRes?.value) {
+          memoryCloudRefreshToken = String(refRes.value);
+          if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(CLOUD_REFRESH_KEY, memoryCloudRefreshToken);
+        }
+        return { accessToken: memoryCloudToken, refreshToken: memoryCloudRefreshToken };
+      }
+    } catch (err) {
+      console.warn('[SecureStorage] Error restaurando sesión cloud desde Android Keystore:', err?.message);
+    }
+    return { accessToken: null, refreshToken: null };
+  },
+
+  clearCloudSession: () => {
+    memoryCloudToken = null;
+    memoryCloudRefreshToken = null;
+    memoryCloudExpiresAt = 0;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(CLOUD_TOKEN_KEY);
+        sessionStorage.removeItem(CLOUD_REFRESH_KEY);
+        sessionStorage.removeItem(CLOUD_EXPIRES_KEY);
+      }
+      if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.PosNativeHardware?.removeSecureSecret) {
+        const hw = window.Capacitor.Plugins.PosNativeHardware;
+        hw.removeSecureSecret({ key: CLOUD_TOKEN_KEY }).catch(() => {});
+        hw.removeSecureSecret({ key: CLOUD_REFRESH_KEY }).catch(() => {});
+      }
+    } catch (err) {
+      console.warn('[SecureStorage] Error limpiando sesión cloud:', err?.message);
+    }
+  },
+
   clearSession: () => {
     memoryToken = null;
+    memoryCloudToken = null;
+    memoryCloudRefreshToken = null;
+    memoryCloudExpiresAt = 0;
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem(TOKEN_KEY);
@@ -272,9 +405,15 @@ export const secureMobileStorage = {
       if (typeof sessionStorage !== 'undefined') {
         sessionStorage.removeItem(TOKEN_KEY);
         sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+        sessionStorage.removeItem(CLOUD_TOKEN_KEY);
+        sessionStorage.removeItem(CLOUD_REFRESH_KEY);
+        sessionStorage.removeItem(CLOUD_EXPIRES_KEY);
       }
       if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.PosNativeHardware?.removeSecureSecret) {
-        window.Capacitor.Plugins.PosNativeHardware.removeSecureSecret({ key: TOKEN_KEY }).catch(() => {});
+        const hw = window.Capacitor.Plugins.PosNativeHardware;
+        hw.removeSecureSecret({ key: TOKEN_KEY }).catch(() => {});
+        hw.removeSecureSecret({ key: CLOUD_TOKEN_KEY }).catch(() => {});
+        hw.removeSecureSecret({ key: CLOUD_REFRESH_KEY }).catch(() => {});
       }
     } catch (err) {
       console.warn('[SecureStorage] Error limpiando sesión:', err?.message);

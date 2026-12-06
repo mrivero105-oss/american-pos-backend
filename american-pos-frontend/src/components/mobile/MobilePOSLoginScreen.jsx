@@ -50,18 +50,6 @@ export default function MobilePOSLoginScreen({
 
     const isCompactMode = isKeyboardOpen || isWritingCredentials;
 
-    // Blindaje anti-captura (FLAG_SECURE) mientras se muestran credenciales de inicio de sesión
-    useEffect(() => {
-        const plugin = typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.()
-            ? window.Capacitor?.Plugins?.PosNativeHardware
-            : null;
-        if (!plugin?.setScreenSecure) return undefined;
-        plugin.setScreenSecure({ secure: true }).catch(() => {});
-        return () => {
-            plugin.setScreenSecure({ secure: false }).catch(() => {});
-        };
-    }, []);
-
     // Limpiar timer de blur al desmontar
     useEffect(() => () => {
         if (blurDebounceRef.current) {

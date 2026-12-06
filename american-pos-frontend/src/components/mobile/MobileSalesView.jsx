@@ -384,17 +384,66 @@ export default function MobileSalesView({
       const saleId = saleToCancel.id;
       let itemsList = saleToCancel.items || saleToCancel.SaleItems || [];
 
+      const structuredPayments = Array.isArray(saleToCancel.paymentMethods) && saleToCancel.paymentMethods.length > 0
+        ? saleToCancel.paymentMethods
+        : (saleToCancel.paymentMethod || saleToCancel.method || 'cash_usd');
+      const refundIdempotencyKey = `refund_${String(saleId).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+      const refundCreatedAt = getSynchronizedIsoNow();
+
+      const buildNormalizedRefundPayload = (srcItems) => ({
+        saleId: saleToCancel.id,
+        reason: `${cancelReason}${cancelNotes ? ` - ${cancelNotes}` : ''}`,
+        items: (Array.isArray(srcItems) ? srcItems : []).map(item => {
+          const rawPid = String(item.productId || item.product?.productId || item.product?.id || item.id || '').trim();
+          const cleanPid = rawPid.replace(/__bulk$|__mid$|__pres_.*$|__wpres_.*$|__srv_.*$/, '');
+          const resolvedPrice = Number(item.price ?? item.unitPrice ?? item.product?.price ?? item.product?.precio ?? 0);
+          const resolvedFactor = Number(item.factorConversion || item.unitsMultiplier || item.product?.factorConversion || 1) || 1;
+          const isBulk = Boolean(item.isBulk || item.product?.isBulk || rawPid.endsWith('__bulk'));
+          const unitsPerBulk = Number(item.unitsPerBulk || item.product?.unitsPerBulk || 1) || 1;
+          return {
+            ...(item.saleItemId ? { saleItemId: item.saleItemId } : {}),
+            productId: cleanPid,
+            name: item.name || item.product?.name || item.product?.nombre || 'Producto',
+            price: Number.isFinite(resolvedPrice) ? resolvedPrice : 0,
+            quantity: Number(item.quantity) || 1,
+            factorConversion: resolvedFactor,
+            ...(isBulk ? { isBulk: true, unitsPerBulk } : {})
+          };
+        }),
+        paymentMethods: structuredPayments,
+        refundedAt: refundCreatedAt,
+        supervisorApprovalId
+      });
+
       if (isOfflineSale) {
         const updated = { ...saleToCancel, status: 'cancelled', isOffline: false };
         try {
           if (localDb && localDb.sales) await localDb.sales.put(updated);
           await primaryDb.put('sales', updated);
+          // Si la venta cayó a fallback offline por timeout tras haber llamado POST /sales,
+          // pudo haberse registrado en PostgreSQL: encolamos reembolso idempotente tolerante a 404.
+          if (saleToCancel.maybeReachedServer && Array.isArray(itemsList) && itemsList.length > 0) {
+            await primaryDb.put('syncQueue', {
+              id: refundIdempotencyKey,
+              idempotencyKey: refundIdempotencyKey,
+              ignoreIfNotFound: true,
+              serverFingerprint: getActiveServerFingerprint() || undefined,
+              endpoint: '/refunds',
+              method: 'POST',
+              payload: buildNormalizedRefundPayload(itemsList),
+              createdAt: refundCreatedAt
+            });
+          }
         } catch (_dbErr) {
           console.warn('[Sales] Error actualizando localDb:', _dbErr);
         }
 
         onSaleCancelled?.(saleId, updated);
-        showToast?.('✅ Venta offline anulada y stock devuelto al catálogo');
+        showToast?.(
+          saleToCancel.maybeReachedServer
+            ? '✅ Venta offline anulada (se verificará reversión automática en PC al reconectar)'
+            : '✅ Venta offline anulada y stock devuelto al catálogo'
+        );
       } else {
         // Si la venta vino de un listado resumido sin SaleItems, recuperar el detalle antes de anular
         if (!Array.isArray(itemsList) || itemsList.length === 0) {
@@ -410,25 +459,7 @@ export default function MobileSalesView({
           showToast?.('⚠️ Conéctate al servidor PC para descargar los renglones de esta factura antes de anularla.');
           return;
         }
-        // Preservar paymentMethods estructurado (incluyendo cash_eur y binance_usdt) para reembolso fiel
-        const structuredPayments = Array.isArray(saleToCancel.paymentMethods) && saleToCancel.paymentMethods.length > 0
-          ? saleToCancel.paymentMethods
-          : (saleToCancel.paymentMethod || saleToCancel.method || 'cash_usd');
-        const refundIdempotencyKey = `refund_${String(saleId).replace(/[^a-zA-Z0-9_-]/g, '')}`;
-        const refundCreatedAt = getSynchronizedIsoNow();
-        const payload = {
-          saleId: saleToCancel.id,
-          reason: `${cancelReason}${cancelNotes ? ` - ${cancelNotes}` : ''}`,
-          items: itemsList.map(item => ({
-            productId: item.productId || item.product?.id || item.id,
-            name: item.name || item.product?.name || 'Producto',
-            price: item.price || item.unitPrice || 0,
-            quantity: item.quantity || 1
-          })),
-          paymentMethods: structuredPayments,
-          refundedAt: refundCreatedAt,
-          supervisorApprovalId
-        };
+        const payload = buildNormalizedRefundPayload(itemsList);
 
         try {
           await api.post('/refunds', payload, {

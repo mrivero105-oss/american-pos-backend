@@ -22,7 +22,8 @@ const AdmZip = require(path.join(FRONTEND, 'node_modules', 'adm-zip'));
 const SKIP_BUILD_CHECKS = process.argv.includes('--artifacts-only');
 const MAX_APK_MB = Number(process.env.MOBILE_MAX_APK_MB || 16);
 const MAX_OTA_MB = Number(process.env.MOBILE_MAX_OTA_MB || 3.8);
-const MAX_DIST_MOBILE_MB = Number(process.env.MOBILE_MAX_DIST_MB || 2.25);
+// Incluye el chunk diferido (React.lazy) de CatalogImporter.jsx completo (~171 KB, 43 KB gzip) para paridad 1:1 con escritorio y escáner de impresora
+const MAX_DIST_MOBILE_MB = Number(process.env.MOBILE_MAX_DIST_MB || 2.45);
 
 function readGradleVersionCode() {
   const gradleSrc = fs.readFileSync(path.join(FRONTEND, 'android', 'app', 'build.gradle'), 'utf8');

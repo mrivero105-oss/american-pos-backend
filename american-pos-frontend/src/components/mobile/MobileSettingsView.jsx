@@ -22,7 +22,7 @@ import { Capacitor } from '@capacitor/core';
 import mobilePrinterService from '../../services/mobilePrinterService';
 import { getNativeDistributionInfo, otaUpdateService } from '../../services/otaUpdateService';
 import { getLastDeviceSecuritySnapshot, runDeviceSecurityCheck } from '../../services/fleetTelemetryService';
-import { getRemoteServerUrl, getSavedLanServerIp, PosNativeHardware } from '../../services/api';
+import { getRemoteServerUrl, getSavedLanServerIp } from '../../services/api';
 
 /**
  * Ajustes Móviles Nativos (reemplaza el monolito Settings.jsx de escritorio de 293 KB en el APK).
@@ -83,15 +83,11 @@ export default function MobileSettingsView({
       setPrinterSummary(mobilePrinterService.getActivePrinterSummary());
     });
     if (Capacitor.isNativePlatform()) {
-      PosNativeHardware?.setScreenSecure?.({ secure: true, enabled: true }).catch(() => {});
       getNativeDistributionInfo().then(setDistInfo).catch(() => {});
       runDeviceSecurityCheck().then(setDeviceSecurity).catch(() => {});
     }
     return () => {
       unsub();
-      if (Capacitor.isNativePlatform()) {
-        PosNativeHardware?.setScreenSecure?.({ secure: false, enabled: false }).catch(() => {});
-      }
     };
   }, []);
 

@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { Product } = require('../database/models');
 const { getUserSettings, readJson } = require('../utils/helpers');
+const { getRegionConfig, isSingleCurrencyCountry } = require('../constants/regionPresets');
 const { SETTINGS_FILE } = require('../config/paths');
 const { Op } = require('sequelize');
 const CatalogPdfGenerator = require('../utils/catalogPdf');
@@ -31,12 +32,18 @@ router.get('/whatsapp', async (req, res) => {
             return res.json({ text: "Actualmente no hay productos con stock disponible." });
         }
 
-        // 2. Obtener configuración de moneda
+        // 2. Obtener configuración de moneda y región
         const allSettings = readJson(SETTINGS_FILE);
         const userSettings = getUserSettings(allSettings, req.user.companyId);
-        const rate = userSettings.exchangeRate || 1.0;
-        const currencyMode = userSettings.currencyMode || 'BOTH';
+        const activeCountry = userSettings.businessInfo?.country || '';
+        const regionCfg = getRegionConfig(activeCountry);
+        const isSingle = userSettings.currencyMode === 'SINGLE' || isSingleCurrencyCountry(activeCountry);
+        const rate = isSingle ? 1.0 : (Number(userSettings.exchangeRate) || 1.0);
+        const currencyMode = isSingle ? 'SINGLE' : (userSettings.currencyMode || 'BOTH');
         const businessName = userSettings.businessInfo?.name || 'Nuestro Catálogo';
+        const currSymbol = regionCfg.currencySymbol || '$';
+        const decimals = Number.isInteger(regionCfg.decimals) ? regionCfg.decimals : 2;
+        const fmtPrimary = (val) => `${currSymbol}${(Number(val) || 0).toLocaleString(regionCfg.locale || 'es-VE', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
 
         // 3. Agrupar por categorías
         const categories = {};
@@ -56,16 +63,16 @@ router.get('/whatsapp', async (req, res) => {
             message += `*--------------------------*\n`;
 
             categories[catName].forEach(p => {
-                const priceUsd = parseFloat(p.price) || 0;
-                const priceBs = priceUsd * rate;
+                const pricePrimary = parseFloat(p.price) || 0;
+                const priceBs = pricePrimary * rate;
 
                 let priceStr = '';
-                if (currencyMode === 'USD') {
-                    priceStr = `$${priceUsd.toFixed(2)}`;
+                if (isSingle || currencyMode === 'USD' || currencyMode === 'SINGLE') {
+                    priceStr = fmtPrimary(pricePrimary);
                 } else if (currencyMode === 'VES') {
                     priceStr = `Bs. ${priceBs.toFixed(2)}`;
                 } else {
-                    priceStr = `$${priceUsd.toFixed(2)} (Bs. ${priceBs.toFixed(2)})`;
+                    priceStr = `${fmtPrimary(pricePrimary)} (Bs. ${priceBs.toFixed(2)})`;
                 }
 
                 message += `• ${p.name}: ${priceStr}\n`;
@@ -74,7 +81,9 @@ router.get('/whatsapp', async (req, res) => {
         });
 
         message += `_Precios sujetos a cambio sin previo aviso._\n`;
-        message += `*Tasa del día:* ${rate.toFixed(2)} Bs/$`;
+        if (!isSingle && rate > 1) {
+            message += `*Tasa del día:* ${rate.toFixed(2)} Bs/$`;
+        }
 
         res.json({ text: message });
     } catch (error) {
@@ -124,7 +133,7 @@ router.get('/pdf', async (req, res) => {
         });
 
         // 4. Generar PDF (usar loopback local fijo para evitar SSRF vía cabecera Host)
-        const serverPort = process.env.PORT || 3005;
+        const serverPort = String(process.env.PORT || '3005').split(',')[0].trim() || '3005';
         const baseUrl = `http://127.0.0.1:${serverPort}`;
         const pdfBuffer = await CatalogPdfGenerator.generate(
             userSettings.businessInfo || {},

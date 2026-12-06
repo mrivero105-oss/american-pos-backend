@@ -79,12 +79,23 @@ exports.syncOfflineSales = async (req, res) => {
                 bypassCreditLimit: false,
                 bypassStockCheck: true,
                 bypassShiftCheck: true,
-                isOfflineSync: true
+                isOfflineSync: true,
+                suppressLanBroadcast: true
             });
 
             syncedIds.push(localSale.id);
             if (Array.isArray(normalized.items)) {
-                allSyncedItems.push(...normalized.items);
+                for (const it of normalized.items) {
+                    const rawId = String(it.productId || it.id || '').trim();
+                    const cleanId = rawId.replace(/__bulk$|__mid$|__pres_.*$|__wpres_.*$|__srv_.*$/, '');
+                    if (!cleanId) continue;
+                    const mult = Math.max(1, Number(it.factorConversion || it.unitsMultiplier || (it.isBulk ? it.unitsPerBulk : (it.isMidBulk ? it.unitsPerMidBulk : 1)) || 1));
+                    allSyncedItems.push({
+                        productId: cleanId,
+                        quantity: (Number(it.quantity) || 1) * mult,
+                        name: it.name
+                    });
+                }
             }
 
             const io = req.app?.get('io');
@@ -99,7 +110,17 @@ exports.syncOfflineSales = async (req, res) => {
 
     try {
         if (allSyncedItems.length > 0) {
-            LANClusterService.broadcastLANEvent('lan_stock_update', { items: allSyncedItems, timestamp: Date.now() });
+            const sourceTerminalId = sales.find(s => s?.terminalId)?.terminalId || req.headers['x-terminal-id'] || null;
+            const batchEventId = syncedIds.length > 0
+                ? `sync_batch_${syncedIds.join('_')}`
+                : `sync_batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            LANClusterService.broadcastLANEvent('lan_stock_update', {
+                eventId: batchEventId,
+                companyId: String(reqUser.companyId),
+                sourceTerminalId,
+                items: allSyncedItems,
+                timestamp: Date.now()
+            });
         }
     } catch (lanErr) {
         console.warn('[SyncController] Aviso difundiendo actualización de stock LAN:', lanErr.message);

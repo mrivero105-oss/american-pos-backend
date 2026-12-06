@@ -389,6 +389,35 @@ function createWindow(serverPort) {
     } catch (_) {}
 
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+        try {
+            const parsed = new URL(url);
+            const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1';
+            const cleanHash = String(parsed.hash || '').toLowerCase();
+            const cleanPath = String(parsed.pathname || '').toLowerCase();
+            const isCustomerDisplayRoute = isLocal && (
+                cleanHash.startsWith('#/display') ||
+                cleanHash.startsWith('#/customer-display') ||
+                cleanPath === '/display' ||
+                cleanPath === '/customer-display'
+            );
+            if (isCustomerDisplayRoute) {
+                return {
+                    action: 'allow',
+                    overrideBrowserWindowOptions: {
+                        width: 1280,
+                        height: 720,
+                        autoHideMenuBar: true,
+                        backgroundColor: '#070d1e',
+                        icon: resolvedAppIcon,
+                        webPreferences: {
+                            nodeIntegration: false,
+                            contextIsolation: true,
+                            sandbox: true
+                        }
+                    }
+                };
+            }
+        } catch (_) {}
         if (url.startsWith('http:') || url.startsWith('https:')) {
             shell.openExternal(url);
         }
@@ -441,82 +470,8 @@ function createWindow(serverPort) {
         }
     });
 
-    // Create Logic Menu
-    const { Menu } = require('electron');
-    const menuTemplate = [
-        {
-            label: 'Archivo',
-            submenu: [
-                {
-                    label: 'Configurar Conexión de Servidor...',
-                    click: () => {
-                        if (mainWindow && !mainWindow.isDestroyed()) {
-                            const setupPath = path.join(__dirname, 'public', 'server-setup.html');
-                            mainWindow.loadFile(setupPath);
-                        }
-                    }
-                },
-                { type: 'separator' },
-                { role: 'quit', label: 'Salir' }
-            ]
-        },
-        {
-            label: 'Editar',
-            submenu: [
-                { role: 'undo', label: 'Deshacer' },
-                { role: 'redo', label: 'Rehacer' },
-                { type: 'separator' },
-                { role: 'cut', label: 'Cortar' },
-                { role: 'copy', label: 'Copiar' },
-                { role: 'paste', label: 'Pegar' }
-            ]
-        },
-        {
-            label: 'Ver',
-            submenu: [
-                { role: 'reload', label: 'Recargar' },
-                { role: 'forceReload', label: 'Recargar Forzado' },
-                { role: 'toggleDevTools', label: 'Herramientas de Desarrollo' },
-                { type: 'separator' },
-                { role: 'resetZoom', label: 'Tamaño Real' },
-                { role: 'zoomIn', label: 'Acercar' },
-                { role: 'zoomOut', label: 'Alejar' },
-                { type: 'separator' },
-                { role: 'togglefullscreen', label: 'Pantalla Completa' }
-            ]
-        },
-        {
-            label: 'Ayuda',
-            submenu: [
-                {
-                    label: 'Verificar Actualizaciones de Isaac POS...',
-                    click: async () => {
-                        if (mainWindow) {
-                            const updater = typeof global.__getIsaacAutoUpdater === 'function' ? global.__getIsaacAutoUpdater() : electronUpdaterInstance;
-                            if (updater) {
-                                mainWindow.webContents.send('updater-event', { status: 'checking' });
-                                updater.checkForUpdates().catch(e => {
-                                    log(`Check for updates error: ${e.message}`);
-                                    mainWindow.webContents.send('updater-event', { status: 'error', error: e.message });
-                                });
-                            }
-                        }
-                    }
-                },
-                { type: 'separator' },
-                {
-                    label: 'Acerca de...',
-                    click: async () => {
-                        if (mainWindow) {
-                            mainWindow.webContents.send('show-about');
-                        }
-                    }
-                }
-            ]
-        }
-    ];
-
     // Deshabilitar y eliminar por completo la barra de menú nativa (Archivo, Editar, Ver, Ayuda) para modo POS Kiosco limpio
+    const { Menu } = require('electron');
     Menu.setApplicationMenu(null);
     if (mainWindow) {
         mainWindow.removeMenu();
@@ -660,19 +615,21 @@ function setupIpcHandlers() {
     // Verifica sesión JWT activa desde la cookie httpOnly de Electron (evita uso de IPC sensibles por XSS/sesión anónima)
     const getAuthenticatedIpcUser = async () => {
         try {
-            const secret = process.env.JWT_SECRET;
-            if (!secret) return null;
+            const secrets = [process.env.JWT_SECRET, process.env.LEGACY_HMAC_SECRET].filter(Boolean);
+            if (secrets.length === 0) return null;
             const cookies = await session.defaultSession.cookies.get({ name: 'authToken' });
             if (!Array.isArray(cookies) || cookies.length === 0) return null;
             const jwt = require('jsonwebtoken');
             for (const c of cookies) {
                 if (!c || !c.value) continue;
-                try {
-                    const decoded = jwt.verify(c.value, secret, { algorithms: ['HS256'] });
-                    if (decoded && (decoded.id || decoded.userId)) {
-                        return decoded;
-                    }
-                } catch (_) {}
+                for (const secret of secrets) {
+                    try {
+                        const decoded = jwt.verify(c.value, secret, { algorithms: ['HS256'] });
+                        if (decoded && (decoded.id || decoded.userId)) {
+                            return decoded;
+                        }
+                    } catch (_) {}
+                }
             }
         } catch (_) {}
         return null;
@@ -681,7 +638,8 @@ function setupIpcHandlers() {
     const isPrivilegedIpcRole = (user) => {
         if (!user) return false;
         const role = String(user.role || '').toLowerCase().trim();
-        return ['admin', 'superadmin', 'owner', 'dueño', 'dueno', 'supervisor', 'gerente'].includes(role);
+        return ['admin', 'superadmin', 'owner', 'dueño', 'dueno', 'supervisor', 'gerente'].includes(role) ||
+            user?.permissions?.canManageSettings === true;
     };
 
     ipcMain.on('get-machine-id-sync', (event) => {
@@ -745,6 +703,11 @@ function setupIpcHandlers() {
 
     ipcMain.handle('set-auto-launch', async (event, enabled) => {
         if (!verifyIpcSender(event)) return { success: false, error: 'Origen no autorizado' };
+        const ipcUser = await getAuthenticatedIpcUser();
+        if (!isPrivilegedIpcRole(ipcUser)) {
+            log('[SECURITY] Bloqueado IPC set-auto-launch sin rol privilegiado.');
+            return { success: false, error: 'Se requiere sesión de Administrador para configurar el autoinicio.' };
+        }
         try {
             return await configureAutoLaunch(enabled);
         } catch (err) {
@@ -837,6 +800,11 @@ function setupIpcHandlers() {
     ipcMain.handle('print-silent', async (event, content, printerName) => {
         if (!verifyIpcSender(event)) {
             return { success: false, error: 'Origen de IPC no autorizado ni autenticado' };
+        }
+        const ipcUser = await getAuthenticatedIpcUser();
+        if (!ipcUser) {
+            log('[SECURITY] Bloqueado IPC print-silent sin sesión autenticada.');
+            return { success: false, error: 'Sesión autenticada requerida para imprimir.' };
         }
 
         const targetPrinter = await resolveTargetPrinter(printerName);
@@ -1031,9 +999,18 @@ if ($success) { exit 0 } else { exit 1 }`;
                     }
                 });
 
+                let settled = false;
+                let timeoutId = null;
+                const finishDrawer = (payload) => {
+                    if (settled) return;
+                    settled = true;
+                    if (timeoutId) clearTimeout(timeoutId);
+                    resolve(payload);
+                };
+
                 child.on('error', (err) => {
                     log(`[CRITICAL] Error al lanzar proceso hijo (PowerShell) en open-drawer: ${err.message}`);
-                    resolve({ success: false, error: 'Fallo al inicializar componente de hardware (open-drawer).' });
+                    finishDrawer({ success: false, error: 'Fallo al inicializar componente de hardware (open-drawer).' });
                 });
 
                 let stderr = '';
@@ -1042,7 +1019,7 @@ if ($success) { exit 0 } else { exit 1 }`;
                 child.on('close', (code) => {
                     if (code === 0) {
                         log(`Drawer signal sent successfully via C# interop on ${safePrinterName}`);
-                        resolve({ success: true, printerName: safePrinterName });
+                        finishDrawer({ success: true, printerName: safePrinterName });
                     } else {
                         log(`PowerShell spawn method failed for ${safePrinterName} with code ${code}. Stderr: ${stderr}`);
                         let userError = `Fallo al abrir cajón.`;
@@ -1053,16 +1030,16 @@ if ($success) { exit 0 } else { exit 1 }`;
                         } else {
                             userError = `Fallo al abrir cajón (Código ${code}). Verifique la conexión de la impresora y el cajón.`;
                         }
-                        resolve({ success: false, error: userError });
+                        finishDrawer({ success: false, error: userError });
                     }
                 });
 
                 // Safety timeout
-                setTimeout(() => {
-                    if (!child.killed) {
+                timeoutId = setTimeout(() => {
+                    if (!settled && !child.killed) {
                         log('Drawer operation timed out.');
-                        child.kill();
-                        resolve({ success: false, error: 'Timeout de apertura' });
+                        try { child.kill(); } catch (_) {}
+                        finishDrawer({ success: false, error: 'Timeout de apertura' });
                     }
                 }, 5000);
 
@@ -1171,6 +1148,11 @@ try {
         if (!verifyIpcSender(event)) {
             return { success: false, error: 'Origen de IPC no autorizado ni autenticado' };
         }
+        const ipcUser = await getAuthenticatedIpcUser();
+        if (!ipcUser) {
+            log('[SECURITY] Bloqueado IPC print-raw sin sesión autenticada.');
+            return { success: false, error: 'Sesión autenticada requerida para imprimir.' };
+        }
 
         // Límite de Payload DoS (2MB aprox)
         if (content && content.length > 2 * 1024 * 1024) {
@@ -1274,9 +1256,18 @@ if ($success) { exit 0 } else { exit 1 }`;
                     child.stdin.end(payloadB64, 'utf8');
                 }
 
+                let settled = false;
+                let timeoutId = null;
+                const finishRaw = (payload) => {
+                    if (settled) return;
+                    settled = true;
+                    if (timeoutId) clearTimeout(timeoutId);
+                    resolve(payload);
+                };
+
                 child.on('error', (err) => {
                     log(`[CRITICAL] Error al lanzar proceso hijo (PowerShell) en print-raw: ${err.message}`);
-                    resolve({ success: false, error: 'Fallo al inicializar componente de hardware (print-raw).' });
+                    finishRaw({ success: false, error: 'Fallo al inicializar componente de hardware (print-raw).' });
                 });
 
                 let stderr = '';
@@ -1285,17 +1276,17 @@ if ($success) { exit 0 } else { exit 1 }`;
                 child.on('close', (code) => {
                     if (code === 0) {
                         log(`RAW Print successful on ${safePrinterName}`);
-                        resolve({ success: true, printerName: safePrinterName });
+                        finishRaw({ success: true, printerName: safePrinterName });
                     } else {
                         log(`RAW Print failed on ${safePrinterName} with code ${code}. Stderr: ${stderr}`);
-                        resolve({ success: false, error: `Fallo al imprimir (Código ${code})` });
+                        finishRaw({ success: false, error: `Fallo al imprimir (Código ${code})` });
                     }
                 });
 
-                setTimeout(() => {
-                    if (!child.killed) {
-                        child.kill();
-                        resolve({ success: false, error: 'Timeout de impresión RAW' });
+                timeoutId = setTimeout(() => {
+                    if (!settled && !child.killed) {
+                        try { child.kill(); } catch (_) {}
+                        finishRaw({ success: false, error: 'Timeout de impresión RAW' });
                     }
                 }, 6000);
 
@@ -1309,6 +1300,11 @@ if ($success) { exit 0 } else { exit 1 }`;
     ipcMain.handle('select-backup-file', async (event) => {
         if (!verifyIpcSender(event)) {
             return { canceled: true, error: 'Origen de IPC no autorizado ni autenticado' };
+        }
+        const ipcUser = await getAuthenticatedIpcUser();
+        if (!isPrivilegedIpcRole(ipcUser)) {
+            log('[SECURITY] Bloqueado IPC select-backup-file sin rol privilegiado.');
+            return { canceled: true, error: 'Se requiere sesión de Administrador para seleccionar respaldos.' };
         }
 
         try {
@@ -1451,6 +1447,11 @@ if ($success) { exit 0 } else { exit 1 }`;
 
     ipcMain.handle('download-update', async (event, downloadUrl) => {
         if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        const ipcUser = await getAuthenticatedIpcUser();
+        if (!isPrivilegedIpcRole(ipcUser)) {
+            log('[SECURITY] Bloqueado IPC download-update sin rol privilegiado.');
+            return { success: false, error: 'Se requiere sesión de Administrador para descargar actualizaciones.' };
+        }
         const updater = getAutoUpdater();
         if (updater) {
             try {
@@ -1602,6 +1603,11 @@ if ($success) { exit 0 } else { exit 1 }`;
 
     ipcMain.handle('install-update', async (event) => {
         if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        const ipcUser = await getAuthenticatedIpcUser();
+        if (!isPrivilegedIpcRole(ipcUser)) {
+            log('[SECURITY] Bloqueado IPC install-update sin rol privilegiado.');
+            return { success: false, error: 'Se requiere sesión de Administrador para instalar actualizaciones.' };
+        }
         if (global.downloadedUpdatePath) {
             const os = require('os');
             const path = require('path');
@@ -1695,6 +1701,8 @@ if ($success) { exit 0 } else { exit 1 }`;
 
             log(`Instalando actualización verificada (SHA-512 OK) desde: ${resolvedPath}`);
             try {
+                isQuittingAfterBackup = true;
+                await performGracefulShutdown();
                 const { spawn } = require('child_process');
                 spawn(resolvedPath, ['/S'], { detached: true, stdio: 'ignore' }).unref();
                 app.quit();
@@ -1705,6 +1713,8 @@ if ($success) { exit 0 } else { exit 1 }`;
         }
         const updater = typeof global.__getIsaacAutoUpdater === 'function' ? global.__getIsaacAutoUpdater() : electronUpdaterInstance;
         if (updater) {
+            isQuittingAfterBackup = true;
+            await performGracefulShutdown();
             updater.quitAndInstall();
             return { success: true };
         }
@@ -1973,14 +1983,34 @@ app.whenReady().then(async () => {
             log(`Servidor iniciado en múltiples puertos. Principal: ${mainPort}`);
             createWindow(mainPort);
 
+            const loadServerSetupPage = async (portCandidate = null) => {
+                if (!mainWindow || mainWindow.isDestroyed()) {
+                    createWindow();
+                }
+                if (!mainWindow || mainWindow.isDestroyed()) return;
+                const activePort = portCandidate || activeServerHandle?.mainPort;
+                if (activePort) {
+                    try {
+                        await mainWindow.loadURL(`http://127.0.0.1:${activePort}/server-setup.html`);
+                        return;
+                    } catch (_httpSetupErr) {}
+                }
+                const setupFile = path.join(__dirname, 'public', 'server-setup.html');
+                if (fs.existsSync(setupFile)) {
+                    try {
+                        const setupHtml = fs.readFileSync(setupFile, 'utf8');
+                        await mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(setupHtml)}`);
+                        return;
+                    } catch (_dataErr) {}
+                    mainWindow.loadFile(setupFile).catch(() => {});
+                }
+            };
+
             // Resiliencia: si Postgres y el pipeline de BD fallan al arrancar, redirigir al asistente de configuración
             Promise.all([pgReadyPromise, dbInitPromise]).then(([, dbOk]) => {
                 if (dbOk === false && !isQuittingAfterBackup && !gracefulShutdownPromise) {
-                    const setupFile = path.join(__dirname, 'public', 'server-setup.html');
-                    if (fs.existsSync(setupFile) && mainWindow && !mainWindow.isDestroyed()) {
-                        log(`[Resilient Startup] BD no disponible tras arranque paralelo; redirigiendo a Asistente de Servidor: ${setupFile}`);
-                        mainWindow.loadFile(setupFile);
-                    }
+                    log(`[Resilient Startup] BD no disponible tras arranque paralelo; redirigiendo a Asistente de Servidor (puerto ${mainPort})...`);
+                    loadServerSetupPage(mainPort);
                 }
             }).catch(() => {});
 
@@ -2087,11 +2117,19 @@ app.whenReady().then(async () => {
 
             if (isDbConnError && fs.existsSync(setupFile)) {
                 log(`[Resilient Startup] Redirigiendo a pantalla de Asistente de Servidor: ${setupFile}`);
-                if (mainWindow && !mainWindow.isDestroyed()) {
-                    mainWindow.loadFile(setupFile);
-                } else {
-                    createWindow();
-                    if (mainWindow) mainWindow.loadFile(setupFile);
+                try {
+                    const setupHtml = fs.readFileSync(setupFile, 'utf8');
+                    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+                    if (mainWindow) mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(setupHtml)}`).catch(() => {
+                        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadFile(setupFile).catch(() => {});
+                    });
+                } catch (_setupErr) {
+                    if (mainWindow && !mainWindow.isDestroyed()) {
+                        mainWindow.loadFile(setupFile).catch(() => {});
+                    } else {
+                        createWindow();
+                        if (mainWindow) mainWindow.loadFile(setupFile).catch(() => {});
+                    }
                 }
             } else {
                 // Fallo crítico distinto a configuración de base de datos

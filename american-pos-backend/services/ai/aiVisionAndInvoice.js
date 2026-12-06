@@ -1,6 +1,13 @@
 const { Supplier } = require('../../database/models');
 const BCVRateService = require('../BCVRateService');
 const precision = require('../../utils/precision');
+const {
+    INVOICE_EXTRACTION_SCHEMA,
+    parseAndNormalizeExtraction,
+    reconcileInvoiceExtraction,
+    buildAuditFeedbackPrompt,
+    selectBetterExtraction
+} = require('./invoiceReconciler');
 
 function parseSmartInvoiceNumber(rawVal) {
     if (rawVal === null || rawVal === undefined) return 0;
@@ -123,263 +130,243 @@ Si definitivamente consideras imposible dar un código real o probable, responde
     }
 }
 
-async function analyzeInvoicePDF(aiService, buffer) {
+function parseJsonResponseText(rawText) {
+    const cleanJson = String(rawText || '').replace(/```json\s*/gi, '').replace(/```/g, '').trim();
+    try {
+        return JSON.parse(cleanJson);
+    } catch (jsonErr) {
+        const objMatch = cleanJson.match(/\{[\s\S]*\}/);
+        if (!objMatch) throw jsonErr;
+        return JSON.parse(objMatch[0]);
+    }
+}
+
+function buildMediaParts(buffers, resolution = 'high') {
+    return buffers.map((buf) => {
+        const mime = detectMimeType(buf, 'application/pdf');
+        const effectiveResolution = (resolution === 'ultra_high' && !mime.startsWith('image/')) ? 'high' : resolution;
+        return {
+            inlineData: {
+                data: buf.toString('base64'),
+                mimeType: mime,
+                resolution: effectiveResolution
+            }
+        };
+    });
+}
+
+async function runStructuredInvoiceCall(aiService, { models, contents, generationConfig, label = 'Pass 1' }) {
+    let lastErr = null;
+
+    for (const modelName of models) {
+        try {
+            const result = await aiService.genAI.generateContent({
+                model: modelName,
+                contents,
+                generationConfig
+            });
+            if (result && result.response) {
+                const parsed = parseJsonResponseText(result.response.text());
+                console.log(`[ISAAC AI] ${label} completado con modelo: ${modelName}`);
+                return { parsed, modelUsed: modelName };
+            }
+        } catch (err) {
+            const msg = String(err?.message || err || '');
+            // Si el backend rechaza el schema complejo (400 INVALID_ARGUMENT), reintentar ese mismo modelo con JSON mode estándar
+            if (generationConfig?.responseSchema && /400|INVALID_ARGUMENT|schema/i.test(msg)) {
+                try {
+                    const relaxedConfig = { ...generationConfig };
+                    delete relaxedConfig.responseSchema;
+                    const fallbackRes = await aiService.genAI.generateContent({
+                        model: modelName,
+                        contents,
+                        generationConfig: relaxedConfig
+                    });
+                    if (fallbackRes && fallbackRes.response) {
+                        const parsed = parseJsonResponseText(fallbackRes.response.text());
+                        console.log(`[ISAAC AI] ${label} completado (JSON relajado) con modelo: ${modelName}`);
+                        return { parsed, modelUsed: modelName };
+                    }
+                } catch (retryErr) {
+                    lastErr = retryErr;
+                    console.warn(`[ISAAC AI] ${label} falló en ${modelName} (JSON relajado): ${retryErr.message}`);
+                    continue;
+                }
+            }
+            lastErr = err;
+            console.warn(`[ISAAC AI] ${label} falló en modelo ${modelName}: ${msg}`);
+        }
+    }
+
+    throw lastErr || new Error('No se pudo conectar con los modelos de IA.');
+}
+
+async function analyzeInvoicePDF(aiService, bufferOrBuffers, options = {}) {
     if (!aiService.initialized) aiService.init();
     if (!aiService.initialized) {
         throw new Error('El archivo requiere procesamiento multimodal/OCR. Configura GOOGLE_API_KEY en las variables del sistema para habilitar la visión por IA.');
     }
 
+    const buffers = (Array.isArray(bufferOrBuffers) ? bufferOrBuffers : [bufferOrBuffers]).filter((b) => Buffer.isBuffer(b) && b.length > 0);
+    if (buffers.length === 0) {
+        throw new Error('No se recibió contenido válido del documento para analizar.');
+    }
+
+    const highPrecision = Boolean(options.highPrecision);
+    const rawVectorText = typeof options.extractedText === 'string' ? options.extractedText.trim() : '';
+    const vectorTextAnchor = rawVectorText.length >= 60 ? rawVectorText.slice(0, 28000) : '';
+    const isMultiPage = buffers.length > 1;
+
     try {
-        const mime = detectMimeType(buffer, 'application/pdf');
-        console.log(`[ISAAC AI] Procesando catálogo/factura multimodal (${mime}, ${buffer.length} bytes)...`);
+        const primaryMime = detectMimeType(buffers[0], 'application/pdf');
+        const totalBytes = buffers.reduce((acc, b) => acc + b.length, 0);
+        console.log(`[ISAAC AI] Procesando factura/catálogo alta precisión (${primaryMime}, ${buffers.length} pág/img, ${totalBytes} bytes, textoVectorial=${Boolean(vectorTextAnchor)}, highPrecision=${highPrecision})...`);
+
+        const multiPageNote = isMultiPage
+            ? `\nDOCUMENTO MULTI-IMAGEN (${buffers.length} imágenes/tramos consecutivos de UNA SOLA FACTURA):\n- Las imágenes están en orden de arriba hacia abajo (pueden compartir 1 a 3 líneas repetidas en los bordes de solapamiento).\n- Combina todos los productos en una única lista ordenada y NO dupliques los renglones que aparezcan repetidos entre el final de una imagen y el inicio de la siguiente.\n`
+            : '';
+
+        const vectorTextNote = vectorTextAnchor
+            ? `\nTEXTO VECTORIAL EXACTO EXTRAÍDO DEL PDF (referencia exacta de dígitos, códigos y montos; usa la imagen del PDF para alinear columnas y marcas (E)/(G)):\n"""\n${vectorTextAnchor}\n"""\n`
+            : '';
 
         const prompt = `Analiza detenidamente este documento fiscal o comercial venezolano/internacional (Factura física SENIAT, Ticket de Impresora Fiscal, NOTA DE ENTREGA, Guía de Despacho o Catálogo / Lista de Precios).
 Extrae con precisión contable absoluta:
 1. "documentType": "INVOICE" si es una compra/recepción con cantidades despachadas o facturadas (Factura, Ticket Fiscal, Nota de Entrega, Guía), o "CATALOG" si es únicamente una lista de precios / catálogo comercial sin cantidades compradas.
-2. "supplierName": Razón social o nombre comercial del proveedor emisor (null si no aparece).
-3. "supplierRif": RIF del proveedor emisor ej. "J-12345678-9" (null si no aparece).
-4. "referenceNumber": Número de Factura, Nota de Entrega o Control ej. "00044831" (null si no aparece).
-5. "date": Fecha de emisión del documento en formato YYYY-MM-DD (null si no aparece).
+2. "supplierName": Razón social o nombre comercial del proveedor emisor (omitir si no aparece).
+3. "supplierRif": RIF del proveedor emisor ej. "J-12345678-9" (omitir si no aparece).
+4. "referenceNumber": Número de Factura, Nota de Entrega o Control ej. "00044831" (omitir si no aparece).
+5. "date": Fecha de emisión del documento en formato YYYY-MM-DD.
 6. "currency": Moneda de los precios de la tabla ("BS" para Bolívares / VES, o "USD" para Dólares).
-7. "exchangeRateOnInvoice": Si el documento tiene impresa una Tasa de Cambio (ej: "TASA BCV Bs 875,6505"), extrae ese número decimal puro; si no tiene, null.
-8. Totales impresos al pie del documento en la misma moneda "currency" (null si es un catálogo sin totales):
-   - "docSubtotal": Subtotal antes de IVA (suma de exento + base imponible).
-   - "docTaxAmount": Monto total de IVA impreso.
-   - "docTotal": Monto Total General a pagar impreso en la factura (sin IGTF salvo que sea parte del total).
-9. "items": Lista completa de renglones de productos (NUNCA incluyas filas de SUBTOTAL, IVA, IGTF, DESCUENTO GENERAL ni TOTAL como productos).
+7. "exchangeRateOnInvoice": Si el documento tiene impresa una Tasa de Cambio (ej: "TASA BCV Bs 875,6505"), extrae ese número decimal puro.
+8. "hasDocTax": true si el documento tiene desglose de IVA fiscal; false si es nota de entrega / guía / catálogo sin IVA.
+9. "pricesIncludeTax": true ÚNICAMENTE si los precios unitarios/subtotales de las filas ya traen el IVA incluido adentro (de modo que la suma de las filas iguala al Total Final); false si los precios de la tabla son base imponible antes de IVA.
+10. Totales impresos al pie del documento en la misma moneda "currency" (omitir si es catálogo sin totales):
+    - "docExemptTotal": Monto total EXENTO impreso al pie (si aparece).
+    - "docTaxableBase": Monto BASE IMPONIBLE / GRAVADO impreso al pie (si aparece).
+    - "docDiscountTotal": Descuento general global impreso al pie (si existe y > 0).
+    - "docSubtotal": Subtotal antes de IVA (exento + base imponible).
+    - "docTaxAmount": Monto total de IVA impreso al pie.
+    - "docTotal": Monto Total General a pagar impreso en la factura (sin IGTF salvo que sea parte del total).
+11. "items": Lista completa de TODOS los renglones de productos (NUNCA incluyas filas de SUBTOTAL, IVA, IGTF, DESCUENTO GENERAL ni TOTAL como productos).
 
 REGLAS CRÍTICAS DE PRECISIÓN MATEMÁTICA PARA CADA RENGLÓN:
-A. CANTIDAD COMPRADA ("purchasedQuantity") vs PRECIO UNITARIO DE EMPAQUE ("price"):
-   - En facturas de tabla: "purchasedQuantity" es la columna CANTIDAD facturada (ej: 3 cajas, 5 bultos, 12 unidades) y "price" es el PRECIO UNITARIO NETO ANTES DE IVA de 1 solo empaque/fila (ten en cuenta descuentos por línea si existen: subtotal_linea / purchasedQuantity).
-   - En tickets fiscales SENIAT: cuando se compran N unidades, encima del producto aparece "Nx Bs PRECIO_UNITARIO" (ej: "2x Bs 8.432,51" encima de "DORITO MEGA 1X12 (G) Bs 16.865,02"). En ese caso "purchasedQuantity" es 2 y "price" es 8432.51 (NUNCA 16865.02). Si NO hay línea "Nx" encima, "purchasedQuantity" es 1.
-   - Si el documento es un CATÁLOGO de precios ("CATALOG"), coloca "purchasedQuantity": 0.
+A. COLUMNAS NUMÉRICAS DE VERIFICACIÓN POR FILA:
+   - "purchasedQuantity": Cantidad facturada en el renglón (ej: 3 cajas, 5 bultos, 12 unidades; 0 si es "CATALOG"). En tickets fiscales SENIAT donde aparece "2x Bs 8.432,51" encima del producto, "purchasedQuantity" es 2 y "price" es 8432.51 (NUNCA el total 16865.02). Si NO hay línea "Nx" encima, es 1.
+   - "unitPricePrinted": Precio unitario EXACTO tal como aparece impreso en la columna de precio unitario.
+   - "discountPercent" / "discountAmount": Si el renglón tiene columna de descuento (% o monto), extráelo.
+   - "lineSubtotalPrinted": Monto TOTAL impreso al final del renglón (columna Total / Importe / Monto de la fila). Este número es CRÍTICO para auditoría matemática.
+   - "price": Precio unitario NETO BASE ANTES DE IVA de 1 solo empaque/unidad facturada (después de descuento de línea: lineSubtotalPrinted / purchasedQuantity si es base sin IVA).
+   - "taxMarkerPrinted": Etiqueta fiscal literal impresa en el renglón si existe (ej: "(E)", "(G)", "16%", "0%", "EX").
 
 B. UNIDADES DENTRO DEL EMPAQUE ("suggestedQuantity"):
    - ¡REGLA CRÍTICA EN FACTURAS Y TICKETS FISCALES VENEZOLANOS!:
-     En distribuidoras venezolanas, el nombre del producto suele terminar con un número entre paréntesis como "(30)", "(60)", "(36)", "(24)", "(20)", "(16)", "(12)", "(8)" antes de (E) o (G) (ej: "30xBs 1.133,38 CAFE ARAUCA GOURMET 100 GR (30) (E)", "12xBs 1.288,77 MARIA SELECTA 250GR(36) (G)", "5x Bs 959,72 AVENA SOBERANA 400GR(20) (E)").
-     Ese número entre paréntesis "(N)" indica únicamente cuántas unidades trae el bulto cerrado de fábrica como referencia en el sistema del proveedor, PERO la factura ya está cobrando por UNIDAD INDIVIDUAL ("30x" unidades a Bs 1.133,38 cada unidad, "12x" unidades a Bs 1.288,77 cada unidad).
-     Por lo tanto, NUNCA uses el número entre paréntesis "(N)" como "suggestedQuantity". Para todos esos productos "suggestedQuantity" DEBE SER 1.
-   - SOLO coloca un número mayor a 1 en "suggestedQuantity" cuando el artículo facturado en esa línea sea explícitamente una bolsa/display de confitería o multipack con formato "1X100", "16X100", "1X48", "24UNI", "DISPLAY 18U" (ej: en "3x Bs 1.800,62 CARAMELO DE TAMARIND 1X100 (16)" cada bolsa trae 100 caramelos por "1X100" -> "suggestedQuantity": 100, ignorando el "(16)"; en "PIN POP CHUPETA FRUTAS 24UNI(16)" cada bolsa trae 24 chupetas por "24UNI" -> "suggestedQuantity": 24, ignorando el "(16)").
+     En distribuidoras venezolanas, el nombre suele terminar con un número entre paréntesis como "(30)", "(60)", "(36)", "(24)", "(20)", "(16)", "(12)", "(8)" antes de (E) o (G). Ese "(N)" es referencia del bulto maestro de fábrica, pero la factura cobra por unidad individual -> "suggestedQuantity" DEBE SER 1.
+   - SOLO coloca un número mayor a 1 en "suggestedQuantity" cuando el artículo facturado sea explícitamente un multipack/display tipo "1X100", "16X20", "1X40", "24UNI", "DISPLAY 18U" (en "BUZZY CROC 1X40 (20)" -> 40, ignorando el "(20)"; en "PIN POP 24UNI(16)" -> 24).
 
 C. RÉGIMEN DE IVA ("isExempt", "taxRate", "taxStatus"):
-   - CASO A (Documento SIN desglose de IVA: Nota de Entrega, Guía, Pedido o Catálogo neto): Todos los renglones llevan "isExempt": true, "taxRate": 0, "taxStatus": "exento".
-   - CASO B (Factura Fiscal con IVA):
-     * Renglones marcados con "(E)", "EXENTO" o alícuota 0%: "isExempt": true, "taxRate": 0, "taxStatus": "exento".
-     * Renglones marcados con "(G)", "16%" o gravados en la factura: "isExempt": false, "taxRate": 16, "taxStatus": "gravable".
-   - ¡REGLA DE ORO!: En TODOS los casos, "price" DEBE SER el precio BASE ANTES DE IVA (SIN multiplicar por 1.16). Si un catálogo incluye IVA explícitamente en el precio único, divídelo entre 1.16 o márcalo exento según corresponda para no cobrar doble IVA.
+   - Si "hasDocTax" es false: todos llevan "isExempt": true, "taxRate": 0, "taxStatus": "exento".
+   - Si "hasDocTax" es true:
+     * Renglones marcados con "(E)", "EXENTO" o 0%: "isExempt": true, "taxRate": 0, "taxStatus": "exento".
+     * Renglones marcados con "(G)", "16%" o gravados: "isExempt": false, "taxRate": 16, "taxStatus": "gravable".
+   - ¡REGLA DE ORO!: "price" debe ser SIEMPRE el costo unitario BASE ANTES DE IVA (sin sumar 16% encima).${multiPageNote}${vectorTextNote}
 
-Responde ÚNICAMENTE con un objeto JSON válido con esta estructura exacta (usa punto decimal estándar en los números, sin separadores de miles):
-{
-  "documentType": "INVOICE",
-  "supplierName": "PROVEEDOR C.A.",
-  "supplierRif": "J-12345678-9",
-  "referenceNumber": "00044831",
-  "currency": "BS",
-  "date": "2026-08-14",
-  "exchangeRateOnInvoice": 875.6505,
-  "hasDocTax": true,
-  "docSubtotal": 25297.20,
-  "docTaxAmount": 4047.55,
-  "docTotal": 29344.75,
-  "items": [
-    {
-      "externalName": "DORITO MEGA 1X12",
-      "barcode": null,
-      "purchasedQuantity": 2,
-      "price": 8432.51,
-      "suggestedQuantity": 12,
-      "isExempt": false,
-      "taxRate": 16,
-      "taxStatus": "gravable"
-    }
-  ]
-}`;
+Responde ÚNICAMENTE con un objeto JSON válido (números con punto decimal, sin separadores de miles).`;
 
-        const contents = [
-            prompt,
-            {
-                inlineData: {
-                    data: buffer.toString('base64'),
-                    mimeType: mime
-                }
-            }
-        ];
+        const { getInvoicePrecisionModels } = require('./geminiClientAdapter');
 
-        let result;
-        const { getCandidateModels } = require('./geminiClientAdapter');
-        const modelsToTry = getCandidateModels({ vision: true });
-        let lastErr = null;
+        // PASE 1: Extracción estructurada de alta fidelidad (gemini-4-hydrogen por defecto, o frontier directo si highPrecision)
+        const pass1Models = getInvoicePrecisionModels({ stage: highPrecision ? 'audit' : 'extract' });
+        const pass1Media = buildMediaParts(buffers, highPrecision ? 'ultra_high' : 'high');
+        const pass1Call = await runStructuredInvoiceCall(aiService, {
+            models: pass1Models,
+            contents: [prompt, ...pass1Media],
+            generationConfig: {
+                responseMimeType: 'application/json',
+                responseSchema: INVOICE_EXTRACTION_SCHEMA,
+                thinkingLevel: highPrecision ? 'high' : 'low'
+            },
+            label: highPrecision ? 'Extracción Alta Precisión (Pase 1)' : 'Extracción Factura (Pase 1)'
+        });
 
-        for (const modelName of modelsToTry) {
+        const pass1Normalized = parseAndNormalizeExtraction(pass1Call.parsed);
+        let finalReconciled = reconcileInvoiceExtraction(pass1Normalized, {
+            passes: 1,
+            modelUsed: pass1Call.modelUsed,
+            usedVectorText: Boolean(vectorTextAnchor),
+            pageCount: buffers.length
+        });
+
+        // PASE 2 AUTOMÁTICO (Cascada Inteligente): solo si hay descuadre contable (>0.5%) o renglones inconsistentes
+        if (finalReconciled.needsAuditPass) {
+            console.log(`[ISAAC AI] ⚠️ Descuadre detectado en Pase 1 (${finalReconciled.auditSummary.issues.join(' | ')}). Iniciando Pase 2 de auditoría contable con modelo frontier...`);
             try {
-                result = await aiService.genAI.generateContent({
-                    model: modelName,
-                    contents,
-                    generationConfig: { responseMimeType: 'application/json' }
+                const auditModels = getInvoicePrecisionModels({ stage: 'audit' });
+                const auditMedia = buildMediaParts(buffers, 'ultra_high');
+                const auditFeedback = buildAuditFeedbackPrompt(finalReconciled);
+                const auditPrompt = `${prompt}\n\n${auditFeedback}`;
+
+                const pass2Call = await runStructuredInvoiceCall(aiService, {
+                    models: auditModels,
+                    contents: [auditPrompt, ...auditMedia],
+                    generationConfig: {
+                        responseMimeType: 'application/json',
+                        responseSchema: INVOICE_EXTRACTION_SCHEMA,
+                        thinkingLevel: 'high'
+                    },
+                    label: 'Auditoría Contable (Pase 2)'
                 });
-                if (result && result.response) {
-                    console.log(`[ISAAC AI] Extracción exitosa con modelo: ${modelName}`);
-                    break;
-                }
-            } catch (e) {
-                lastErr = e;
-                console.warn(`[ISAAC AI] Falló modelo ${modelName}: ${e.message}`);
+
+                const pass2Normalized = parseAndNormalizeExtraction(pass2Call.parsed);
+                const pass2Reconciled = reconcileInvoiceExtraction(pass2Normalized, {
+                    passes: 2,
+                    modelUsed: pass2Call.modelUsed,
+                    usedVectorText: Boolean(vectorTextAnchor),
+                    pageCount: buffers.length
+                });
+
+                finalReconciled = selectBetterExtraction(finalReconciled, pass2Reconciled);
+                console.log(`[ISAAC AI] ✅ Resultado post-auditoría (Pase 2): status=${finalReconciled.auditSummary.status}, model=${finalReconciled.auditSummary.modelUsed}, diff=${finalReconciled.auditSummary.diffAmount} (${finalReconciled.auditSummary.diffPercent}%), flagged=${finalReconciled.auditSummary.flaggedLineCount}`);
+            } catch (auditErr) {
+                console.warn(`[ISAAC AI] Aviso: Pase 2 de auditoría no completó (${auditErr.message}); conservando resultado reconciliado de Pase 1.`);
             }
         }
 
-        if (!result) {
-            throw lastErr || new Error('No se pudo conectar con los modelos de IA.');
-        }
+        let bcvRate = finalReconciled.rateOnInvoice;
+        let bcvSource = finalReconciled.rateOnInvoice ? 'Factura' : null;
 
-        const responseText = result.response.text().trim();
-        const cleanJson = responseText.replace(/```json\s*/gi, '').replace(/```/g, '').trim();
-        let parsed;
-        try {
-            parsed = JSON.parse(cleanJson);
-        } catch (jsonErr) {
-            const objMatch = cleanJson.match(/\{[\s\S]*\}/);
-            if (!objMatch) throw jsonErr;
-            parsed = JSON.parse(objMatch[0]);
-        }
-
-        let detectedCurrency = 'BS';
-        let detectedDate = null;
-        let rawList = [];
-        let rateOnInvoice = null;
-        let documentType = 'INVOICE';
-        let supplierName = null;
-        let supplierRif = null;
-        let referenceNumber = null;
-        let docSubtotal = null;
-        let docTaxAmount = null;
-        let docTotal = null;
-
-        if (Array.isArray(parsed)) {
-            rawList = parsed;
-        } else if (parsed && typeof parsed === 'object') {
-            const rawCurr = String(parsed.currency || 'BS').toUpperCase();
-            detectedCurrency = (rawCurr.includes('USD') || rawCurr.includes('DOLAR') || rawCurr === '$') ? 'USD' : 'BS';
-            detectedDate = parsed.date || parsed.invoiceDate || null;
-            rawList = Array.isArray(parsed.items) ? parsed.items : [];
-            documentType = String(parsed.documentType || '').toUpperCase() === 'CATALOG' ? 'CATALOG' : 'INVOICE';
-            supplierName = parsed.supplierName ? String(parsed.supplierName).trim() : null;
-            supplierRif = parsed.supplierRif ? String(parsed.supplierRif).trim() : null;
-            referenceNumber = parsed.referenceNumber ? String(parsed.referenceNumber).trim() : null;
-
-            const parsedRate = parseSmartInvoiceNumber(parsed.exchangeRateOnInvoice);
-            if (parsedRate > 0) rateOnInvoice = parsedRate;
-
-            const pSub = parseSmartInvoiceNumber(parsed.docSubtotal);
-            const pTax = parseSmartInvoiceNumber(parsed.docTaxAmount);
-            const pTot = parseSmartInvoiceNumber(parsed.docTotal);
-            if (pSub > 0) docSubtotal = pSub;
-            if (pTax >= 0 && parsed.docTaxAmount !== null && parsed.docTaxAmount !== undefined) docTaxAmount = pTax;
-            if (pTot > 0) docTotal = pTot;
-        }
-
-        if (detectedDate && typeof detectedDate === 'string') {
-            const cleanDate = detectedDate.trim();
-            const sepMatch = cleanDate.match(/^(\d{1,4})[\/\-](\d{1,2})[\/\-](\d{1,4})$/);
-            if (sepMatch) {
-                if (sepMatch[1].length === 4) {
-                    detectedDate = `${sepMatch[1]}-${sepMatch[2].padStart(2, '0')}-${sepMatch[3].padStart(2, '0')}`;
-                } else if (sepMatch[3].length === 4) {
-                    detectedDate = `${sepMatch[3]}-${sepMatch[2].padStart(2, '0')}-${sepMatch[1].padStart(2, '0')}`;
-                }
-            }
-        }
-
-        let bcvRate = rateOnInvoice;
-        let bcvSource = rateOnInvoice ? 'Factura' : null;
-
-        if (!bcvRate && detectedCurrency === 'BS') {
+        if (!bcvRate && finalReconciled.currency === 'BS') {
             try {
-                const bcvRes = await BCVRateService.getOfficialRate(detectedDate);
+                const bcvRes = await BCVRateService.getOfficialRate(finalReconciled.invoiceDate);
                 if (bcvRes?.rate && bcvRes.rate > 0) {
                     bcvRate = Number(bcvRes.rate);
                     bcvSource = bcvRes.source;
-                    console.log(`[ISAAC AI] ✅ Tasa oficial BCV de la fecha ${detectedDate || 'vigente'}: ${bcvRate} Bs/$ (Fuente: ${bcvSource})`);
+                    console.log(`[ISAAC AI] ✅ Tasa oficial BCV de la fecha ${finalReconciled.invoiceDate || 'vigente'}: ${bcvRate} Bs/$ (Fuente: ${bcvSource})`);
                 }
             } catch (rateErr) {
-                console.warn(`[ISAAC AI] Aviso: No se pudo obtener tasa BCV para la fecha ${detectedDate}:`, rateErr.message);
+                console.warn(`[ISAAC AI] Aviso: No se pudo obtener tasa BCV para la fecha ${finalReconciled.invoiceDate}:`, rateErr.message);
             }
         } else if (bcvRate) {
             console.log(`[ISAAC AI] ✅ Tasa de cambio extraída directamente de la factura: ${bcvRate} Bs/$`);
         }
 
-        const hasDocTax = parsed?.hasDocTax !== false;
-
-        const formattedItems = rawList
-            .map((item) => {
-                const rawPrice = parseSmartInvoiceNumber(item.price ?? item.cost ?? 0);
-                const nameStr = String(item.externalName || item.name || '').trim();
-                if (!nameStr || rawPrice <= 0) return null;
-
-                if (/^(sub[\s\-]?total|total\s*(general|factura|a\s*pagar|bs|usd)?|monto\s*iva|i\.?v\.?a\.?\s*16%?|base\s*imponible|igtf\b)/i.test(nameStr)) {
-                    return null;
-                }
-
-                const isExempt = !hasDocTax || item.isExempt === true || item.taxStatus === 'exento' || Number(item.taxRate) === 0 || /\(E\)|\bEXENTO\b/i.test(nameStr);
-                const rawPurchasedQty = parseSmartInvoiceNumber(item.purchasedQuantity ?? item.quantityBultos ?? (documentType === 'CATALOG' ? 0 : 1));
-                const purchasedQuantity = documentType === 'CATALOG' ? 0 : Math.max(0, rawPurchasedQty);
-                let suggestedQty = Math.max(1, parseInt(item.suggestedQuantity || item.unitsPerBulk || 1, 10) || 1);
-
-                // Corrección determinista de unidades por empaque en facturas venezolanas:
-                // 1) Si el nombre indica un multipack explícito tipo "1X100", "16X100", "1X48" o "24UNI", prevalece ese conteo sobre cualquier "(16)" o "(8)" final.
-                const explicitPackMatch =
-                    nameStr.match(/\b\d{1,2}\s*[xX]\s*(\d{2,4})\b/) ||
-                    nameStr.match(/\b(\d{2,4})\s*UNI(?:D|DADES)?\b/i) ||
-                    nameStr.match(/\b(?:DISPLAY|DISP|TIRA)\s*(?:DE\s*|X\s*)?(\d{1,4})\b/i);
-                if (explicitPackMatch && explicitPackMatch[1]) {
-                    const packUnits = parseInt(explicitPackMatch[1], 10);
-                    if (packUnits > 1 && packUnits <= 2000) {
-                        suggestedQty = packUnits;
-                    }
-                } else if (documentType === 'INVOICE') {
-                    // 2) En facturas, si el nombre NO dice explícitamente BULTO/CAJA/FARDO/DISPLAY/1X, un "(30)" o "(36)" al final
-                    // es solo la referencia de empaque maestro del proveedor mientras la línea se factura por unidad individual.
-                    const hasExplicitBulkWord = /\b(?:BULTO|BULT|CAJA|CJ|FARDO|FDO|DISPLAY|DISP|TIRA)\b/i.test(nameStr) || /\b\d+\s*[xX]\s*\d+\b/.test(nameStr);
-                    const parenMatches = [...nameStr.matchAll(/\(\s*(\d{1,4})\s*\)/g)];
-                    const parenNumbers = parenMatches.map((m) => parseInt(m[1], 10)).filter((n) => n > 1);
-                    if (!hasExplicitBulkWord && (parenNumbers.includes(suggestedQty) || purchasedQuantity > 1)) {
-                        suggestedQty = 1;
-                    }
-                }
-
-                const rawBarcode = item.barcode ? String(item.barcode).replace(/\s+/g, '').trim() : null;
-                const validBarcode = (rawBarcode && /^\d{8,14}$/.test(rawBarcode)) ? rawBarcode : null;
-
-                return {
-                    externalName: nameStr.substring(0, 120),
-                    barcode: validBarcode,
-                    purchasedQuantity,
-                    price: Math.max(0, rawPrice),
-                    suggestedQuantity: suggestedQty,
-                    isExempt,
-                    taxRate: isExempt ? 0 : 16,
-                    taxStatus: isExempt ? 'exento' : 'gravable'
-                };
-            })
-            .filter(Boolean);
-
-        const hasAnyPurchaseQty = formattedItems.some((i) => i.purchasedQuantity > 0);
-        if (!hasAnyPurchaseQty && !docTotal) {
-            documentType = 'CATALOG';
-        }
-
         return {
-            documentType,
-            supplierName,
-            supplierRif,
-            referenceNumber,
-            currency: detectedCurrency,
-            invoiceDate: detectedDate,
+            documentType: finalReconciled.documentType,
+            supplierName: finalReconciled.supplierName,
+            supplierRif: finalReconciled.supplierRif,
+            referenceNumber: finalReconciled.referenceNumber,
+            currency: finalReconciled.currency,
+            invoiceDate: finalReconciled.invoiceDate,
             exchangeRate: bcvRate,
             rateSource: bcvSource,
-            docSubtotal,
-            docTaxAmount,
-            docTotal,
-            items: formattedItems
+            docExemptTotal: finalReconciled.docExemptTotal,
+            docTaxableBase: finalReconciled.docTaxableBase,
+            docDiscountTotal: finalReconciled.docDiscountTotal,
+            docSubtotal: finalReconciled.docSubtotal,
+            docTaxAmount: finalReconciled.docTaxAmount,
+            docTotal: finalReconciled.docTotal,
+            auditSummary: finalReconciled.auditSummary,
+            items: finalReconciled.items
         };
     } catch (error) {
         console.error('[ISAAC AI] Error analizando catálogo con IA:', error.message);

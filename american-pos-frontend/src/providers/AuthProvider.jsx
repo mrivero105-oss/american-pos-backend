@@ -3,12 +3,15 @@ import { AuthContext } from '../hooks/AuthContext';
 import api, { getBaseUrl, getLoginTimeoutMs } from '../services/api';
 import syncService from '../services/syncService';
 import biometricService from '../services/biometricService';
+import cloudAuthAndDataService from '../services/cloudAuthAndDataService';
+import { hasSupabaseConfig } from '../config/supabaseConfig';
 import secureMobileStorage from '../utils/secureMobileStorage';
 import { getTerminalId } from '../utils/terminalIdentity';
 import { normalizeTerminalId, validateLicenseKeyLocally } from '../utils/clientLicenseValidator';
 import { IDLE_LOCK_CHANGED_EVENT, getIdleLockTimeoutMs } from '../utils/idleLockSettings';
 import { db as primaryDb } from '../services/db';
 import localDb from '../db/localDb';
+import { resetLocalTenantWorkspace, countPendingLocalOperations } from '../utils/mobileResilience';
 
 const OFFLINE_VERIFIERS_KEY = 'isaac_pos_offline_verifiers';
 const LEGACY_OFFLINE_BIO_HASHES_KEY = 'isaac_pos_offline_bio_hashes';
@@ -16,10 +19,106 @@ const OFFLINE_LOGIN_LOCKOUT_KEY = 'isaac_pos_offline_login_attempts';
 const SESSION_REVOKED_KEY = 'isaac_pos_session_revoked';
 const EXPLICIT_LOGOUT_KEY = 'isaac_pos_explicit_logout';
 const LAST_ONLINE_AUTH_KEY = 'isaac_pos_last_online_auth_at';
+const LAST_TENANT_KEY = 'isaac_pos_last_tenant_key';
 const MAX_OFFLINE_SESSION_MS = 24 * 60 * 60 * 1000;
 const MAX_OFFLINE_LOGIN_ATTEMPTS = 5;
 const OFFLINE_LOGIN_LOCK_MS = 5 * 60 * 1000;
 let memoryOfflineAttempts = { count: 0, lockUntil: 0 };
+
+async function clearNonFinancialTenantCaches() {
+    const cacheStores = ['products', 'categories', 'customers', 'suppliers', 'promotions', 'variants', 'imageCache'];
+    for (const storeName of cacheStores) {
+        if (primaryDb && typeof primaryDb.clear === 'function') {
+            await primaryDb.clear(storeName).catch(() => {});
+        }
+    }
+    const localCacheTables = ['products', 'customers', 'suppliers', 'variants'];
+    for (const tbl of localCacheTables) {
+        if (localDb && localDb[tbl] && typeof localDb[tbl].clear === 'function') {
+            await localDb[tbl].clear().catch(() => {});
+        }
+    }
+    if (typeof localStorage !== 'undefined') {
+        const ephemeralKeys = [
+            'isaac_mobile_active_cart_v1',
+            'pos_mobile_current_shift',
+            'pos_held_sales',
+            'pos_held_orders',
+            'pos_business_settings',
+            'pos_cached_business_info',
+            'pos_tax_settings',
+            'pos_exchange_rate',
+            'pos_cached_exchange_rate',
+            'pos_euro_rate',
+            'pos_binance_rate',
+            'pos_payment_methods',
+            'pos_categories',
+            'isaac_pos_products_last_sync',
+            'isaac_pos_products_delta_since',
+            'pos_mobile_products_last_sync',
+            'isaac_pos_cached_cashiers'
+        ];
+        for (const key of ephemeralKeys) {
+            try {
+                localStorage.removeItem(key);
+            } catch (err) {
+                console.warn('[Auth] Error limpiando caché tenant:', err?.message || err);
+            }
+        }
+    }
+}
+
+function normalizeTenantCompanyId(rawCompany) {
+    const clean = String(rawCompany || '').trim();
+    const lower = clean.toLowerCase();
+    if (!clean || lower === 'default' || lower === 'admin' || lower === 'null' || lower === 'undefined') {
+        return '2';
+    }
+    return clean;
+}
+
+async function reconcileTenantBoundaryOnOnlineLogin(userData) {
+    if (!userData || typeof localStorage === 'undefined') return;
+    const rawNextCompany = String(userData.companyId || '').trim();
+    if (!rawNextCompany) return;
+    const nextCompany = normalizeTenantCompanyId(rawNextCompany);
+    const rawBranch = userData.activeBranchId || userData.branchId || 'global';
+    const nextBranch = String(rawBranch).trim() || 'global';
+    const nextTenantKey = `${nextCompany}:${nextBranch}`;
+
+    const prevTenantKey = String(localStorage.getItem(LAST_TENANT_KEY) || '').trim();
+    const rawPrevCompany = prevTenantKey
+        ? prevTenantKey.split(':')[0]
+        : String(localStorage.getItem('companyId') || '').trim();
+    const prevCompany = rawPrevCompany ? normalizeTenantCompanyId(rawPrevCompany) : '';
+
+    const companyChanged = Boolean(prevCompany && prevCompany !== nextCompany);
+    const prevBranch = prevTenantKey ? (prevTenantKey.split(':')[1] || 'global') : '';
+    const tenantChanged = Boolean(prevTenantKey && (companyChanged || (prevBranch && prevBranch !== nextBranch)));
+
+    if (companyChanged || tenantChanged) {
+        const pending = await countPendingLocalOperations().catch(() => ({ total: 0 }));
+        if (companyChanged && pending.total === 0) {
+            await resetLocalTenantWorkspace({ force: false, keepAuthToken: true }).catch((err) => {
+                console.warn('[Auth] Error reseteando workspace multi-tenant:', err?.message || err);
+            });
+        } else {
+            await clearNonFinancialTenantCaches();
+            if (companyChanged && pending.total > 0 && typeof window !== 'undefined') {
+                console.warn(`[Auth] Cambio de empresa (${prevCompany} -> ${nextCompany}) con ${pending.total} operaciones pendientes aisladas.`);
+                window.dispatchEvent(new CustomEvent('isaac-tenant-pending-ops', {
+                    detail: { previousCompanyId: prevCompany, nextCompanyId: nextCompany, pendingCount: pending.total }
+                }));
+            }
+        }
+    }
+
+    try {
+        localStorage.setItem(LAST_TENANT_KEY, nextTenantKey);
+    } catch (err) {
+        console.warn('[Auth] Error guardando tenant key:', err?.message || err);
+    }
+}
 
 function markOnlineAuthSuccess() {
     try {
@@ -315,15 +414,19 @@ async function saveOfflinePasswordVerifier(userObj, rawPassword) {
     }
 }
 
-async function verifyOfflinePassword(userObj, rawPassword) {
-    if (!userObj || !rawPassword || typeof localStorage === 'undefined') return false;
+async function verifyOfflinePasswordDetailed(userObj, rawPassword) {
+    if (!userObj || !rawPassword || typeof localStorage === 'undefined') {
+        return { valid: false, reason: 'no_verifier' };
+    }
     try {
         const verifiers = JSON.parse(localStorage.getItem(OFFLINE_VERIFIERS_KEY) || '{}');
         const entry =
             verifiers[String(userObj.id)] ||
             (userObj.username ? verifiers[`u:${String(userObj.username).toLowerCase()}`] : null) ||
             (userObj.email ? verifiers[`e:${String(userObj.email).toLowerCase()}`] : null);
-        if (!entry?.salt || !entry?.hash) return false;
+        if (!entry?.salt || !entry?.hash) {
+            return { valid: false, reason: 'no_verifier' };
+        }
         const targetUid = String(entry.userId || userObj.id);
         const candidates = [
             { ver: entry.ver, kdf: entry.kdf, iterations: entry.iterations, salt: entry.salt, hash: entry.hash },
@@ -333,20 +436,25 @@ async function verifyOfflinePassword(userObj, rawPassword) {
             if (!rec?.salt || !rec?.hash) continue;
             if (rec.ver === 2 && rec.kdf === 'pbkdf2') {
                 const computed = await computePbkdf2Hex(`${targetUid}:${rawPassword}`, rec.salt, Number(rec.iterations || OFFLINE_PBKDF2_ITERATIONS));
-                if (computed === rec.hash) return true;
+                if (computed === rec.hash) return { valid: true, reason: 'ok' };
             } else {
                 const computedLegacy = await computeSha256Hex(`${rec.salt}:${targetUid}:${rawPassword}`);
                 if (computedLegacy === rec.hash) {
                     // Auto-migrar en caliente a PBKDF2 v2 si el hash legacy v1 coincidió
                     await saveOfflinePasswordVerifier({ ...userObj, id: targetUid }, rawPassword);
-                    return true;
+                    return { valid: true, reason: 'ok' };
                 }
             }
         }
-        return false;
+        return { valid: false, reason: 'mismatch' };
     } catch (_) {
-        return false;
+        return { valid: false, reason: 'mismatch' };
     }
+}
+
+async function verifyOfflinePassword(userObj, rawPassword) {
+    const res = await verifyOfflinePasswordDetailed(userObj, rawPassword);
+    return res.valid;
 }
 
 const LICENSE_INFO_STORAGE_KEY = 'isaac_pos_license_info';
@@ -612,10 +720,15 @@ export const AuthProvider = ({ children }) => {
         secureMobileStorage.setSessionActive(false);
         sessionStorage.removeItem('isaac_pos_session_active');
         secureMobileStorage.removeToken();
+        secureMobileStorage.clearCloudSession();
         sessionStorage.removeItem('stockAlertDismissed');
         try {
             localStorage.removeItem('isaac_pos_is_offline_mode');
+            localStorage.removeItem('isaac_pos_is_cloud_mode');
             localStorage.setItem(EXPLICIT_LOGOUT_KEY, 'true');
+            localStorage.removeItem('isaac_mobile_active_cart_v1');
+            localStorage.removeItem('pos_mobile_current_shift');
+            localStorage.removeItem('pos_held_sales');
             if (forceFlag) {
                 localStorage.removeItem(OFFLINE_VERIFIERS_KEY);
                 localStorage.removeItem('isaac_pos_cached_cashiers');
@@ -923,6 +1036,7 @@ export const AuthProvider = ({ children }) => {
 
             if (isNativeCapacitor) {
                 secureMobileStorage.restoreSyncKeyFromNative().catch(() => {});
+                secureMobileStorage.restoreCloudSessionFromNative().catch(() => {});
             }
 
             if (wasSessionRevoked || wasExplicitLogout) {
@@ -1031,6 +1145,16 @@ export const AuthProvider = ({ children }) => {
                 const isSessionActive = typeof window !== 'undefined' && sessionStorage.getItem('isaac_pos_session_active') === 'true';
                 if (!isSessionActive) return;
 
+                const isOfflineNoToken = typeof localStorage !== 'undefined'
+                    && localStorage.getItem('isaac_pos_is_offline_mode') === 'true'
+                    && !secureMobileStorage.getToken();
+                if (isOfflineNoToken) {
+                    window.dispatchEvent(new CustomEvent('auth-online-reauth-needed', {
+                        detail: { reason: 'Servidor PC conectado durante sesión offline.' }
+                    }));
+                    return;
+                }
+
                 const reqEpoch = authEpochRef.current;
                 const res = await api.get('/auth/me');
                 if (reqEpoch !== authEpochRef.current || !secureMobileStorage.isSessionActive()) return;
@@ -1086,6 +1210,16 @@ export const AuthProvider = ({ children }) => {
     useEffect(() => {
         const handleUnauthorized = (event) => {
             const isForcedRevoke = Boolean(event?.detail?.forced);
+            const isOfflineReauthOnly = Boolean(event?.detail?.offlineReauthOnly);
+
+            if (isOfflineReauthOnly && !isForcedRevoke) {
+                // Bloqueo suave para obtener JWT fresco al volver la PC sin revocar verificadores offline
+                if (user && !isLocked) {
+                    setIsLocked(true);
+                }
+                return;
+            }
+
             sessionExpiredRef.current = true;
             // Purgar credenciales de inmediato para impedir que un reinicio offline re-auto-loguee una sesión revocada
             secureMobileStorage.removeToken();
@@ -1109,8 +1243,18 @@ export const AuthProvider = ({ children }) => {
                 setIsLocked(true);
             }
         };
+        const handleOnlineReauthNeeded = () => {
+            // Rebloqueo suave al volver la PC tras login offline sin JWT (sin marcar SESSION_REVOKED_KEY)
+            if (user && !isLocked) {
+                setIsLocked(true);
+            }
+        };
         window.addEventListener('auth-unauthorized', handleUnauthorized);
-        return () => window.removeEventListener('auth-unauthorized', handleUnauthorized);
+        window.addEventListener('auth-online-reauth-needed', handleOnlineReauthNeeded);
+        return () => {
+            window.removeEventListener('auth-unauthorized', handleUnauthorized);
+            window.removeEventListener('auth-online-reauth-needed', handleOnlineReauthNeeded);
+        };
     }, [isLocked, user, logout]);
 
     // Idle Detection for Auto-Lock (configurable in Settings)
@@ -1236,16 +1380,25 @@ export const AuthProvider = ({ children }) => {
                 };
             }
 
-            const isPasswordValid = await verifyOfflinePassword(offlineUser, password);
-            if (!isPasswordValid) {
+            const pwCheck = await verifyOfflinePasswordDetailed(offlineUser, password);
+            if (!pwCheck.valid) {
+                const bioMatchesUser = Boolean(
+                    hasEnrolledBio &&
+                    (!offlineUser.id || !enrolledBio.userId || String(enrolledBio.userId) === String(offlineUser.id))
+                );
+                if (pwCheck.reason === 'no_verifier') {
+                    return {
+                        success: false,
+                        reasonCode: 'no_local_verifier',
+                        message: bioMatchesUser
+                            ? 'Sin conexión a la PC: aún no has guardado tu clave en este teléfono (solo has entrado con huella). Toca «Entrar con Huella Dactilar» ahora; al conectar una vez con clave quedará habilitada sin PC.'
+                            : 'Sin conexión a la PC: todavía no hay una contraseña guardada localmente en este dispositivo. Inicia sesión una vez con conexión a la PC o a la nube.'
+                    };
+                }
                 if (countFailure) {
                     const nextCount = lockState.count + 1;
                     const nextLockUntil = nextCount >= MAX_OFFLINE_LOGIN_ATTEMPTS ? (Date.now() + OFFLINE_LOGIN_LOCK_MS) : 0;
                     saveOfflineLoginLockState({ count: nextCount, lockUntil: nextLockUntil });
-                    const bioMatchesUser = Boolean(
-                        hasEnrolledBio &&
-                        (!offlineUser.id || !enrolledBio.userId || String(enrolledBio.userId) === String(offlineUser.id))
-                    );
                     return {
                         success: false,
                         reasonCode: 'verifier_mismatch',
@@ -1273,15 +1426,86 @@ export const AuthProvider = ({ children }) => {
             localStorage.removeItem(EXPLICIT_LOGOUT_KEY);
             localStorage.setItem('isaac_pos_is_offline_mode', 'true');
 
+            // Si hay internet y Supabase Cloud configurado, autenticar (v2) y/o sincronizar catálogo/ventas 24/7 en segundo plano
+            if (!isDeviceOffline && hasSupabaseConfig()) {
+                (async () => {
+                    try {
+                        if (!cloudAuthAndDataService.hasActiveCloudSession()) {
+                            const bgCloud = await cloudAuthAndDataService.loginWithSupabaseCloud(cleanUsername, password);
+                            if (bgCloud?.success) {
+                                localStorage.setItem('isaac_pos_is_cloud_mode', 'true');
+                            }
+                        }
+                        await syncService.syncFromSupabaseCloud({ force: true });
+                    } catch { /* Operación offline local sigue activa */ }
+                })();
+            }
+
             return { success: true, isOffline: true };
+        };
+
+        // Helper para autenticación autónoma 24/7 contra Supabase Cloud cuando la PC local está apagada o sin luz
+        const attemptCloudLogin = async () => {
+            if (isDeviceOffline || !hasSupabaseConfig()) return null;
+            const cloudRes = await cloudAuthAndDataService.loginWithSupabaseCloud(cleanUsername, password);
+            if (cloudRes?.success && cloudRes.user) {
+                const cloudUser = { ...cloudRes.user, isCloudMode: true, isOfflineMode: true };
+                await reconcileTenantBoundaryOnOnlineLogin(cloudUser);
+                sessionExpiredRef.current = false;
+                markOnlineAuthSuccess();
+                saveOfflineLoginLockState({ count: 0, lockUntil: 0 });
+                await saveOfflinePasswordVerifier(cloudUser, password);
+                secureMobileStorage.setUserProfile(cloudUser);
+                if (cloudUser.companyId) {
+                    localStorage.setItem('companyId', String(cloudUser.companyId));
+                }
+                try {
+                    const cached = JSON.parse(localStorage.getItem('isaac_pos_cached_cashiers') || '[]');
+                    if (Array.isArray(cached)) {
+                        const idx = cached.findIndex(c => c.username?.toLowerCase() === cloudUser.username?.toLowerCase());
+                        if (idx >= 0) cached[idx] = cloudUser;
+                        else cached.push(cloudUser);
+                        localStorage.setItem('isaac_pos_cached_cashiers', JSON.stringify(cached));
+                    }
+                } catch { /* noop */ }
+                secureMobileStorage.setSessionActive(true);
+                localStorage.removeItem(EXPLICIT_LOGOUT_KEY);
+                localStorage.setItem('isaac_pos_is_offline_mode', 'true');
+                localStorage.setItem('isaac_pos_is_cloud_mode', 'true');
+                setUser(cloudUser);
+                syncService.syncFromSupabaseCloud({ force: true }).catch((e) => {
+                    console.warn('[Auth] Sync inicial desde Supabase Cloud falló:', e?.message || e);
+                });
+                return { success: true, isOffline: true, isCloudMode: true, user: cloudUser };
+            }
+            if (cloudRes && !cloudRes.unavailable) {
+                if (cloudRes.code === 'ACCOUNT_INACTIVE') {
+                    try {
+                        localStorage.setItem(SESSION_REVOKED_KEY, 'true');
+                        localStorage.removeItem(OFFLINE_VERIFIERS_KEY);
+                        localStorage.removeItem(LAST_ONLINE_AUTH_KEY);
+                    } catch { /* noop */ }
+                }
+                return { success: false, message: cloudRes.message || 'Credenciales inválidas' };
+            }
+            return null;
         };
 
         // Si ya sabemos que está offline o la PC no respondió al health-check, intentar primero verificador local (<20ms)
         if (preferOffline) {
             const shouldAllowOnlineRetry = Boolean(options.tryOnlineFallback && !isDeviceOffline);
-            const offlineRes = await resolveOfflineLogin({ countFailure: !shouldAllowOnlineRetry });
-            if (offlineRes.success || !shouldAllowOnlineRetry) {
+            const canTryCloud = Boolean(!isDeviceOffline && hasSupabaseConfig());
+            const offlineRes = await resolveOfflineLogin({ countFailure: !(shouldAllowOnlineRetry || canTryCloud) });
+            if (offlineRes.success) {
                 return offlineRes;
+            }
+            if (!shouldAllowOnlineRetry && !canTryCloud) {
+                return offlineRes;
+            }
+            if (!shouldAllowOnlineRetry && canTryCloud) {
+                const cloudOutcome = await attemptCloudLogin();
+                if (cloudOutcome) return cloudOutcome;
+                return await resolveOfflineLogin({ countFailure: true });
             }
             // Si la PC pudo haberse encendido recién y no hubo coincidencia local, intentar 1 vez online con timeout corto
         }
@@ -1293,6 +1517,9 @@ export const AuthProvider = ({ children }) => {
             const { user: userData, token } = response.data;
             if (token) {
                 secureMobileStorage.setToken(token);
+            }
+            if (userData) {
+                await reconcileTenantBoundaryOnOnlineLogin(userData);
             }
             sessionExpiredRef.current = false;
             markOnlineAuthSuccess();
@@ -1317,6 +1544,7 @@ export const AuthProvider = ({ children }) => {
             }
             secureMobileStorage.setSessionActive(true);
             localStorage.removeItem('isaac_pos_is_offline_mode');
+            localStorage.removeItem('isaac_pos_is_cloud_mode');
             setUser(userData);
             return { success: true };
         } catch (error) {
@@ -1328,7 +1556,13 @@ export const AuthProvider = ({ children }) => {
                 return { success: false, message };
             }
 
-            // Fallback offline verificado si el servidor no responde o no hay red
+            // Si la PC no respondió por red/apagón pero hay internet + Supabase Cloud, autenticar 24/7 contra la nube
+            const cloudOutcome = await attemptCloudLogin();
+            if (cloudOutcome) {
+                return cloudOutcome;
+            }
+
+            // Fallback offline verificado si ni la PC ni la nube respondieron
             return await resolveOfflineLogin();
         } finally {
             // No manipular 'loading' aquí — loading es solo del bootstrap inicial.
@@ -1427,6 +1661,15 @@ export const AuthProvider = ({ children }) => {
                 localStorage.setItem('isaac_pos_is_offline_mode', 'true');
             } catch { /* noop */ }
             setUser(userWithOffline);
+            if (!isDeviceOffline && hasSupabaseConfig()) {
+                (async () => {
+                    try {
+                        await secureMobileStorage.restoreCloudSessionFromNative();
+                        await cloudAuthAndDataService.ensureValidCloudAccessToken();
+                        await syncService.syncFromSupabaseCloud({ force: false });
+                    } catch { /* Operación offline local sigue activa */ }
+                })();
+            }
             return { success: true, isOffline: true, user: userWithOffline };
         };
 
@@ -1446,6 +1689,9 @@ export const AuthProvider = ({ children }) => {
             const { user: userData, token } = data;
             if (token) {
                 secureMobileStorage.setToken(token);
+            }
+            if (userData) {
+                await reconcileTenantBoundaryOnOnlineLogin(userData);
             }
             sessionExpiredRef.current = false;
             markOnlineAuthSuccess();

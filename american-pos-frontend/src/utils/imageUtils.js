@@ -80,6 +80,18 @@ export const normalizeImageCacheKey = (uri) => {
     return `product_images/${cleanPath}`;
 };
 
+const isCloudOrOfflineWithoutPc = () => {
+    try {
+        if (typeof localStorage === 'undefined') return false;
+        const isCloudFlag = localStorage.getItem('isaac_pos_is_cloud_mode') === 'true';
+        const isOfflineFlag = localStorage.getItem('isaac_pos_is_offline_mode') === 'true';
+        const hasPcToken = typeof sessionStorage !== 'undefined' && Boolean(sessionStorage.getItem('auth_token'));
+        return isCloudFlag || (isOfflineFlag && !hasPcToken);
+    } catch {
+        return false;
+    }
+};
+
 /**
  * Devuelve la lista ordenada de URLs candidatas (CDN nube y/o Servidor PC LAN)
  * para cargar y cachear una imagen sin fallos cuando falta Supabase o cambia la red.
@@ -98,9 +110,9 @@ export const getImageCandidateUrls = (uri) => {
     }
 
     const origin = getServerOrigin();
+    const mobileNoPc = isMobileClient() && isCloudOrOfflineWithoutPc();
 
     if (/^https?:\/\//i.test(trimmed)) {
-        const candidates = [trimmed];
         const canonical = normalizeImageCacheKey(trimmed);
         if (canonical.startsWith('product_images/')) {
             const filename = canonical.replace(/^product_images\//, '');
@@ -108,10 +120,16 @@ export const getImageCandidateUrls = (uri) => {
             const lanUrl = origin ? `${origin}/product_images/${encodedName}` : '';
             const dynamicCloudStorage = getSupabaseProductStorageUrl();
             const cloudUrl = dynamicCloudStorage ? `${dynamicCloudStorage}/${encodeURIComponent(filename)}` : '';
+            const isPrivateLanUrl = typeof isRemotePublicUrl === 'function' ? !isRemotePublicUrl(trimmed) : false;
+            if (mobileNoPc && cloudUrl && isPrivateLanUrl) {
+                return [cloudUrl];
+            }
+            const candidates = [trimmed];
             if (lanUrl && !candidates.includes(lanUrl)) candidates.push(lanUrl);
             if (cloudUrl && !candidates.includes(cloudUrl)) candidates.push(cloudUrl);
+            return candidates;
         }
-        return candidates;
+        return [trimmed];
     }
 
     const cleanPath = trimmed.replace(/^\/+/, '');
@@ -126,8 +144,12 @@ export const getImageCandidateUrls = (uri) => {
         const lanUrl = origin ? `${origin}/product_images/${encodedPath}` : '';
 
         const ordered = [];
-        const isUsingRemoteFunnel = Boolean(origin && isRemotePublicUrl(origin));
-        if (isMobileClient() && isUsingRemoteFunnel) {
+        const isUsingRemoteFunnel = Boolean(origin && typeof isRemotePublicUrl === 'function' && isRemotePublicUrl(origin));
+
+        if (mobileNoPc && cloudUrl) {
+            // Con la PC apagada / fuera del local, jamás intentar la IP LAN privada (evita 6.5s-30s de timeout TCP por foto)
+            ordered.push(cloudUrl);
+        } else if (isMobileClient() && isUsingRemoteFunnel) {
             // En 4G/Tailscale Funnel priorizar CDN Supabase para no saturar el enlace de subida de la PC local
             if (cloudUrl) ordered.push(cloudUrl);
             if (lanUrl) ordered.push(lanUrl);

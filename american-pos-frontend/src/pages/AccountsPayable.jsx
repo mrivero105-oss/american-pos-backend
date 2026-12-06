@@ -23,7 +23,7 @@ import SupplierCreditModal from '../components/SupplierCreditModal';
 import RegisterSupplierInvoiceModal from '../components/RegisterSupplierInvoiceModal';
 import InvoiceViewerModal from '../components/InvoiceViewerModal';
 import SupplierPaymentVoucherModal from '../components/SupplierPaymentVoucherModal';
-import { fetchGlobalSettings } from '../utils/format';
+import { fetchGlobalSettings, getTaxIdLabel } from '../utils/format';
 
 export default function AccountsPayable() {
     const [activeTab, setActiveTab] = useState('pending'); // 'pending' | 'paid' | 'all'
@@ -38,6 +38,7 @@ export default function AccountsPayable() {
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
     const [settings, setSettings] = useState({ currencyMode: 'BOTH', rate: 1 });
+    const taxIdLabel = getTaxIdLabel(settings?.businessInfo?.country || localStorage.getItem('pos_country'));
     
     // BCV Verification
     const [bcvRate, setBcvRate] = useState(791.3248);
@@ -735,7 +736,7 @@ export default function AccountsPayable() {
                                                         </span>
                                                         {inv.supplierRif && (
                                                             <span className="text-[10px] font-mono text-slate-400 block">
-                                                                RIF: {inv.supplierRif}
+                                                                {taxIdLabel}: {inv.supplierRif}
                                                             </span>
                                                         )}
                                                     </div>

@@ -16,6 +16,40 @@ const LEGACY_DB_NAMES = ['IsaacPosDB', 'IsaacPOSPharmacyDB'];
 const LEGACY_CLEANUP_FLAG = 'isaac_pos_legacy_idb_purged_v1';
 const NATIVE_SQLITE_WRITE_CHUNK = 300;
 const NATIVE_SQLITE_READ_PAGE = 250;
+const CRITICAL_PERSISTENCE_STORES = new Set(['sales', 'syncQueue', 'expenses', 'cashShifts']);
+const FAST_MIRROR_STORES = new Set(['products', 'customers', 'categories', 'promotions', 'suppliers', 'variants']);
+const hydratedStores = new Set();
+const inFlightGetAll = new Map();
+const storeWriteGeneration = new Map();
+const replaceQueues = new Map();
+let idbOpenFailed = false;
+
+const bumpStoreGeneration = (storeName) => {
+    const next = (storeWriteGeneration.get(storeName) || 0) + 1;
+    storeWriteGeneration.set(storeName, next);
+    return next;
+};
+
+const emitDecryptErrorIfAny = (storeName, decryptErrors) => {
+    const count = Number(decryptErrors || 0);
+    if (count > 0) {
+        console.error(`[DB] ⚠️ ${count} registro(s) no pudieron descifrarse en SQLite (${storeName}).`);
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('isaac-sqlite-decrypt-error', {
+                detail: { storeName, decryptErrors: count }
+            }));
+        }
+    }
+};
+
+const assertStorageAvailable = (storeName, opLabel) => {
+    const hasIdbSupport = typeof indexedDB !== 'undefined';
+    if (hasIdbSupport && (idbOpenFailed || CRITICAL_PERSISTENCE_STORES.has(storeName))) {
+        const err = new Error(`STORAGE_UNAVAILABLE: No se pudo abrir almacenamiento local para ${storeName} (${opLabel}).`);
+        err.code = 'STORAGE_UNAVAILABLE';
+        throw err;
+    }
+};
 
 const STORE_KEY_PATHS = {
     products: 'id',
@@ -92,25 +126,32 @@ const getNativePlugin = () => {
 };
 
 let nativeSqliteVerified = null; // null = unknown, true = active, false = unavailable
+let nativeSqliteCheckPromise = null;
 
 const isNativeSqliteAvailable = async () => {
     if (nativeSqliteVerified !== null) return nativeSqliteVerified;
+    if (nativeSqliteCheckPromise) return nativeSqliteCheckPromise;
     const plugin = getNativePlugin();
     if (!plugin || typeof plugin.sqliteGetStats !== 'function') {
         nativeSqliteVerified = false;
         return false;
     }
-    try {
-        const stats = await plugin.sqliteGetStats();
-        nativeSqliteVerified = Boolean(stats && stats.engine === 'ANDROID_NATIVE_SQLITE_WAL');
-        if (nativeSqliteVerified) {
-            console.log('⚡ [SQLite Nativo] Motor Android SQLite WAL conectado exitosamente.');
+    nativeSqliteCheckPromise = (async () => {
+        try {
+            const stats = await plugin.sqliteGetStats();
+            nativeSqliteVerified = Boolean(stats && stats.engine === 'ANDROID_NATIVE_SQLITE_WAL');
+            if (nativeSqliteVerified) {
+                console.log('⚡ [SQLite Nativo] Motor Android SQLite WAL conectado exitosamente.');
+            }
+            return nativeSqliteVerified;
+        } catch (_) {
+            nativeSqliteVerified = false;
+            return false;
+        } finally {
+            nativeSqliteCheckPromise = null;
         }
-        return nativeSqliteVerified;
-    } catch (_) {
-        nativeSqliteVerified = false;
-        return false;
-    }
+    })();
+    return nativeSqliteCheckPromise;
 };
 
 // ============================================================================
@@ -291,6 +332,7 @@ export const initDB = () => {
         };
 
         request.onsuccess = (event) => {
+            idbOpenFailed = false;
             dbInstance = event.target.result;
             dbInstance.onclose = () => {
                 dbInstance = null;
@@ -311,6 +353,7 @@ export const initDB = () => {
         };
 
         request.onerror = () => {
+            idbOpenFailed = true;
             initPromise = null;
             resolve(null);
         };
@@ -370,6 +413,7 @@ export const db = {
 
         const store = await getStore(storeName, 'readwrite');
         if (!store) {
+            assertStorageAvailable(storeName, 'put');
             commitMirror();
             notifyQueueUpdated(storeName, 'put');
             return recordKey;
@@ -394,6 +438,7 @@ export const db = {
         if (safeItems.length === 0) return;
 
         const mirror = getMirrorMap(storeName);
+        const mirrorEntries = [];
         const preparedRecords = [];
 
         for (let i = 0; i < safeItems.length; i++) {
@@ -401,7 +446,7 @@ export const db = {
             if (!item || typeof item !== 'object') continue;
             const k = extractRecordKey(storeName, item);
             if (!k) continue;
-            mirror.set(k, item);
+            mirrorEntries.push([k, item]);
             preparedRecords.push({
                 k,
                 v: JSON.stringify(item),
@@ -409,6 +454,14 @@ export const db = {
                 q: buildSearchText(storeName, item)
             });
         }
+
+        const commitMirrorBatch = () => {
+            if (storeName === 'imageCache') return;
+            for (let i = 0; i < mirrorEntries.length; i++) {
+                const [k, item] = mirrorEntries[i];
+                mirror.set(k, item);
+            }
+        };
 
         if (await isNativeSqliteAvailable()) {
             const plugin = getNativePlugin();
@@ -419,12 +472,18 @@ export const db = {
                     records: chunk
                 });
             }
+            commitMirrorBatch();
             notifyQueueUpdated(storeName, 'putAll');
             return;
         }
 
         const database = await initDB();
-        if (!database || !database.objectStoreNames.contains(storeName)) return;
+        if (!database || !database.objectStoreNames.contains(storeName)) {
+            assertStorageAvailable(storeName, 'putAll');
+            commitMirrorBatch();
+            notifyQueueUpdated(storeName, 'putAll');
+            return;
+        }
 
         return new Promise((resolve, reject) => {
             try {
@@ -436,6 +495,7 @@ export const db = {
                     }
                 }
                 transaction.oncomplete = () => {
+                    commitMirrorBatch();
                     notifyQueueUpdated(storeName, 'putAll');
                     resolve();
                 };
@@ -460,12 +520,14 @@ export const db = {
     /**
      * Reemplaza o actualiza el contenido de una tabla en una ÚNICA transacción ACID
      * (tanto en SQLite Nativo Android como en el motor unificado web).
+     * Serializado por storeName para impedir que dos escrituras concurrentes intercalen chunks de staging.
      */
     replaceAllAtomic: async (storeName, items = [], keyPath = null) => {
+        const executeReplace = async () => {
         const safeItems = Array.isArray(items) ? items : [];
         const resolvedKeyPath = keyPath || getKeyPath(storeName);
         const mirror = getMirrorMap(storeName);
-        mirror.clear();
+        const mirrorEntries = [];
 
         const preparedRecords = [];
         const incomingKeys = new Set();
@@ -478,7 +540,7 @@ export const db = {
             const k = String(rawKey);
             incomingKeys.add(rawKey);
             incomingKeys.add(k);
-            mirror.set(k, item);
+            mirrorEntries.push([k, item]);
             preparedRecords.push({
                 k,
                 v: JSON.stringify(item),
@@ -487,6 +549,17 @@ export const db = {
             });
         }
 
+        const commitMirrorReplace = () => {
+            bumpStoreGeneration(storeName);
+            inFlightGetAll.delete(storeName);
+            mirror.clear();
+            if (storeName === 'imageCache') return;
+            for (let i = 0; i < mirrorEntries.length; i++) {
+                const [k, item] = mirrorEntries[i];
+                mirror.set(k, item);
+            }
+        };
+
         if (await isNativeSqliteAvailable()) {
             const plugin = getNativePlugin();
             if (preparedRecords.length <= NATIVE_SQLITE_WRITE_CHUNK) {
@@ -494,8 +567,35 @@ export const db = {
                     storeName,
                     records: preparedRecords
                 });
+            } else if (typeof plugin?.sqliteCommitStagedReplace === 'function') {
+                // Staging transaccional único para >300 filas: preserva el catálogo anterior si falla un chunk intermedio
+                const stagingStoreName = `__staging_${storeName}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+                try {
+                    const firstChunk = preparedRecords.slice(0, NATIVE_SQLITE_WRITE_CHUNK);
+                    await plugin.sqliteReplaceAllAtomic({
+                        storeName: stagingStoreName,
+                        records: firstChunk
+                    });
+                    for (let i = NATIVE_SQLITE_WRITE_CHUNK; i < preparedRecords.length; i += NATIVE_SQLITE_WRITE_CHUNK) {
+                        const nextChunk = preparedRecords.slice(i, i + NATIVE_SQLITE_WRITE_CHUNK);
+                        await plugin.sqlitePutBatch({
+                            storeName: stagingStoreName,
+                            records: nextChunk
+                        });
+                    }
+                    await plugin.sqliteCommitStagedReplace({
+                        storeName,
+                        stagingStoreName,
+                        expectedCount: preparedRecords.length
+                    });
+                } catch (stagingErr) {
+                    if (typeof plugin?.sqliteClear === 'function') {
+                        await plugin.sqliteClear({ storeName: stagingStoreName }).catch(() => {});
+                    }
+                    throw stagingErr;
+                }
             } else {
-                // Evita exceder el límite JSON/Binder del bridge Capacitor en catálogos grandes (1k-15k SKUs)
+                // Fallback compatible con APK sin sqliteCommitStagedReplace
                 const firstChunk = preparedRecords.slice(0, NATIVE_SQLITE_WRITE_CHUNK);
                 await plugin.sqliteReplaceAllAtomic({
                     storeName,
@@ -509,11 +609,16 @@ export const db = {
                     });
                 }
             }
+            commitMirrorReplace();
             return;
         }
 
         const database = await initDB();
-        if (!database || !database.objectStoreNames.contains(storeName)) return;
+        if (!database || !database.objectStoreNames.contains(storeName)) {
+            assertStorageAvailable(storeName, 'replaceAllAtomic');
+            commitMirrorReplace();
+            return;
+        }
 
         return new Promise((resolve, reject) => {
             try {
@@ -544,24 +649,50 @@ export const db = {
                     };
                 }
 
-                transaction.oncomplete = () => resolve();
+                transaction.oncomplete = () => {
+                    commitMirrorReplace();
+                    resolve();
+                };
                 transaction.onerror = () => reject(transaction.error || new Error(`IndexedDB replaceAllAtomic error en ${storeName}`));
                 transaction.onabort = () => reject(transaction.error || new Error(`IndexedDB replaceAllAtomic abortado en ${storeName}`));
             } catch (err) {
                 reject(err);
             }
         });
+        };
+
+        const prevTail = replaceQueues.get(storeName) || Promise.resolve();
+        const nextTail = prevTail.then(executeReplace, executeReplace);
+        replaceQueues.set(storeName, nextTail);
+        try {
+            return await nextTail;
+        } finally {
+            if (replaceQueues.get(storeName) === nextTail) {
+                replaceQueues.delete(storeName);
+            }
+        }
     },
 
     getAll: async (storeName) => {
         const mirror = getMirrorMap(storeName);
+        if (FAST_MIRROR_STORES.has(storeName) && hydratedStores.has(storeName)) {
+            return Array.from(mirror.values());
+        }
+        if (inFlightGetAll.has(storeName)) {
+            return inFlightGetAll.get(storeName);
+        }
 
+        const startGen = storeWriteGeneration.get(storeName) || 0;
+        const shouldCommitToMirror = () => (storeWriteGeneration.get(storeName) || 0) === startGen;
+
+        const runGetAll = async () => {
         if (await isNativeSqliteAvailable()) {
             const plugin = getNativePlugin();
             const readAllNativePaginated = async () => {
                 if (typeof plugin?.sqliteQueryPage !== 'function') return null;
                 const collected = [];
                 let offset = 0;
+                let totalDecryptErrors = 0;
                 const maxPages = 200;
                 for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
                     const pageRes = await plugin.sqliteQueryPage({
@@ -571,6 +702,7 @@ export const db = {
                         limit: NATIVE_SQLITE_READ_PAGE,
                         offset
                     });
+                    totalDecryptErrors += Number(pageRes?.decryptErrors || 0);
                     const pageItems = typeof pageRes?.jsonArray === 'string' ? JSON.parse(pageRes.jsonArray) : [];
                     if (Array.isArray(pageItems) && pageItems.length > 0) {
                         for (let i = 0; i < pageItems.length; i++) {
@@ -583,35 +715,49 @@ export const db = {
                         break;
                     }
                 }
+                emitDecryptErrorIfAny(storeName, totalDecryptErrors);
                 return collected;
             };
 
             try {
                 const res = await plugin.sqliteGetAll({ storeName });
+                emitDecryptErrorIfAny(storeName, res?.decryptErrors);
                 if (res && typeof res.jsonArray === 'string') {
                     const parsed = JSON.parse(res.jsonArray);
                     if (Array.isArray(parsed)) {
                         // Si sqliteGetAll devolvió vacío pero sqliteCount reporta filas, leer paginado
                         if (parsed.length === 0 && typeof plugin?.sqliteCount === 'function') {
                             const cntRes = await plugin.sqliteCount({ storeName, status: '' }).catch(() => null);
-                            if (Number(cntRes?.count || 0) > 0) {
+                            if (Number(cntRes?.count || 0) > 0 && Number(res?.decryptErrors || 0) === 0) {
                                 const paged = await readAllNativePaginated();
                                 if (Array.isArray(paged) && paged.length > 0) {
-                                    mirror.clear();
-                                    for (let i = 0; i < paged.length; i++) {
-                                        const k = extractRecordKey(storeName, paged[i]);
-                                        if (k) mirror.set(k, paged[i]);
+                                    if (shouldCommitToMirror()) {
+                                        mirror.clear();
+                                        for (let i = 0; i < paged.length; i++) {
+                                            const k = extractRecordKey(storeName, paged[i]);
+                                            if (k) mirror.set(k, paged[i]);
+                                        }
+                                        if (FAST_MIRROR_STORES.has(storeName)) {
+                                            hydratedStores.add(storeName);
+                                        }
+                                        return paged;
                                     }
-                                    return paged;
+                                    return Array.from(mirror.values());
                                 }
                             }
                         }
-                        mirror.clear();
-                        for (let i = 0; i < parsed.length; i++) {
-                            const k = extractRecordKey(storeName, parsed[i]);
-                            if (k) mirror.set(k, parsed[i]);
+                        if (shouldCommitToMirror()) {
+                            mirror.clear();
+                            for (let i = 0; i < parsed.length; i++) {
+                                const k = extractRecordKey(storeName, parsed[i]);
+                                if (k) mirror.set(k, parsed[i]);
+                            }
+                            if (FAST_MIRROR_STORES.has(storeName) && Number(res?.decryptErrors || 0) === 0) {
+                                hydratedStores.add(storeName);
+                            }
+                            return parsed;
                         }
-                        return parsed;
+                        return Array.from(mirror.values());
                     }
                 }
             } catch (sqlErr) {
@@ -619,12 +765,18 @@ export const db = {
                 try {
                     const paged = await readAllNativePaginated();
                     if (Array.isArray(paged)) {
-                        mirror.clear();
-                        for (let i = 0; i < paged.length; i++) {
-                            const k = extractRecordKey(storeName, paged[i]);
-                            if (k) mirror.set(k, paged[i]);
+                        if (shouldCommitToMirror()) {
+                            mirror.clear();
+                            for (let i = 0; i < paged.length; i++) {
+                                const k = extractRecordKey(storeName, paged[i]);
+                                if (k) mirror.set(k, paged[i]);
+                            }
+                            if (FAST_MIRROR_STORES.has(storeName)) {
+                                hydratedStores.add(storeName);
+                            }
+                            return paged;
                         }
-                        return paged;
+                        return Array.from(mirror.values());
                     }
                 } catch (pageErr) {
                     console.warn(`[DB] Native sqliteQueryPage fallback fallo (${storeName}):`, pageErr?.message);
@@ -642,18 +794,86 @@ export const db = {
                 const request = store.getAll();
                 request.onsuccess = () => {
                     const list = Array.isArray(request.result) ? request.result : [];
-                    mirror.clear();
-                    for (let i = 0; i < list.length; i++) {
-                        const k = extractRecordKey(storeName, list[i]);
-                        if (k) mirror.set(k, list[i]);
+                    if (shouldCommitToMirror()) {
+                        mirror.clear();
+                        for (let i = 0; i < list.length; i++) {
+                            const k = extractRecordKey(storeName, list[i]);
+                            if (k) mirror.set(k, list[i]);
+                        }
+                        if (FAST_MIRROR_STORES.has(storeName)) {
+                            hydratedStores.add(storeName);
+                        }
+                        resolve(list);
+                    } else {
+                        resolve(Array.from(mirror.values()));
                     }
-                    resolve(list);
                 };
                 request.onerror = () => resolve(Array.from(mirror.values()));
             } catch (_) {
                 resolve(Array.from(mirror.values()));
             }
         });
+        };
+
+        const promise = runGetAll().finally(() => {
+            if (inFlightGetAll.get(storeName) === promise) {
+                inFlightGetAll.delete(storeName);
+            }
+        });
+        inFlightGetAll.set(storeName, promise);
+        return promise;
+    },
+
+    /**
+     * Obtiene solo registros locales creados offline / pendientes de sync sin descifrar el catálogo entero.
+     * Evita 25-30s de descifrado de filas legadas enc:v1: antes de sobreescribir el catálogo con enc:v2:.
+     */
+    getOfflinePendingRecords: async (storeName) => {
+        const keyField = getKeyPath(storeName);
+        const prefix = storeName === 'products' ? 'off_prod_' : (storeName === 'customers' ? 'cust_off_' : 'off_');
+        const isOfflineRow = (row) => {
+            if (!row || typeof row !== 'object') return false;
+            const idStr = String(row?.[keyField] ?? '');
+            return (
+                row.status === 'pending_sync' ||
+                row.isOffline === true ||
+                (idStr && (idStr.startsWith('off_prod_') || idStr.startsWith('cust_off_') || idStr.startsWith('off_')))
+            );
+        };
+
+        if (FAST_MIRROR_STORES.has(storeName) && hydratedStores.has(storeName)) {
+            return Array.from(getMirrorMap(storeName).values()).filter(isOfflineRow);
+        }
+
+        if (await isNativeSqliteAvailable()) {
+            const plugin = getNativePlugin();
+            if (typeof plugin?.sqliteQueryPage === 'function') {
+                try {
+                    const [byStatus, byPrefix] = await Promise.all([
+                        plugin.sqliteQueryPage({ storeName, query: '', status: 'pending_sync', limit: 200, offset: 0 }).catch(() => null),
+                        plugin.sqliteQueryPage({ storeName, query: prefix, status: '', limit: 200, offset: 0 }).catch(() => null)
+                    ]);
+                    const map = new Map();
+                    for (const res of [byStatus, byPrefix]) {
+                        const arr = typeof res?.jsonArray === 'string' ? JSON.parse(res.jsonArray) : [];
+                        if (Array.isArray(arr)) {
+                            for (const row of arr) {
+                                if (isOfflineRow(row)) {
+                                    const idStr = String(row?.[keyField] ?? '');
+                                    if (idStr) map.set(idStr, row);
+                                }
+                            }
+                        }
+                    }
+                    return Array.from(map.values());
+                } catch {
+                    // Fallback seguro abajo
+                }
+            }
+        }
+
+        const all = await db.getAll(storeName).catch(() => []);
+        return (Array.isArray(all) ? all : []).filter(isOfflineRow);
     },
 
     getById: async (storeName, id) => {
@@ -708,7 +928,10 @@ export const db = {
     },
 
     clear: async (storeName) => {
+        bumpStoreGeneration(storeName);
+        inFlightGetAll.delete(storeName);
         getMirrorMap(storeName).clear();
+        hydratedStores.delete(storeName);
 
         if (await isNativeSqliteAvailable()) {
             try {
@@ -786,6 +1009,7 @@ export const db = {
                 try {
                     const plugin = getNativePlugin();
                     const res = await plugin.sqliteGetByStatus({ storeName, status: String(value) });
+                    emitDecryptErrorIfAny(storeName, res?.decryptErrors);
                     if (res && typeof res.jsonArray === 'string') {
                         return JSON.parse(res.jsonArray);
                     }
@@ -838,13 +1062,15 @@ export const db = {
                         limit: safeLimit,
                         offset: safeOffset
                     });
+                    emitDecryptErrorIfAny(storeName, res?.decryptErrors);
                     const items = typeof res?.jsonArray === 'string' ? JSON.parse(res.jsonArray) : [];
                     return {
                         items: Array.isArray(items) ? items : [],
                         total: Number(res?.total || 0),
                         limit: Number(res?.limit || safeLimit),
                         offset: Number(res?.offset || safeOffset),
-                        hasMore: Boolean(res?.hasMore)
+                        hasMore: Boolean(res?.hasMore),
+                        decryptErrors: Number(res?.decryptErrors || 0)
                     };
                 } catch (sqlErr) {
                     console.warn(`[DB] Native sqliteQueryPage fallo (${storeName}):`, sqlErr?.message);

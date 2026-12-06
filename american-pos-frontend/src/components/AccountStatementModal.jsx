@@ -2,8 +2,9 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { X, Printer, MessageCircle, FileText, Building2, User, CreditCard } from 'lucide-react';
 import BaseModal from './BaseModal';
 import api from '../services/api';
-import { formatMoney } from '../utils/format';
+import { formatMoney, formatBs, getRegionConfig, isSingleCurrencyMode } from '../utils/format';
 import { escapeHtml } from '../utils/escapeHtml';
+import { printHtmlDocument } from '../utils/printHtmlDocument';
 
 export default function AccountStatementModal({ isOpen, onClose, customer, businessSettings = {}, exchangeRate = 1 }) {
     const [statement, setStatement] = useState(null);
@@ -40,10 +41,7 @@ export default function AccountStatementModal({ isOpen, onClose, customer, busin
         const printContent = printRef.current;
         if (!printContent) return;
 
-        const printWindow = window.open('', '_blank');
-        if (!printWindow) return;
-        try { printWindow.opener = null; } catch { /* noop */ }
-        printWindow.document.write(`
+        const html = `
             <!DOCTYPE html>
             <html>
             <head>
@@ -75,27 +73,31 @@ export default function AccountStatementModal({ isOpen, onClose, customer, busin
                 ${printContent.innerHTML}
             </body>
             </html>
-        `);
-        printWindow.document.close();
-        printWindow.focus();
-        setTimeout(() => {
-            printWindow.print();
-            printWindow.close();
-        }, 300);
+        `;
+        printHtmlDocument(html, { delayMs: 300 });
     };
 
     const handleSendWhatsApp = () => {
         if (!customer.phone) return;
-        const debtUsd = parseFloat(customer.creditBalance) || 0;
-        const debtBs = (debtUsd * exchangeRate).toFixed(2);
+        const debtAmount = parseFloat(customer.creditBalance) || 0;
+        const limitAmount = parseFloat(customer.creditLimit) || 0;
+        const regionCfg = getRegionConfig(businessSettings?.country);
+        const isSingle = isSingleCurrencyMode(businessSettings);
+        const currCode = regionCfg.currencyCode || 'USD';
+        const formattedDebt = formatMoney(debtAmount, currCode, businessSettings);
+        const formattedLimit = formatMoney(limitAmount, currCode, businessSettings);
+        const debtStr = !isSingle && currCode === 'USD'
+            ? `${formattedDebt} USD (${formatBs(debtAmount, { ...businessSettings, exchangeRate })})`
+            : `${formattedDebt} ${currCode}`;
+        const limitStr = `${formattedLimit} ${currCode}`;
         const bizName = businessSettings.name || 'Isaac POS';
         
         let msg = `*ESTADO DE CUENTA OFICIAL - ${bizName}*\n\n`;
         msg += `Estimado(a) *${customer.name}* (Doc: ${customer.idDocument || '---'})\n\n`;
         msg += `Le informamos el estado actual de su cuenta:\n`;
-        msg += `• *Saldo Pendiente:* $${debtUsd.toFixed(2)} USD (${debtBs} Bs)\n`;
-        msg += `• *Límite de Crédito:* $${(parseFloat(customer.creditLimit) || 0).toFixed(2)} USD\n\n`;
-        if (debtUsd > 0) {
+        msg += `• *Saldo Pendiente:* ${debtStr}\n`;
+        msg += `• *Límite de Crédito:* ${limitStr}\n\n`;
+        if (debtAmount > 0) {
             msg += `Para realizar su abono o cancelación, por favor remitir el comprobante por este medio.\n`;
         }
         msg += `¡Gracias por su preferencia!`;

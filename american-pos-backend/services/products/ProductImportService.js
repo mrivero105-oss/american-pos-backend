@@ -77,9 +77,13 @@ async function processCatalogImport(productService, reqUser, extractedItems, sup
         : 'INVOICE';
 
     const referenceNumber = !Array.isArray(extractedItems) ? (extractedItems?.referenceNumber || null) : null;
+    const docExemptTotal = !Array.isArray(extractedItems) && extractedItems?.docExemptTotal != null ? Number(extractedItems.docExemptTotal) : null;
+    const docTaxableBase = !Array.isArray(extractedItems) && extractedItems?.docTaxableBase != null ? Number(extractedItems.docTaxableBase) : null;
+    const docDiscountTotal = !Array.isArray(extractedItems) && extractedItems?.docDiscountTotal != null ? Number(extractedItems.docDiscountTotal) : null;
     const docSubtotal = !Array.isArray(extractedItems) && extractedItems?.docSubtotal != null ? Number(extractedItems.docSubtotal) : null;
     const docTaxAmount = !Array.isArray(extractedItems) && extractedItems?.docTaxAmount != null ? Number(extractedItems.docTaxAmount) : null;
     const docTotal = !Array.isArray(extractedItems) && extractedItems?.docTotal != null ? Number(extractedItems.docTotal) : null;
+    const auditSummary = !Array.isArray(extractedItems) && extractedItems?.auditSummary ? extractedItems.auditSummary : null;
 
     let rate = !Array.isArray(extractedItems) && extractedItems?.exchangeRate
         ? Number(extractedItems.exchangeRate)
@@ -246,6 +250,13 @@ async function processCatalogImport(productService, reqUser, extractedItems, sup
             basePrice: basePriceUsd,
             basePriceBs,
             rawPriceBs: basePriceBs,
+            unitPricePrinted: item.unitPricePrinted != null ? Number(item.unitPricePrinted) : null,
+            discountPercent: item.discountPercent != null ? Number(item.discountPercent) : null,
+            discountAmount: item.discountAmount != null ? Number(item.discountAmount) : null,
+            lineSubtotalPrinted: item.lineSubtotalPrinted != null ? Number(item.lineSubtotalPrinted) : null,
+            taxMarkerPrinted: item.taxMarkerPrinted || null,
+            auditStatus: item.auditStatus || 'ok',
+            auditNotes: Array.isArray(item.auditNotes) ? item.auditNotes : [],
             suggestedQuantity,
             isExempt,
             taxRate,
@@ -346,9 +357,13 @@ async function processCatalogImport(productService, reqUser, extractedItems, sup
     results.referenceNumber = referenceNumber;
     results.detectedSupplierId = effectiveSupplierId;
     results.detectedSupplierName = detectedSupplierName;
+    results.docExemptTotal = docExemptTotal;
+    results.docTaxableBase = docTaxableBase;
+    results.docDiscountTotal = docDiscountTotal;
     results.docSubtotal = docSubtotal;
     results.docTaxAmount = docTaxAmount;
     results.docTotal = docTotal;
+    results.auditSummary = auditSummary;
 
     return results;
 }

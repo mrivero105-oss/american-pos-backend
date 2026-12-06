@@ -13,6 +13,7 @@ import {
   Clock
 } from 'lucide-react';
 import api from '../../services/api';
+import cloudAuthAndDataService from '../../services/cloudAuthAndDataService';
 import { isDollarOnlyCountry } from '../../utils/format';
 
 const RANGE_OPTIONS = [
@@ -67,6 +68,7 @@ export default function MobileOwnerDashboardView({
   const [range, setRange] = useState('today');
   const [loading, setLoading] = useState(false);
   const [remoteSales, setRemoteSales] = useState(null);
+  const [dataSourceMode, setDataSourceMode] = useState(isOnline ? 'pc' : 'offline');
   const [activeShifts, setActiveShifts] = useState([]);
   const [expensesTotalUsd, setExpensesTotalUsd] = useState(0);
   const [lastUpdatedAt, setLastUpdatedAt] = useState(null);
@@ -74,6 +76,18 @@ export default function MobileOwnerDashboardView({
   const loadExecutiveData = useCallback(async () => {
     setLoading(true);
     try {
+      if (cloudAuthAndDataService.isCloudOnlyMode()) {
+        const cloudSalesRes = await cloudAuthAndDataService.fetchCloudSales(250).catch(() => null);
+        if (cloudSalesRes?.ok && Array.isArray(cloudSalesRes.sales)) {
+          setRemoteSales(cloudSalesRes.sales);
+          setDataSourceMode('cloud');
+        } else {
+          setDataSourceMode('offline');
+        }
+        setLastUpdatedAt(new Date());
+        return;
+      }
+
       const [salesRes, shiftRes, expRes] = await Promise.allSettled([
         api.get('/sales', { params: { limit: 250 }, timeout: 9000 }),
         api.get('/cash/active', { timeout: 6000 }),
@@ -83,7 +97,20 @@ export default function MobileOwnerDashboardView({
       if (salesRes.status === 'fulfilled') {
         const raw = salesRes.value?.data;
         const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.sales) ? raw.sales : (Array.isArray(raw?.data) ? raw.data : null));
-        if (list) setRemoteSales(list);
+        if (list) {
+          setRemoteSales(list);
+          setDataSourceMode('pc');
+        }
+      } else if (cloudAuthAndDataService.canReadFromSupabaseCloud()) {
+        const cloudSalesRes = await cloudAuthAndDataService.fetchCloudSales(250).catch(() => null);
+        if (cloudSalesRes?.ok && Array.isArray(cloudSalesRes.sales)) {
+          setRemoteSales(cloudSalesRes.sales);
+          setDataSourceMode('cloud');
+        } else {
+          setDataSourceMode('offline');
+        }
+      } else {
+        setDataSourceMode('offline');
       }
 
       if (shiftRes.status === 'fulfilled') {
@@ -240,7 +267,7 @@ export default function MobileOwnerDashboardView({
               <span>Panel Ejecutivo</span>
             </h2>
             <p className={`text-[10px] ${T.textMuted} truncate`}>
-              {businessInfo?.name || 'Isaac POS'} • {isOnline ? 'En vivo' : 'Vista offline'}
+              {businessInfo?.name || 'Isaac POS'} • {dataSourceMode === 'cloud' ? 'Nube 24/7' : (isOnline && dataSourceMode === 'pc' ? 'En vivo' : 'Vista offline')}
             </p>
           </div>
         </div>

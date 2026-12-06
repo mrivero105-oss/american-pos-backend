@@ -4,6 +4,7 @@ const { generateRobustId, readJson, getUserSettings } = require('../../utils/hel
 const { SETTINGS_FILE } = require('../../config/paths');
 const { Op } = require('sequelize');
 const precision = require('../../utils/precision');
+const { isSingleCurrencyCountry } = require('../../constants/regionPresets');
 const { canonicalizePaymentMethodId, isVesPaymentMethod, applyMovementToBreakdown } = require('./cashHelpers');
 
 module.exports = {
@@ -83,7 +84,7 @@ module.exports = {
 
         // Calculate expectedAmount total in USD for generic reference
         const exchangeRate = Number(userSettings.exchangeRate) || 1.0;
-        const isSingleMode = userSettings.currencyMode === 'SINGLE' || ['ecuador', 'usa', 'panama'].includes(userSettings.businessInfo?.country?.toLowerCase()?.trim());
+        const isSingleMode = userSettings.currencyMode === 'SINGLE' || isSingleCurrencyCountry(userSettings.businessInfo?.country);
 
         if (isSingleMode) {
             const isLegacyVesKey = (key) => isVesPaymentMethod(key, pMethods) || ['cash_bs', 'efectivo_bs', 'pago_movil', 'pagomovil', 'biopago', 'ves', 'bs'].includes(key) || (key === 'debit' && !pMethods.some(m => m.id === 'debit'));
@@ -318,15 +319,6 @@ module.exports = {
             });
             if (userInCompany) {
                 resolvedUser = userInCompany;
-            } else if (!resolvedUser) {
-                resolvedUser = await User.findOne({
-                    where: {
-                        [Op.or]: [
-                            { name: candidateName },
-                            { username: candidateName }
-                        ]
-                    }
-                });
             }
         }
 
@@ -334,7 +326,7 @@ module.exports = {
         if (!resolvedUser && openingData.userId && openingData.userId !== 'sync-node' && openingData.userId !== 'lan-mobile-node') {
             resolvedUser = await User.findOne({
                 where: { id: String(openingData.userId), companyId: effectiveCompanyId }
-            }) || await User.findByPk(String(openingData.userId));
+            });
         }
 
         if (!resolvedUser && effectiveCompanyId && effectiveCompanyId !== 'default') {
@@ -344,22 +336,25 @@ module.exports = {
         }
 
         if (!resolvedUser) {
-            resolvedUser = await User.findOne({ order: [['createdAt', 'ASC']] });
+            resolvedUser = await User.findOne({
+                where: { companyId: effectiveCompanyId },
+                order: [['createdAt', 'ASC']]
+            });
         }
 
         if (resolvedUser) {
             userId = resolvedUser.id;
-            companyId = resolvedUser.companyId || companyId || '2';
+            companyId = resolvedUser.companyId || effectiveCompanyId;
             userName = openingData.userName || resolvedUser.name || resolvedUser.username || userName;
         } else {
             userId = '2';
-            companyId = '2';
+            companyId = effectiveCompanyId;
         }
 
         const allSettings = readJson(SETTINGS_FILE);
         const userSettings = getUserSettings(allSettings, companyId);
         const pMethods = userSettings.paymentMethods || [];
-        const isSingleMode = userSettings.currencyMode === 'SINGLE' || ['ecuador', 'usa', 'panama'].includes(userSettings.businessInfo?.country?.toLowerCase()?.trim());
+        const isSingleMode = userSettings.currencyMode === 'SINGLE' || isSingleCurrencyCountry(userSettings.businessInfo?.country);
 
         if (isSingleMode) {
             initialBreakdown = { ...initialBreakdown };
@@ -396,7 +391,7 @@ module.exports = {
                         let staleExpected = activeRegisterShift.expectedAmount ?? activeRegisterShift.initialAmount ?? 0;
                         try {
                             const staleStats = await this.getShiftStats(activeRegisterShift.userId, activeRegisterShift.openedAt, companyId, activeRegisterShift.registerId, t, null, activeRegisterShift.id, activeRegisterShift.branchId);
-                            if (staleStats) staleExpected = precision.round((Number(activeRegisterShift.initialAmount) || 0) + (Number(staleStats.totalSalesAmount) || 0));
+                            if (staleStats) staleExpected = precision.round(precision.add([Number(activeRegisterShift.initialAmount) || 0, Number(staleStats.cashSalesTotal) || 0, Number(staleStats.movementsNetUsd) || 0]));
                         } catch (_) {}
                         await activeRegisterShift.update({
                             status: 'closed',
@@ -405,9 +400,15 @@ module.exports = {
                             closingNotes: '[AUTO-CIERRE] Cierre automático de turno anterior (>12h)'
                         }, { transaction: t });
                     } else if (String(activeRegisterShift.userId) === String(userId)) {
-                        throw new Error(`Ya tienes un turno de caja abierto en esta caja (${registerName})`);
+                        const err = new Error(`Ya tienes un turno de caja abierto en esta caja (${registerName})`);
+                        err.code = 'SHIFT_ALREADY_OPEN';
+                        err.existingShift = activeRegisterShift.get({ plain: true });
+                        throw err;
                     } else {
-                        throw new Error(`La caja "${registerName}" (#${registerId}) ya se encuentra abierta por el cajero ${activeRegisterShift.userName || 'otro usuario'}. Debe realizarse el cierre de ese turno antes de abrir uno nuevo.`);
+                        const err = new Error(`La caja "${registerName}" (#${registerId}) ya se encuentra abierta por el cajero ${activeRegisterShift.userName || 'otro usuario'}. Debe realizarse el cierre de ese turno antes de abrir uno nuevo.`);
+                        err.code = 'SHIFT_ALREADY_OPEN';
+                        err.existingShift = activeRegisterShift.get({ plain: true });
+                        throw err;
                     }
                 }
 
@@ -425,7 +426,7 @@ module.exports = {
                         let staleExpected = userActiveShift.expectedAmount ?? userActiveShift.initialAmount ?? 0;
                         try {
                             const staleStats = await this.getShiftStats(userActiveShift.userId, userActiveShift.openedAt, companyId, userActiveShift.registerId, t, null, userActiveShift.id, userActiveShift.branchId);
-                            if (staleStats) staleExpected = precision.round((Number(userActiveShift.initialAmount) || 0) + (Number(staleStats.totalSalesAmount) || 0));
+                            if (staleStats) staleExpected = precision.round(precision.add([Number(userActiveShift.initialAmount) || 0, Number(staleStats.cashSalesTotal) || 0, Number(staleStats.movementsNetUsd) || 0]));
                         } catch (_) {}
                         await userActiveShift.update({
                             status: 'closed',
@@ -434,7 +435,10 @@ module.exports = {
                             closingNotes: '[AUTO-CIERRE] Cierre automático de turno anterior (>12h)'
                         }, { transaction: t });
                     } else {
-                        throw new Error(`Ya tienes un turno de caja abierto en "${userActiveShift.registerName || `Caja ${userActiveShift.registerId}`}". Debes cerrarlo antes de abrir otra caja.`);
+                        const err = new Error(`Ya tienes un turno de caja abierto en "${userActiveShift.registerName || `Caja ${userActiveShift.registerId}`}". Debes cerrarlo antes de abrir otra caja.`);
+                        err.code = 'SHIFT_ALREADY_OPEN';
+                        err.existingShift = userActiveShift.get({ plain: true });
+                        throw err;
                     }
                 }
 
@@ -517,7 +521,16 @@ module.exports = {
             });
         } catch (error) {
             if (error.name === 'SequelizeUniqueConstraintError' || (error.message && (error.message.includes('idx_unique_open_shift_per_register') || error.message.includes('unique constraint') || error.message.includes('UNIQUE constraint')))) {
-                throw new Error(`La caja "${registerName}" (#${registerId}) ya tiene un turno abierto. Por favor, actualiza la pantalla.`);
+                const err = new Error(`La caja "${registerName}" (#${registerId}) ya tiene un turno abierto. Por favor, actualiza la pantalla.`);
+                err.code = 'SHIFT_ALREADY_OPEN';
+                try {
+                    const existing = await CashShift.findOne({
+                        where: { registerId: String(registerId), status: 'open', companyId },
+                        raw: true
+                    });
+                    if (existing) err.existingShift = existing;
+                } catch (_) {}
+                throw err;
             }
             throw error;
         }
@@ -868,16 +881,24 @@ module.exports = {
                     if (origSalePms.length > 0) {
                         const mappedOrig = origSalePms.map(pm => {
                             const rawId = String(pm.method || pm.id || 'cash').toLowerCase().trim();
-                            const cur = String(pm.currency || '').toUpperCase().trim() ||
-                                (isVesPaymentMethod(rawId, pMethods) || rawId.includes('ves') || rawId.includes('_bs') || rawId.includes('pago_movil') || rawId.includes('pagomovil') || rawId.includes('punto') || rawId.includes('debit') || rawId.includes('biopago') ? 'VES' : 'USD');
+                            const eurRateOrig = Number(pm.eurRate || pm.euroRate || userSettings.euroRate || 0);
+                            const inferredCur = (rawId === 'cash_eur' || rawId.includes('euro') || rawId.includes('_eur'))
+                                ? 'EUR'
+                                : (isVesPaymentMethod(rawId, pMethods) || rawId.includes('ves') || rawId.includes('_bs') || rawId.includes('pago_movil') || rawId.includes('pagomovil') || rawId.includes('punto') || rawId.includes('debit') || rawId.includes('biopago') ? 'VES' : 'USD');
+                            const cur = String(pm.currency || '').toUpperCase().trim() || inferredCur;
                             const rawAmt = Number(pm.amount) || 0;
                             const eqUsd = Number(pm.convertedAmountUsd) > 0
                                 ? Number(pm.convertedAmountUsd)
-                                : ((cur === 'VES' || cur === 'BS') && saleRate > 0 ? precision.divide(rawAmt, saleRate) : rawAmt);
+                                : ((cur === 'VES' || cur === 'BS') && saleRate > 0
+                                    ? precision.divide(rawAmt, saleRate)
+                                    : (cur === 'EUR' && eurRateOrig > 0 && saleRate > 0
+                                        ? precision.divide(precision.multiply(rawAmt, eurRateOrig), saleRate)
+                                        : rawAmt));
                             return { method: pm.method || pm.id || 'cash', currency: cur === 'BS' ? 'VES' : cur, eqUsd };
                         });
                         const totalOrigUsd = mappedOrig.reduce((acc, m) => precision.add([acc, m.eqUsd]), 0);
                         let assignedUsd = 0;
+                        const fallbackEurRate = Number(userSettings.euroRate) || 0;
                         rfMethods = mappedOrig.map((m, idx) => {
                             const isLast = idx === mappedOrig.length - 1;
                             const shareUsd = isLast
@@ -886,14 +907,24 @@ module.exports = {
                                     ? precision.round(precision.multiply(rfTotal, precision.divide(m.eqUsd, totalOrigUsd)), 2)
                                     : precision.round(precision.divide(rfTotal, mappedOrig.length), 2));
                             assignedUsd = precision.add([assignedUsd, shareUsd]);
-                            const nativeAmt = m.currency === 'VES' ? precision.round(precision.multiply(shareUsd, saleRate), 2) : shareUsd;
+                            const nativeAmt = m.currency === 'VES'
+                                ? precision.round(precision.multiply(shareUsd, saleRate), 2)
+                                : (m.currency === 'EUR' && fallbackEurRate > 0 && saleRate > 0
+                                    ? precision.round(precision.divide(precision.multiply(shareUsd, saleRate), fallbackEurRate), 2)
+                                    : shareUsd);
                             return { method: m.method, amount: nativeAmt, currency: m.currency, convertedAmountUsd: shareUsd };
                         }).filter(x => x.amount > 0);
                     } else if (rf.Sale.paymentMethod) {
                         const rawM = String(rf.Sale.paymentMethod).toLowerCase().trim();
-                        const isVesOrig = isVesPaymentMethod(rawM, pMethods) || rawM.includes('ves') || rawM.includes('_bs') || rawM.includes('pago_movil') || rawM.includes('pagomovil') || rawM.includes('punto') || rawM.includes('debit') || rawM.includes('biopago');
-                        const cur = isVesOrig ? 'VES' : 'USD';
-                        const nativeAmt = cur === 'VES' ? precision.round(precision.multiply(rfTotal, saleRate), 2) : rfTotal;
+                        const isEurOrig = rawM === 'cash_eur' || rawM.includes('euro') || rawM.includes('_eur');
+                        const isVesOrig = !isEurOrig && (isVesPaymentMethod(rawM, pMethods) || rawM.includes('ves') || rawM.includes('_bs') || rawM.includes('pago_movil') || rawM.includes('pagomovil') || rawM.includes('punto') || rawM.includes('debit') || rawM.includes('biopago'));
+                        const cur = isEurOrig ? 'EUR' : (isVesOrig ? 'VES' : 'USD');
+                        const fallbackEurRate = Number(userSettings.euroRate) || 0;
+                        const nativeAmt = cur === 'VES'
+                            ? precision.round(precision.multiply(rfTotal, saleRate), 2)
+                            : (cur === 'EUR' && fallbackEurRate > 0 && saleRate > 0
+                                ? precision.round(precision.divide(precision.multiply(rfTotal, saleRate), fallbackEurRate), 2)
+                                : rfTotal);
                         rfMethods = [{ method: rf.Sale.paymentMethod, amount: nativeAmt, currency: cur, convertedAmountUsd: rfTotal }];
                     }
                 }
@@ -912,10 +943,14 @@ module.exports = {
                     const methodKey = foundMethod ? foundMethod.id : canonicalizePaymentMethodId(methodRaw);
                     const amt = Number(rpm.amount) || 0;
                     const rpmCur = String(rpm.currency || '').toUpperCase().trim();
-                    const isVes = rpmCur === 'VES' || rpmCur === 'BS' || (rpmCur !== 'USD' && isVesPaymentMethod(methodKey, pMethods));
+                    const isEur = rpmCur === 'EUR' || methodKey === 'cash_eur' || methodRaw.includes('euro') || methodRaw.includes('_eur');
+                    const isVes = !isEur && (rpmCur === 'VES' || rpmCur === 'BS' || (rpmCur !== 'USD' && isVesPaymentMethod(methodKey, pMethods)));
+                    const eurRateRf = Number(rpm.eurRate || rpm.euroRate || userSettings.euroRate || 0);
                     const amtUsd = Number(rpm.convertedAmountUsd) > 0
                         ? Number(rpm.convertedAmountUsd)
-                        : (isVes ? (saleRate > 0 ? precision.divide(amt, saleRate) : amt) : amt);
+                        : (isEur && eurRateRf > 0 && saleRate > 0
+                            ? precision.divide(precision.multiply(amt, eurRateRf), saleRate)
+                            : (isVes ? (saleRate > 0 ? precision.divide(amt, saleRate) : amt) : amt));
 
                     paymentBreakdownUsd[methodKey] = precision.round(precision.subtract(paymentBreakdownUsd[methodKey] || 0, amtUsd), 4);
                     paymentBreakdownNative[methodKey] = precision.round(precision.subtract(paymentBreakdownNative[methodKey] || 0, amt), 4);
@@ -937,6 +972,8 @@ module.exports = {
                     transaction
                 });
                 const statsRate = Number(userSettings.exchangeRate) > 0 ? Number(userSettings.exchangeRate) : 1.0;
+                const statsEurRate = Number(userSettings.euroRate) || 0;
+                const statsBinanceRate = Number(userSettings.binanceRate) || 0;
                 for (const m of (shiftMovements || [])) {
                     const mIdStr = String(m.id || '');
                     if (mIdStr.startsWith('OPEN-') || mIdStr.startsWith('CLOSE-')) continue;
@@ -947,7 +984,14 @@ module.exports = {
                     const mType = String(m.type || '').toLowerCase().trim();
                     const mCur = String(m.currency || 'USD').toUpperCase().trim();
                     const rawAmt = Number(m.amount) || 0;
-                    const usdVal = (mCur === 'VES' || mCur === 'BS') ? precision.divide(rawAmt, statsRate) : rawAmt;
+                    let usdVal = rawAmt;
+                    if (mCur === 'VES' || mCur === 'BS') {
+                        usdVal = precision.divide(rawAmt, statsRate);
+                    } else if (mCur === 'EUR' && statsEurRate > 0 && statsRate > 0) {
+                        usdVal = precision.divide(precision.multiply(rawAmt, statsEurRate), statsRate);
+                    } else if (mCur === 'USDT' && statsBinanceRate > 0 && statsRate > 0 && Math.abs(statsBinanceRate - statsRate) > 0.0001) {
+                        usdVal = precision.divide(precision.multiply(rawAmt, statsBinanceRate), statsRate);
+                    }
                     if (mType === 'in') {
                         movementsNetUsd = precision.add([movementsNetUsd, usdVal]);
                     } else if (mType === 'out' || mType === 'expense' || mType === 'out_expense') {
@@ -959,7 +1003,7 @@ module.exports = {
             }
         }
 
-        const isSingleMode = userSettings.currencyMode === 'SINGLE' || ['ecuador', 'usa', 'panama'].includes(userSettings.businessInfo?.country?.toLowerCase()?.trim());
+        const isSingleMode = userSettings.currencyMode === 'SINGLE' || isSingleCurrencyCountry(userSettings.businessInfo?.country);
         if (isSingleMode) {
             const isLegacyVesKey = (k) => isVesPaymentMethod(k, pMethods) || ['cash_bs', 'efectivo_bs', 'pago_movil', 'pagomovil', 'biopago', 'ves', 'bs'].includes(k) || (k === 'debit' && !pMethods.some(m => m.id === 'debit'));
             Object.keys(paymentBreakdownUsd).forEach(k => {
@@ -1077,6 +1121,10 @@ module.exports = {
             if (!finalPaymentMethodId || finalPaymentMethodId === 'cash') {
                 if (mCurrency === 'VES' || mCurrency === 'BS') {
                     finalPaymentMethodId = 'cash_bs';
+                } else if (mCurrency === 'EUR' || mCurrency === '€') {
+                    finalPaymentMethodId = 'cash_eur';
+                } else if (mCurrency === 'USDT') {
+                    finalPaymentMethodId = 'binance_usdt';
                 } else {
                     finalPaymentMethodId = 'cash';
                 }

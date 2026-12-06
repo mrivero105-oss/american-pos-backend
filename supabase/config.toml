@@ -1,0 +1,2 @@
+[functions.pos-cloud-auth]
+verify_jwt = false

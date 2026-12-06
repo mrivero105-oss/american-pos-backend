@@ -919,10 +919,7 @@ const startServer = (ports, userDataPath = null) => {
                 }
             });
 
-            // Redirección directa para Visor de Cliente en segundo dispositivo
-            app.get(['/display', '/customer-display'], (req, res) => {
-                res.redirect('/#/display');
-            });
+            // Redirección directa de /display y /customer-display manejada por SPA navigation (línea 887)
             const getServerIdentityMetadata = () => {
                 const crypto = require('crypto');
                 const os = require('os');
@@ -1186,9 +1183,10 @@ const startServer = (ports, userDataPath = null) => {
             // Initial Adoption Sync for Mobile Devices (Requires terminal license and authorized sync/token)
             app.get(['/api/sync/initial-adoption', '/sync/initial-adoption'], waitForDb, verifySyncOrToken, verifyLicense, async (req, res) => {
                 try {
-                    const { Product, Customer, Supplier, User, BranchStock } = require('./database/models');
+                    const { Product, Customer, Supplier, User, BranchStock, VarianteProducto, ProductPresentation } = require('./database/models');
                     const { SETTINGS_FILE } = require('./config/paths');
                     const { readJson } = require('./utils/helpers');
+                    const { isVenezuelaCountry, getRegionConfig, buildPublicRegionMetadata } = require('./constants/regionPresets');
                     const { Op } = require('sequelize');
                     
                     const userRole = String(req.user?.role || '').toLowerCase();
@@ -1197,27 +1195,59 @@ const startServer = (ports, userDataPath = null) => {
                         ? (req.query.companyId || req.headers['x-company-id'] || req.user?.companyId)
                         : req.user?.companyId;
                     const companyId = await resolveActiveCompanyId(requestedCompanyId);
+                    const rawBranchCandidate = req.query.branchId || req.headers['x-branch-id'] || req.user?.activeBranchId || req.user?.branchId || null;
+                    const scopedBranchId = rawBranchCandidate && !['1', 'null', 'undefined', 'all', 'default'].includes(String(rawBranchCandidate).trim())
+                        ? String(rawBranchCandidate).trim()
+                        : null;
                     const canViewCosts = userRole === 'superadmin' || userRole === 'admin' || userRole === 'owner' || userRole === 'dueño' || req.user?.permissions?.canViewCosts === true;
+                    const baseProductAttributes = [
+                        'id', 'name', 'price', 'stockQuantity', 'stock', 'stockUnits', 'category', 'barcode', 'imageUri',
+                        'minStock', 'priceBs', 'allowNegative', 'isSoldByWeight', 'isFractional', 'stockUnit', 'taxStatus',
+                        'bulkUnitName', 'unitsPerBulk', 'bulkPrice', 'bulkPriceBs', 'bulkBarcode',
+                        'midBulkUnitName', 'unitsPerMidBulk', 'midBulkPrice', 'midBulkPriceBs', 'midBulkBarcode',
+                        'es_controlado', 'principio_activo', 'batchNumber', 'expirationDate'
+                    ];
                     const productAttributes = canViewCosts
-                        ? ['id', 'name', 'price', 'cost', 'stockQuantity', 'stock', 'category', 'barcode', 'imageUri', 'minStock', 'priceBs', 'allowNegative', 'isSoldByWeight']
-                        : ['id', 'name', 'price', 'stockQuantity', 'stock', 'category', 'barcode', 'imageUri', 'minStock', 'priceBs', 'allowNegative', 'isSoldByWeight'];
+                        ? [...baseProductAttributes, 'cost', 'bulkCost', 'midBulkCost']
+                        : baseProductAttributes;
 
                     const rawProducts = await Product.findAll({
                         where: { status: 'active', companyId },
                         attributes: productAttributes,
-                        include: [{ model: BranchStock, as: 'BranchStocks', attributes: ['quantity', 'branchId'] }]
+                        include: [
+                            { model: BranchStock, as: 'BranchStocks', attributes: ['quantity', 'branchId'] },
+                            { model: VarianteProducto, as: 'Variantes' },
+                            { model: ProductPresentation, as: 'Presentations' }
+                        ]
                     });
 
                     const products = (rawProducts || []).map(p => {
                         const plain = p.get({ plain: true });
                         if (plain.BranchStocks && plain.BranchStocks.length > 0) {
-                            const total = plain.BranchStocks.reduce((sum, s) => sum + (Number(s.quantity) || 0), 0);
-                            plain.stockQuantity = total;
-                            plain.stock = total;
+                            if (scopedBranchId) {
+                                const branchRow = plain.BranchStocks.find(s => String(s.branchId) === scopedBranchId);
+                                const branchVal = Number(branchRow ? branchRow.quantity : 0);
+                                plain.stockQuantity = branchVal;
+                                plain.stock = branchVal;
+                            } else {
+                                const total = plain.BranchStocks.reduce((sum, s) => sum + (Number(s.quantity) || 0), 0);
+                                plain.stockQuantity = total;
+                                plain.stock = total;
+                            }
                         } else {
                             const val = Number(plain.stockQuantity || plain.stock || 0);
                             plain.stockQuantity = val;
                             plain.stock = val;
+                        }
+                        if (String(plain.category || '').trim().toLowerCase() === 'servicios') {
+                            plain.isService = true;
+                            plain.isSoldByWeight = false;
+                            plain.isFractional = false;
+                            plain.stockUnit = 'un';
+                            plain.allowNegative = true;
+                            plain.stockQuantity = 0;
+                            plain.stock = 0;
+                            plain.minStock = 0;
                         }
                         return plain;
                     });
@@ -1227,10 +1257,17 @@ const startServer = (ports, userDataPath = null) => {
                         raw: true
                     });
 
-                    const suppliers = await Supplier.findAll({
-                        where: { isActive: true, companyId },
-                        raw: true
-                    });
+                    const { isSupervisorOrAboveRole } = require('./constants/roles');
+                    const canViewSuppliers = isSupervisorOrAboveRole(userRole) ||
+                        req.user?.permissions?.canManageSuppliers === true ||
+                        req.user?.permissions?.canManagePurchases === true ||
+                        req.user?.permissions?.canManageInventory === true;
+                    const suppliers = canViewSuppliers
+                        ? await Supplier.findAll({
+                            where: { isActive: true, companyId },
+                            raw: true
+                        })
+                        : [];
 
                     const cashiers = await User.findAll({
                         where: {
@@ -1253,11 +1290,72 @@ const startServer = (ports, userDataPath = null) => {
                         delete companySettings.adminPin;
                         delete companySettings.licenseKey;
                         delete companySettings.dbPassword;
+
+                        const bInfo = (companySettings.businessInfo && typeof companySettings.businessInfo === 'object')
+                            ? { ...companySettings.businessInfo }
+                            : {};
+                        const country = bInfo.country || '';
+                        const isVenezuela = isVenezuelaCountry(country);
+                        const regionCfg = getRegionConfig(country);
+                        const regionMeta = buildPublicRegionMetadata(country);
+                        const storedTaxCfg = companySettings.taxConfig || {};
+                        const ivaEnabledVal = storedTaxCfg.ivaEnabled !== undefined
+                            ? Boolean(storedTaxCfg.ivaEnabled)
+                            : (companySettings.ivaEnabled !== false);
+                        const ivaRateVal = Number(storedTaxCfg.ivaRate ?? companySettings.ivaRate ?? regionCfg.taxConfig.ivaRate) || 0;
+                        const igtfEnabledVal = isVenezuela
+                            ? (storedTaxCfg.igtfEnabled !== undefined ? Boolean(storedTaxCfg.igtfEnabled) : Boolean(companySettings.igtfEnabled))
+                            : false;
+                        const igtfRateVal = isVenezuela
+                            ? (Number(storedTaxCfg.igtfRate ?? companySettings.igtfRate ?? 3) || 0)
+                            : 0;
+                        const normalizedTaxConfig = {
+                            ...storedTaxCfg,
+                            ivaEnabled: ivaEnabledVal,
+                            ivaRate: ivaRateVal,
+                            igtfEnabled: igtfEnabledVal,
+                            igtfRate: igtfRateVal,
+                            taxLabel: storedTaxCfg.taxLabel || regionMeta.taxLabel
+                        };
+                        const euroRateVal = isVenezuela ? (Number(companySettings.euroRate) || 0) : (regionMeta.currencyCode === 'EUR' ? 1.0 : 0);
+                        const binanceRateVal = Number(companySettings.binanceRate) || 0;
+                        const binanceIgtfEnabledVal = Boolean(companySettings.binanceIgtfEnabled ?? bInfo.binanceIgtfEnabled ?? false);
+                        const exchangeRateVal = Number(companySettings.exchangeRate) || 1.0;
+
+                        const enrichedBusiness = {
+                            ...bInfo,
+                            country: bInfo.country || regionMeta.id,
+                            regionConfig: regionMeta,
+                            currencyCode: regionMeta.currencyCode,
+                            currencySymbol: regionMeta.currencySymbol,
+                            taxLabel: regionMeta.taxLabel,
+                            taxAuthority: regionMeta.taxAuthority,
+                            taxConfig: normalizedTaxConfig,
+                            ivaEnabled: ivaEnabledVal,
+                            ivaRate: ivaRateVal,
+                            igtfEnabled: igtfEnabledVal,
+                            igtfRate: igtfRateVal,
+                            euroRate: euroRateVal,
+                            binanceRate: binanceRateVal,
+                            binanceIgtfEnabled: binanceIgtfEnabledVal
+                        };
+
                         settings = {
                             companyId,
-                            business: companySettings.businessInfo || {},
-                            exchangeRate: companySettings.exchangeRate || 1.0,
-                            rate: companySettings.exchangeRate || 1.0,
+                            business: enrichedBusiness,
+                            businessInfo: enrichedBusiness,
+                            country: enrichedBusiness.country,
+                            exchangeRate: exchangeRateVal,
+                            rate: exchangeRateVal,
+                            euroRate: euroRateVal,
+                            binanceRate: binanceRateVal,
+                            taxConfig: normalizedTaxConfig,
+                            taxes: normalizedTaxConfig,
+                            igtfEnabled: igtfEnabledVal,
+                            igtfRate: igtfRateVal,
+                            ivaEnabled: ivaEnabledVal,
+                            ivaRate: ivaRateVal,
+                            binanceIgtfEnabled: binanceIgtfEnabledVal,
                             paymentMethods: companySettings.paymentMethods || []
                         };
                     } catch (e) {}
@@ -1684,11 +1782,12 @@ const startServer = (ports, userDataPath = null) => {
             const boundPrimary = await bindSinglePort(portList[0]);
 
             // 1b. Responder UDP LAN (puerto 41234) para descubrimiento instantáneo de terminales Android en toda la subred
+            let udpServer = null;
             if (boundPrimary && process.env.DISABLE_BACKGROUND_WORKERS !== 'true' && process.env.ISAAC_TEST_ISOLATED !== '1') {
                 try {
                     const dgram = require('dgram');
                     const udpPort = Number(process.env.LAN_UDP_DISCOVERY_PORT) || 41234;
-                    const udpServer = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+                    udpServer = dgram.createSocket({ type: 'udp4', reuseAddr: true });
                     udpServer.on('error', (udpErr) => {
                         console.warn(`[LAN-UDP] Aviso en listener UDP ${udpPort}:`, udpErr?.message);
                     });
@@ -1736,6 +1835,13 @@ const startServer = (ports, userDataPath = null) => {
                 isShuttingDown = true;
 
                 await workerManager.stopAll({ logger });
+
+                if (udpServer) {
+                    try {
+                        udpServer.close();
+                    } catch (_) {}
+                    udpServer = null;
+                }
 
                 for (const ioInst of ioInstances) {
                     try {

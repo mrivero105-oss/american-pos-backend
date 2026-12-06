@@ -11,6 +11,7 @@ function canonicalizePaymentMethodId(methodId) {
         .trim()
         .replace(/\s+/g, '_');
     if (['efectivo_bs', 'cash_bs', 'cash_ves', 'ves', 'bs', 'bolivares'].includes(key)) return 'cash_bs';
+    if (['efectivo_eur', 'cash_eur', 'euro', 'eur', 'euros'].includes(key)) return 'cash_eur';
     if (['efectivo_usd', 'cash_usd', 'cash', 'efectivo'].includes(key)) return 'cash';
     if (['card', 'tarjeta', 'punto', 'punto_de_venta', 'punto_venta', 'debito', 'debit'].includes(key)) return 'debit';
     if (['pagomovil', 'mobile', 'pago_movil'].includes(key)) return 'pago_movil';
@@ -48,7 +49,7 @@ function isVesPaymentMethod(methodId, pMethods = []) {
         }
 
         if (method) {
-            if (method.currency === 'USD' || method.currency === 'COP' || method.currency === '$') return false;
+            if (method.currency === 'USD' || method.currency === 'COP' || method.currency === 'EUR' || method.currency === '€' || method.currency === '$') return false;
             if (method.currency === 'VES' || method.currency === 'BS' || method.defaultCurrency === 'VES' || method.defaultCurrency === 'BS') {
                 return true;
             }
@@ -74,14 +75,27 @@ function applyMovementToBreakdown(m, expectedBreakdown, pMethods = []) {
 
     const mCurrency = (m.currency || 'USD').toUpperCase();
     const isVes = (mCurrency === 'VES' || mCurrency === 'BS');
+    const isEur = (mCurrency === 'EUR' || mCurrency === '€');
+    const isUsdt = (mCurrency === 'USDT');
     let methodId = m.paymentMethodId;
 
     if (isVes) {
         if (!methodId || methodId === 'cash' || !isVesPaymentMethod(methodId, pMethods)) {
             methodId = expectedBreakdown['cash_bs'] !== undefined ? 'cash_bs' : (expectedBreakdown['efectivo_bs'] !== undefined ? 'efectivo_bs' : 'cash_bs');
         }
+    } else if (isEur) {
+        if (!methodId || methodId === 'cash' || methodId === 'cash_bs' || isVesPaymentMethod(methodId, pMethods)) {
+            const configuredEurMethod = Array.isArray(pMethods)
+                ? pMethods.find(pm => pm && (String(pm.currency || '').toUpperCase() === 'EUR' || String(pm.id || '').toLowerCase() === 'cash_eur'))
+                : null;
+            methodId = configuredEurMethod?.id || 'cash_eur';
+        }
+    } else if (isUsdt) {
+        if (!methodId || methodId === 'cash') {
+            methodId = 'binance_usdt';
+        }
     } else {
-        if (!methodId || isVesPaymentMethod(methodId, pMethods)) {
+        if (!methodId || isVesPaymentMethod(methodId, pMethods) || String(methodId).toLowerCase() === 'cash_eur') {
             methodId = 'cash';
         }
     }

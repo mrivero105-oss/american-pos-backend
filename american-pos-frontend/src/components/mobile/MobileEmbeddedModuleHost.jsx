@@ -4,8 +4,9 @@ import ErrorBoundary from '../ErrorBoundary';
 import { db as primaryDb } from '../../services/db';
 import { getCleanProductId, getProductUnitsMultiplier } from '../../hooks/mobile/useMobileCatalogAndSync';
 
-// Módulos móviles 100% nativos (Lazy) — back-office ERP de escritorio excluido del APK (<2.2 MB)
+// Módulos móviles 100% nativos (Lazy) + Importador de Facturas completo (paridad 1:1 con escritorio)
 const MobileInventoryView = lazy(() => import('./MobileInventoryView'));
+const CatalogImporter = lazy(() => import('../../pages/CatalogImporter'));
 const MobileSalesView = lazy(() => import('./MobileSalesView'));
 const MobileCustomersView = lazy(() => import('./MobileCustomersView'));
 const MobileCashView = lazy(() => import('./MobileCashView'));
@@ -35,7 +36,6 @@ const DESKTOP_ONLY_LABELS = {
   accounting: 'Contabilidad General (PUC)',
   payroll: 'Gestión de Nómina',
   fiscal: 'Libros Fiscales SENIAT',
-  importer: 'Importador Masivo Excel / CSV',
   assets: 'Activos Fijos y Depreciación',
   suppliers: 'Directorio de Proveedores',
   payables: 'Cuentas por Pagar',
@@ -140,6 +140,31 @@ export default function MobileEmbeddedModuleHost({
           onLogout={onLogout}
           showToast={showToast}
         />
+      </NativeViewContainer>
+    );
+  }
+
+  if (activeModule === 'importer') {
+    return (
+      <NativeViewContainer loadingLabel="Cargando importador de facturas...">
+        <div className={`flex-1 min-h-0 flex flex-col overflow-hidden ${T.appBg}`}>
+          <div className={`px-3 py-2 border-b ${T.headerBg} flex items-center gap-2 shrink-0`}>
+            <button
+              type="button"
+              onClick={() => setActiveModule('pos')}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 cursor-pointer active:scale-95 ${T.btnGhost}`}
+            >
+              <ArrowLeft size={15} />
+              <span>Volver al POS</span>
+            </button>
+            <span className={`text-xs font-bold truncate ${T.textMuted}`}>
+              Importador de Facturas (Impresora · Cámara · PDF)
+            </span>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
+            <CatalogImporter onImportComplete={() => loadProducts?.(false, true)} />
+          </div>
+        </div>
       </NativeViewContainer>
     );
   }

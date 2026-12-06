@@ -3,6 +3,8 @@ import { db } from './db';
 import localDb from '../db/localDb';
 import { cacheAllProductImages } from './imageCache';
 import { getSupabaseHeaders, getSupabaseRestUrl, hasSupabaseConfig } from '../config/supabaseConfig';
+import cloudAuthAndDataService from './cloudAuthAndDataService';
+import secureMobileStorage from '../utils/secureMobileStorage';
 import {
     fetchBusinessSettingsCached,
     fetchTaxSettingsCached,
@@ -13,6 +15,164 @@ import {
 const SYNC_METADATA_KEY = 'last_sync_timestamp';
 let inFlightAutoSyncPromise = null;
 let lastAutoSyncCompletedAt = 0;
+let inFlightCloudSyncPromise = null;
+let lastCloudSyncCompletedAt = 0;
+
+function normalizeAdoptedProduct(p) {
+    const stockVal = Number(p.stockQuantity !== undefined ? p.stockQuantity : (p.stock !== undefined ? p.stock : 0));
+    const priceVal = Number(p.price !== undefined ? p.price : (p.precio !== undefined ? p.precio : 0));
+    const nameVal = p.name || p.nombre || 'Producto';
+    const barcodeVal = p.barcode || p.codigo_barras || '';
+    const imageVal = p.imageUri || p.imageUrl || p.image || null;
+    const categoryVal = p.category || p.categoria || 'General';
+    const isServiceVal = Boolean(p.isService) || String(categoryVal).trim().toLowerCase() === 'servicios';
+
+    return {
+        ...p,
+        id: p.id,
+        name: nameVal,
+        nombre: nameVal,
+        price: priceVal,
+        precio: priceVal,
+        stock: isServiceVal ? 0 : stockVal,
+        stockQuantity: isServiceVal ? 0 : stockVal,
+        barcode: barcodeVal,
+        codigo_barras: barcodeVal,
+        imageUri: imageVal,
+        imageUrl: imageVal,
+        category: categoryVal,
+        categoria: categoryVal,
+        taxStatus: p.taxStatus || 'gravable',
+        isSoldByWeight: isServiceVal ? false : Boolean(p.isSoldByWeight),
+        isFractional: isServiceVal ? false : Boolean(p.isFractional),
+        stockUnit: isServiceVal ? 'un' : (p.stockUnit || 'un'),
+        isService: isServiceVal,
+        allowNegative: isServiceVal ? true : Boolean(p.allowNegative),
+        unitsPerBulk: Number(p.unitsPerBulk) || 1,
+        bulkPrice: Number(p.bulkPrice) || 0,
+        bulkPriceBs: Number(p.bulkPriceBs) || 0,
+        unitsPerMidBulk: Number(p.unitsPerMidBulk) || 0,
+        midBulkPrice: Number(p.midBulkPrice) || 0,
+        midBulkPriceBs: Number(p.midBulkPriceBs) || 0,
+        Presentations: Array.isArray(p.Presentations) ? p.Presentations : (Array.isArray(p.presentations) ? p.presentations : []),
+        Variantes: Array.isArray(p.Variantes) ? p.Variantes : (Array.isArray(p.variantes) ? p.variantes : []),
+        es_controlado: Boolean(p.es_controlado),
+        principio_activo: p.principio_activo || null
+    };
+}
+
+async function persistProductVariantsLocal(formattedProducts = [], logPrefix = '[Sync]') {
+    try {
+        if (!localDb || !localDb.variants) return;
+        const allVariants = [];
+        formattedProducts.forEach((p) => {
+            if (p.Variantes && Array.isArray(p.Variantes)) {
+                p.Variantes.forEach((v) => allVariants.push({ ...v, producto_id: p.id }));
+            }
+        });
+        await localDb.transaction('rw', localDb.variants, async () => {
+            await localDb.variants.clear();
+            if (allVariants.length > 0) {
+                await localDb.variants.bulkPut(allVariants);
+            }
+        });
+    } catch (varErr) {
+        console.warn(`${logPrefix} Advertencia al escribir variantes:`, varErr?.message || varErr);
+    }
+}
+
+function buildInitialAdoptionUrl(activeCompany) {
+    const profile = secureMobileStorage.getUserProfile?.();
+    const branchId = profile?.activeBranchId || profile?.branchId || null;
+    const hasBranch = branchId && !['1', 'null', 'undefined', 'all', 'default'].includes(String(branchId).trim());
+    const qs = `companyId=${encodeURIComponent(activeCompany || '2')}${hasBranch ? `&branchId=${encodeURIComponent(String(branchId).trim())}` : ''}`;
+    return `/sync/initial-adoption?${qs}`;
+}
+
+function persistAdoptedSettings(settings, activeCompanyId = '2', logPrefix = '[Sync]') {
+    if (!settings || typeof settings !== 'object') return;
+    const rawBiz = (settings.business && typeof settings.business === 'object')
+        ? settings.business
+        : ((settings.businessInfo && typeof settings.businessInfo === 'object') ? settings.businessInfo : {});
+    const rawTax = settings.taxConfig || settings.taxes || rawBiz.taxConfig || {};
+    const ivaEnabledVal = rawTax.ivaEnabled !== undefined
+        ? Boolean(rawTax.ivaEnabled)
+        : (settings.ivaEnabled !== undefined ? Boolean(settings.ivaEnabled) : (rawBiz.ivaEnabled !== false));
+    const ivaRateVal = Number(rawTax.ivaRate ?? settings.ivaRate ?? rawBiz.ivaRate ?? 16) || 0;
+    const igtfEnabledVal = rawTax.igtfEnabled !== undefined
+        ? Boolean(rawTax.igtfEnabled)
+        : (settings.igtfEnabled !== undefined ? Boolean(settings.igtfEnabled) : Boolean(rawBiz.igtfEnabled));
+    const igtfRateVal = Number(rawTax.igtfRate ?? settings.igtfRate ?? rawBiz.igtfRate ?? (igtfEnabledVal ? 3 : 0)) || 0;
+    const resolvedTaxConfig = {
+        ...rawTax,
+        ivaEnabled: ivaEnabledVal,
+        ivaRate: ivaRateVal,
+        igtfEnabled: igtfEnabledVal,
+        igtfRate: igtfRateVal
+    };
+
+    const matchedEuroRate = Number(settings.euroRate ?? rawBiz.euroRate ?? 0);
+    const matchedBinanceRate = Number(settings.binanceRate ?? rawBiz.binanceRate ?? 0);
+    const binanceIgtfVal = settings.binanceIgtfEnabled ?? rawBiz.binanceIgtfEnabled ?? rawTax.binanceIgtfEnabled;
+    const countryVal = settings.country || rawBiz.country;
+
+    const mergedBusiness = {
+        ...rawBiz,
+        ...(countryVal ? { country: countryVal } : {}),
+        taxConfig: resolvedTaxConfig,
+        ivaEnabled: ivaEnabledVal,
+        ivaRate: ivaRateVal,
+        igtfEnabled: igtfEnabledVal,
+        igtfRate: igtfRateVal,
+        ...(matchedEuroRate > 0 ? { euroRate: matchedEuroRate } : {}),
+        ...(matchedBinanceRate > 0 ? { binanceRate: matchedBinanceRate } : {}),
+        ...(binanceIgtfVal !== undefined ? { binanceIgtfEnabled: Boolean(binanceIgtfVal) } : {})
+    };
+
+    let existingCachedBiz = {};
+    try {
+        const prevRaw = localStorage.getItem('pos_cached_business_info');
+        if (prevRaw) existingCachedBiz = JSON.parse(prevRaw) || {};
+    } catch (parseErr) {
+        console.warn(`${logPrefix} Error leyendo cache previo de negocio:`, parseErr?.message || parseErr);
+    }
+    const finalBusiness = { ...existingCachedBiz, ...mergedBusiness };
+
+    localStorage.setItem('pos_business_settings', JSON.stringify(finalBusiness));
+    localStorage.setItem('pos_cached_business_info', JSON.stringify(finalBusiness));
+    if (finalBusiness.businessMode) {
+        localStorage.setItem('pos_business_mode', String(finalBusiness.businessMode).toUpperCase());
+    }
+    if (finalBusiness.country) {
+        localStorage.setItem('pos_country', String(finalBusiness.country));
+    }
+    localStorage.setItem('pos_tax_settings', JSON.stringify(resolvedTaxConfig));
+
+    if (Array.isArray(settings.paymentMethods)) {
+        localStorage.setItem('pos_payment_methods', JSON.stringify(settings.paymentMethods));
+    }
+
+    const compKey = String(activeCompanyId || localStorage.getItem('companyId') || '2');
+    const matchedRate = settings[compKey]?.exchangeRate
+        || settings['2']?.exchangeRate
+        || settings['default']?.exchangeRate
+        || settings['1']?.exchangeRate
+        || settings.exchangeRate
+        || settings.rate;
+    if (matchedRate) {
+        localStorage.setItem('pos_exchange_rate', String(matchedRate));
+        localStorage.setItem('pos_cached_exchange_rate', String(matchedRate));
+        db.put('metadata', { key: 'pos_exchange_rate', value: matchedRate }).catch((err) => {
+            console.warn(`${logPrefix} Error guardando tasa en IDB:`, err?.message);
+        });
+    }
+    if (matchedEuroRate > 0) {
+        localStorage.setItem('pos_euro_rate', String(matchedEuroRate));
+    }
+    if (matchedBinanceRate > 0) {
+        localStorage.setItem('pos_binance_rate', String(matchedBinanceRate));
+    }
+}
 
 /**
  * Calcula las unidades comprometidas en ventas locales pendientes de sincronización (pending_sync)
@@ -71,7 +231,9 @@ async function persistCollectionAtomically(storeName, items = [], keyPath = 'id'
     const safeItems = Array.isArray(items) ? [...items] : [];
     if (storeName === 'products' || storeName === 'customers') {
         try {
-            const existing = await db.getAll(storeName).catch(() => []);
+            const existing = typeof db.getOfflinePendingRecords === 'function'
+                ? await db.getOfflinePendingRecords(storeName).catch(() => [])
+                : await db.getAll(storeName).catch(() => []);
             const incomingIds = new Set(safeItems.map((it) => String(it?.[keyPath] ?? '')).filter(Boolean));
             const preservedOffline = (Array.isArray(existing) ? existing : []).filter((row) => {
                 if (!row) return false;
@@ -155,25 +317,39 @@ export const syncService = {
         try {
             console.log('Sync: Starting product sync...');
             let rawProducts = [];
+            let fetchedFromServer = false;
             
             try {
                 const response = await api.get('/products?limit=0');
-                rawProducts = Array.isArray(response.data) ? response.data : (response.data.products || []);
+                const parsed = Array.isArray(response.data) ? response.data : (Array.isArray(response.data?.products) ? response.data.products : null);
+                if (parsed !== null) {
+                    rawProducts = parsed;
+                    fetchedFromServer = true;
+                }
             } catch (err) {
-                if (err.response?.status === 401 || !rawProducts.length) {
+                if (err.response?.status === 401 || !fetchedFromServer) {
                     console.log('Sync: Retrying products via initial-adoption / pull endpoint...');
                     try {
                         const initRes = await api.get('/sync/initial-adoption');
-                        if (initRes.data?.products) rawProducts = initRes.data.products;
+                        if (Array.isArray(initRes.data?.products)) {
+                            rawProducts = initRes.data.products;
+                            fetchedFromServer = true;
+                        }
                     } catch (_e) {
                         try {
                             const pullRes = await api.get('/sync/pull');
-                            if (pullRes.data?.products) rawProducts = pullRes.data.products;
+                            if (Array.isArray(pullRes.data?.products)) {
+                                rawProducts = pullRes.data.products;
+                                fetchedFromServer = true;
+                            }
                         } catch (_e2) {
                             try {
                                 const companyId = localStorage.getItem('companyId') || '2';
                                 const catRes = await api.get(`/public-catalog/${companyId}`);
-                                if (catRes.data?.products) rawProducts = catRes.data.products;
+                                if (Array.isArray(catRes.data?.products)) {
+                                    rawProducts = catRes.data.products;
+                                    fetchedFromServer = true;
+                                }
                             } catch (_e3) {
                                 console.warn('[Sync] Fallback a catálogo público falló:', _e3.message);
                             }
@@ -182,6 +358,20 @@ export const syncService = {
                 } else {
                     throw err;
                 }
+            }
+
+            // Blindaje anti-borrado: jamás vaciar el catálogo local SQLite/IDB cuando el motivo fue error de red o timeout
+            if (!fetchedFromServer) {
+                if (cloudAuthAndDataService.canReadFromSupabaseCloud()) {
+                    const cloudRes = await syncService.syncFromSupabaseCloud().catch(() => null);
+                    if (cloudRes?.success && Array.isArray(cloudRes.products) && cloudRes.products.length > 0) {
+                        return { success: true, count: cloudRes.products.length, products: cloudRes.products, fromCloud: true };
+                    }
+                }
+                const preserved = await db.getAll('products').catch(() => []);
+                const safePreserved = Array.isArray(preserved) ? preserved : [];
+                console.warn(`[Sync] Servidor PC inalcanzable; preservando ${safePreserved.length} producto(s) locales sin borrar catálogo.`);
+                return { success: false, preservedLocal: true, count: safePreserved.length, products: safePreserved };
             }
 
             if (Array.isArray(rawProducts)) {
@@ -498,7 +688,7 @@ export const syncService = {
         try {
             notify({ phase: 'bundle', message: 'Descargando base de datos completa del servidor...', percent: 15 });
             const activeCompany = localStorage.getItem('companyId') || '2';
-            const adoptionRes = await api.get(`/sync/initial-adoption?companyId=${activeCompany}`);
+            const adoptionRes = await api.get(buildInitialAdoptionUrl(activeCompany));
             const data = adoptionRes.data;
 
             if (data && data.success && Array.isArray(data.products)) {
@@ -510,44 +700,14 @@ export const syncService = {
                     await persistCollectionAtomically('products', [], 'id');
                     await db.replaceAllAtomic('categories', [], 'name');
                     localStorage.setItem('pos_categories', JSON.stringify(['Todas']));
-                    try {
-                        if (localDb && localDb.variants) await localDb.variants.clear();
-                    } catch (err) {
-                        console.warn('[Sync] Error limpiando variantes locales:', err?.message);
-                    }
+                    await persistProductVariantsLocal([], '[DeepSync]');
                     productsList = [];
                 } else {
-                    const formattedProducts = rawProducts.map(p => {
-                        const stockVal = Number(p.stockQuantity !== undefined ? p.stockQuantity : (p.stock !== undefined ? p.stock : 0));
-                        const priceVal = Number(p.price !== undefined ? p.price : (p.precio !== undefined ? p.precio : 0));
-                        const nameVal = p.name || p.nombre || 'Producto';
-                        const barcodeVal = p.barcode || p.codigo_barras || '';
-                        const imageVal = p.imageUri || p.imageUrl || p.image || null;
-
-                        return {
-                            ...p,
-                            id: p.id,
-                            name: nameVal,
-                            nombre: nameVal,
-                            price: priceVal,
-                            precio: priceVal,
-                            stock: stockVal,
-                            stockQuantity: stockVal,
-                            barcode: barcodeVal,
-                            codigo_barras: barcodeVal,
-                            imageUri: imageVal,
-                            imageUrl: imageVal,
-                            category: p.category || p.categoria || 'General',
-                            categoria: p.category || p.categoria || 'General',
-                            taxStatus: p.taxStatus || 'gravable',
-                            isSoldByWeight: Boolean(p.isSoldByWeight),
-                            es_controlado: Boolean(p.es_controlado),
-                            principio_activo: p.principio_activo || null
-                        };
-                    });
+                    const formattedProducts = rawProducts.map(normalizeAdoptedProduct);
 
                     // Guardar productos en ambos IndexedDB de forma atómica con protección de stock offline
                     productsList = await persistProductsWithOfflineProtection(formattedProducts);
+                    await persistProductVariantsLocal(formattedProducts, '[DeepSync]');
 
                     // Categorías
                     const uniqueCategories = [...new Set(formattedProducts.map(p => p.category).filter(Boolean))];
@@ -573,24 +733,9 @@ export const syncService = {
                     cashiersCount = data.cashiers.length;
                 }
 
-                // Guardar Ajustes
+                // Guardar Ajustes, Impuestos, Multimonedas y Negocio
                 if (data.settings) {
-                    if (data.settings.business) {
-                        localStorage.setItem('pos_business_settings', JSON.stringify(data.settings.business));
-                    }
-                    if (data.settings.taxes) {
-                        localStorage.setItem('pos_tax_settings', JSON.stringify(data.settings.taxes));
-                    }
-                    const activeCompanyId = localStorage.getItem('companyId') || '2';
-                    const matchedRate = data.settings[activeCompanyId]?.exchangeRate 
-                        || data.settings['2']?.exchangeRate 
-                        || data.settings['default']?.exchangeRate 
-                        || data.settings['1']?.exchangeRate 
-                        || data.settings?.exchangeRate 
-                        || data.settings?.rate;
-                    if (matchedRate) {
-                        localStorage.setItem('pos_exchange_rate', String(matchedRate));
-                    }
+                    persistAdoptedSettings(data.settings, data.companyId || activeCompany, '[DeepSync]');
                 }
 
                 adoptionSuccess = true;
@@ -737,7 +882,7 @@ export const syncService = {
             let adoptionSuccess = false;
             let productsList = [];
             try {
-                const adoptionRes = await api.get(`/sync/initial-adoption?companyId=${activeCompany}`, { timeout: 12000 });
+                const adoptionRes = await api.get(buildInitialAdoptionUrl(activeCompany), { timeout: 12000 });
                 const data = adoptionRes.data;
 
                 if (data && data.success && Array.isArray(data.products)) {
@@ -749,44 +894,14 @@ export const syncService = {
                         await persistCollectionAtomically('products', [], 'id');
                         await db.replaceAllAtomic('categories', [], 'name');
                         localStorage.setItem('pos_categories', JSON.stringify(['Todas']));
-                        try {
-                            if (localDb && localDb.variants) await localDb.variants.clear();
-                        } catch (err) {
-                            console.warn('[AutoSync] Error limpiando variantes locales:', err?.message);
-                        }
+                        await persistProductVariantsLocal([], '[AutoSync]');
                         productsList = [];
                     } else {
-                        const formattedProducts = rawProducts.map(p => {
-                            const stockVal = Number(p.stockQuantity !== undefined ? p.stockQuantity : (p.stock !== undefined ? p.stock : 0));
-                            const priceVal = Number(p.price !== undefined ? p.price : (p.precio !== undefined ? p.precio : 0));
-                            const nameVal = p.name || p.nombre || 'Producto';
-                            const barcodeVal = p.barcode || p.codigo_barras || '';
-                            const imageVal = p.imageUri || p.imageUrl || p.image || null;
-
-                            return {
-                                ...p,
-                                id: p.id,
-                                name: nameVal,
-                                nombre: nameVal,
-                                price: priceVal,
-                                precio: priceVal,
-                                stock: stockVal,
-                                stockQuantity: stockVal,
-                                barcode: barcodeVal,
-                                codigo_barras: barcodeVal,
-                                imageUri: imageVal,
-                                imageUrl: imageVal,
-                                category: p.category || p.categoria || 'General',
-                                categoria: p.category || p.categoria || 'General',
-                                taxStatus: p.taxStatus || 'gravable',
-                                isSoldByWeight: Boolean(p.isSoldByWeight),
-                                es_controlado: Boolean(p.es_controlado),
-                                principio_activo: p.principio_activo || null
-                            };
-                        });
+                        const formattedProducts = rawProducts.map(normalizeAdoptedProduct);
 
                         // Guardar productos en ambos IndexedDB de forma atómica con protección de stock offline
                         productsList = await persistProductsWithOfflineProtection(formattedProducts);
+                        await persistProductVariantsLocal(formattedProducts, '[AutoSync]');
 
                         // Categorías
                         const uniqueCategories = [...new Set(formattedProducts.map(p => p.category).filter(Boolean))];
@@ -809,26 +924,9 @@ export const syncService = {
                         localStorage.setItem('isaac_pos_cached_cashiers', JSON.stringify(data.cashiers));
                     }
 
-                    // Ajustes, Tasa y Negocio
+                    // Ajustes, Impuestos, Multimonedas y Negocio
                     if (data.settings) {
-                        if (data.settings.business) {
-                            localStorage.setItem('pos_business_settings', JSON.stringify(data.settings.business));
-                        }
-                        if (data.settings.taxes) {
-                            localStorage.setItem('pos_tax_settings', JSON.stringify(data.settings.taxes));
-                        }
-                        const matchedRate = data.settings[activeCompany]?.exchangeRate 
-                            || data.settings['2']?.exchangeRate 
-                            || data.settings['default']?.exchangeRate 
-                            || data.settings['1']?.exchangeRate 
-                            || data.settings?.exchangeRate 
-                            || data.settings?.rate;
-                        if (matchedRate) {
-                            localStorage.setItem('pos_exchange_rate', String(matchedRate));
-                            db.put('metadata', { key: 'pos_exchange_rate', value: matchedRate }).catch((err) => {
-                                console.warn('[AutoSync] Error guardando tasa en IDB:', err?.message);
-                            });
-                        }
+                        persistAdoptedSettings(data.settings, data.companyId || activeCompany, '[AutoSync]');
                     }
 
                     adoptionSuccess = true;
@@ -865,14 +963,16 @@ export const syncService = {
             if (!options.skipImages && productsList.length > 0) {
                 setTimeout(async () => {
                     try {
-                        await cacheAllProductImages(productsList, {
-                            concurrency: 2,
-                            yieldMs: isMobileDevice ? 25 : 0
+                        // Precargar solo el primer lote visible en móvil (60 productos); el resto se cachea bajo demanda al hacer scroll
+                        const batchToPreload = isMobileDevice ? productsList.slice(0, 60) : productsList;
+                        await cacheAllProductImages(batchToPreload, {
+                            concurrency: isMobileDevice ? 3 : 6,
+                            yieldMs: isMobileDevice ? 15 : 0
                         });
                     } catch (err) {
                         console.warn('[AutoSync] Error en precarga secundaria de imágenes:', err?.message);
                     }
-                }, isMobileDevice ? 2000 : 4000);
+                }, isMobileDevice ? 2500 : 4000);
             }
 
             const timestamp = new Date().toISOString();
@@ -893,6 +993,154 @@ export const syncService = {
         })();
 
         return inFlightAutoSyncPromise;
+    },
+
+    /**
+     * Sincronización autónoma 24/7 desde Supabase Cloud (cuando la PC del local está apagada o sin luz).
+     * Descarga configuración/tasas, catálogo completo, clientes, ventas recientes y cierres Z,
+     * persistiendo todo en SQLite/UnifiedDB preservando siempre ventas/productos offline pendientes.
+     */
+    syncFromSupabaseCloud: async (options = {}) => {
+        if (!hasSupabaseConfig()) {
+            return { success: false, reason: 'no_supabase_config', products: [], customers: [], sales: [] };
+        }
+        if (!options.force && inFlightCloudSyncPromise) {
+            return inFlightCloudSyncPromise;
+        }
+        if (!options.force && Date.now() - lastCloudSyncCompletedAt < 5000) {
+            const cachedProds = await db.getAll('products').catch(() => []);
+            const safeProds = Array.isArray(cachedProds) ? cachedProds : [];
+            return { success: safeProds.length > 0, cached: true, products: safeProds, count: safeProds.length };
+        }
+
+        inFlightCloudSyncPromise = (async () => {
+            try {
+                // Fase 1 (Alta prioridad): tasa + catálogo completo (~1s). Se emite a la UI de inmediato antes de persistir en SQLite.
+                const catalogPromise = cloudAuthAndDataService.fetchCloudCatalog();
+                const cfgPromise = cloudAuthAndDataService.fetchCloudBusinessConfig();
+                const custPromise = cloudAuthAndDataService.fetchCloudCustomers(500);
+                const salesPromise = cloudAuthAndDataService.fetchCloudSales(200);
+                const shiftsPromise = cloudAuthAndDataService.fetchCloudCashShifts(30);
+
+                const [cfgRes, prodRes] = await Promise.allSettled([cfgPromise, catalogPromise]);
+
+                let normalizedProducts = [];
+                let persistedProducts = [];
+                let persistedCustomers = [];
+                let persistedSales = [];
+
+                if (cfgRes.status === 'fulfilled' && cfgRes.value?.ok && cfgRes.value.config) {
+                    const cfg = cfgRes.value.config;
+                    try {
+                        if (cfg.exchangeRate > 0) {
+                            localStorage.setItem('pos_exchange_rate', String(cfg.exchangeRate));
+                            localStorage.setItem('pos_cached_exchange_rate', String(cfg.exchangeRate));
+                        }
+                        if (cfg.euroRate > 0) localStorage.setItem('pos_euro_rate', String(cfg.euroRate));
+                        if (cfg.binanceRate > 0) localStorage.setItem('pos_binance_rate', String(cfg.binanceRate));
+                        if (cfg.businessInfo) {
+                            const prevBiz = JSON.parse(localStorage.getItem('pos_cached_business_info') || '{}');
+                            const mergedBiz = { ...prevBiz, ...cfg.businessInfo };
+                            localStorage.setItem('pos_cached_business_info', JSON.stringify(mergedBiz));
+                            localStorage.setItem('pos_business_settings', JSON.stringify(mergedBiz));
+                        }
+                    } catch { /* noop */ }
+                }
+
+                if (prodRes.status === 'fulfilled' && prodRes.value?.ok && Array.isArray(prodRes.value.products) && prodRes.value.products.length > 0) {
+                    normalizedProducts = prodRes.value.products.map(normalizeAdoptedProduct);
+                    // Pintado instantáneo en UI (~1s) sin esperar escrituras SQLite ni resto de tablas
+                    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                        window.dispatchEvent(new CustomEvent('pos-data-synced', {
+                            detail: {
+                                timestamp: new Date().toISOString(),
+                                source: 'supabase_cloud',
+                                phase: 'catalog',
+                                count: normalizedProducts.length,
+                                products: normalizedProducts
+                            }
+                        }));
+                    }
+                    persistedProducts = await persistProductsWithOfflineProtection(normalizedProducts);
+                    const uniqueCategories = [...new Set(persistedProducts.map((p) => p.category).filter(Boolean))];
+                    await db.replaceAllAtomic('categories', uniqueCategories.map((name) => ({ name })), 'name').catch(() => {});
+                    try {
+                        localStorage.setItem('pos_categories', JSON.stringify(['Todas', ...uniqueCategories]));
+                    } catch { /* noop */ }
+                }
+
+                // Fase 2 (Secundaria en paralelo ya en vuelo): clientes, ventas recientes y cierres Z
+                const [custRes, salesRes, shiftsRes] = await Promise.allSettled([custPromise, salesPromise, shiftsPromise]);
+
+                if (custRes.status === 'fulfilled' && custRes.value?.ok && Array.isArray(custRes.value.customers) && custRes.value.customers.length > 0) {
+                    await persistCollectionAtomically('customers', custRes.value.customers, 'id').catch(() => {});
+                    persistedCustomers = custRes.value.customers;
+                }
+
+                if (salesRes.status === 'fulfilled' && salesRes.value?.ok && Array.isArray(salesRes.value.sales) && salesRes.value.sales.length > 0) {
+                    persistedSales = salesRes.value.sales;
+                    try {
+                        const existingSales = await db.getAll('sales').catch(() => []);
+                        const pendingOnly = (existingSales || []).filter(
+                            (s) => s && (s.status === 'pending_sync' || s.isOffline === true || String(s.id || '').startsWith('off_'))
+                        );
+                        const pendingIds = new Set(pendingOnly.map((s) => String(s.id)));
+                        const mergedSales = [
+                            ...pendingOnly,
+                            ...persistedSales.filter((s) => s?.id && !pendingIds.has(String(s.id)))
+                        ];
+                        await db.replaceAllAtomic('sales', mergedSales, 'id');
+                    } catch (salePersistErr) {
+                        console.warn('[CloudSync] Aviso persistiendo ventas cloud:', salePersistErr?.message || salePersistErr);
+                    }
+                }
+
+                if (shiftsRes.status === 'fulfilled' && shiftsRes.value?.ok && Array.isArray(shiftsRes.value.shifts)) {
+                    await db.put('metadata', { key: 'cloud_recent_shifts', value: shiftsRes.value.shifts }).catch(() => {});
+                }
+
+                const timestamp = new Date().toISOString();
+                await db.put('metadata', { key: SYNC_METADATA_KEY, value: timestamp }).catch(() => {});
+                try {
+                    localStorage.setItem('last_sync_timestamp', timestamp);
+                    localStorage.setItem('isaac_pos_initial_sync_done', 'true');
+                } catch { /* noop */ }
+                lastCloudSyncCompletedAt = Date.now();
+
+                if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+                    window.dispatchEvent(new CustomEvent('pos-data-synced', {
+                        detail: {
+                            timestamp,
+                            source: 'supabase_cloud',
+                            phase: 'complete',
+                            count: persistedProducts.length,
+                            products: persistedProducts,
+                            customers: persistedCustomers,
+                            sales: persistedSales,
+                            salesCount: persistedSales.length
+                        }
+                    }));
+                }
+
+                const catalogAuthError = prodRes.status === 'fulfilled' && Boolean(prodRes.value?.authError);
+                return {
+                    success: persistedProducts.length > 0 || persistedSales.length > 0 || persistedCustomers.length > 0 || (cfgRes.status === 'fulfilled' && cfgRes.value?.ok),
+                    authError: catalogAuthError,
+                    source: 'supabase_cloud',
+                    products: persistedProducts.length > 0 ? persistedProducts : normalizedProducts,
+                    customers: persistedCustomers,
+                    sales: persistedSales,
+                    count: persistedProducts.length || normalizedProducts.length
+                };
+            } catch (err) {
+                console.warn('[CloudSync] Error sincronizando desde Supabase Cloud:', err?.message || err);
+                return { success: false, error: err?.message || 'Error en sincronización cloud', products: [] };
+            } finally {
+                inFlightCloudSyncPromise = null;
+            }
+        })();
+
+        return inFlightCloudSyncPromise;
     },
 
     /**

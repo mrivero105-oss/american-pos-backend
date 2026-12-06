@@ -1752,8 +1752,8 @@ ${matchedCatalogText || 'Ningún producto filtrado por texto previo.'}
         return aiVisionAndInvoice.parseSmartInvoiceNumber(rawVal);
     }
 
-    async analyzeInvoicePDF(buffer) {
-        return aiVisionAndInvoice.analyzeInvoicePDF(this, buffer);
+    async analyzeInvoicePDF(buffer, options = {}) {
+        return aiVisionAndInvoice.analyzeInvoicePDF(this, buffer, options);
     }
 
     async extractSupplierInvoiceMetadata(buffer, companyId = "default") {

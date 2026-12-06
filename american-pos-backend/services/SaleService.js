@@ -351,6 +351,7 @@ class SaleService {
         let serverCalculatedSubtotal = 0;
         let taxableSubtotalAfterItemPromo = 0;
         let exemptSubtotalAfterItemPromo = 0;
+        let needsPriceOverrideApproval = false;
         const offlinePriceDrifts = [];
         for (const item of items) {
             const itemQty = Number(item.quantity) || 0;
@@ -451,7 +452,7 @@ class SaleService {
             }
             if (dbProd && hasExplicitPrice && Math.abs(requestedPrice - officialPrice) > priceTolerance) {
                 const canModifyPrices = isServiceItem || ['superadmin', 'admin', 'owner', 'supervisor'].includes((reqUser.role || '').toLowerCase()) || reqUser.permissions?.canModifyPrices === true;
-                if (!canModifyPrices && !saleData.supervisorApprovalId && !options.forceOverridePrice) {
+                if (!canModifyPrices && !options.forceOverridePrice) {
                     const priceDriftRatio = officialPrice > 0
                         ? Math.abs(requestedPrice - officialPrice) / officialPrice
                         : 0;
@@ -465,8 +466,11 @@ class SaleService {
                             diff: precision.round(precision.subtract(requestedPrice, officialPrice), 2)
                         });
                         itemPrice = requestedPrice;
-                    } else {
+                    } else if (!saleData.supervisorApprovalId) {
                         throw new Error(`INTEGRITY_ERROR: No tienes permiso para modificar el precio del producto "${item.name}". El precio oficial ($${officialPrice.toFixed(2)}) no coincide con el recibido ($${requestedPrice.toFixed(2)}). Se requiere la aprobación de un supervisor.`);
+                    } else {
+                        needsPriceOverrideApproval = true;
+                        itemPrice = requestedPrice;
                     }
                 } else {
                     itemPrice = requestedPrice;
@@ -530,10 +534,12 @@ class SaleService {
         }
         
         let supervisorApprovalRecord = null;
+        let needsDiscountApproval = false;
         const canApplyDiscounts = reqUser.role === 'superadmin' || reqUser.role === 'admin' || reqUser.permissions?.canApplyDiscounts === true;
 
         // --- REGLA DE NEGOCIO: AUTORIZACIÓN DE DESCUENTO ---
         if (discountValue > 0 && !canApplyDiscounts) {
+            needsDiscountApproval = true;
             if (!saleData.supervisorApprovalId) {
                 throw new Error('AUTH_REQUIRED: No tienes permiso para aplicar descuentos. Se requiere la aprobación de un supervisor.');
             }
@@ -575,10 +581,13 @@ class SaleService {
             }
 
             const unverifiedPromoExcess = precision.subtract(promoDiscountValue, verifiedPromoDiscount);
-            if (unverifiedPromoExcess > 0.05 && !canApplyDiscounts && !saleData.supervisorApprovalId) {
-                throw new Error(
-                    `AUTH_REQUIRED: Descuento promocional ($${promoDiscountValue.toFixed(2)}) excede las promociones activas verificadas ($${verifiedPromoDiscount.toFixed(2)}). Se requiere autorización de supervisor.`
-                );
+            if (unverifiedPromoExcess > 0.05 && !canApplyDiscounts) {
+                needsDiscountApproval = true;
+                if (!saleData.supervisorApprovalId) {
+                    throw new Error(
+                        `AUTH_REQUIRED: Descuento promocional ($${promoDiscountValue.toFixed(2)}) excede las promociones activas verificadas ($${verifiedPromoDiscount.toFixed(2)}). Se requiere autorización de supervisor.`
+                    );
+                }
             }
         }
         if (verifiedAppliedPromotions.length > 0) {
@@ -586,10 +595,15 @@ class SaleService {
         }
 
         if (discountValue > (serverCalculatedSubtotal * 0.10) && reqUser.role !== 'superadmin') {
+            needsDiscountApproval = true;
             if (!saleData.supervisorApprovalId) {
                 throw new Error('AUTH_REQUIRED: Los descuentos mayores al 10% requieren la aprobación de un supervisor.');
             }
         }
+
+        const PRICE_OVERRIDE_ACTIONS = new Set(['PRICE_OVERRIDE', 'MANUAL_PRICE', 'MODIFY_PRODUCT', 'POS_OVERRIDE', 'MOBILE_AUTHORIZATION']);
+        const DISCOUNT_APPROVAL_ACTIONS = new Set(['HIGH_DISCOUNT', 'SALE_DISCOUNT', 'POS_OVERRIDE', 'MOBILE_AUTHORIZATION', 'GENERAL_ACTION']);
+        const CREDIT_APPROVAL_ACTIONS = new Set(['CREDIT_OVERRIDE', 'CREDIT_LIMIT', 'CREDIT_LIMIT_OVERRIDE', 'POS_OVERRIDE', 'MOBILE_AUTHORIZATION']);
 
         if (saleData.supervisorApprovalId) {
             supervisorApprovalRecord = await SupervisorApproval.findOne({
@@ -605,20 +619,19 @@ class SaleService {
                 throw new Error('AUTH_REQUIRED: La aprobación de supervisor ha expirado.');
             }
             const allowedSaleApprovalActions = new Set([
-                'HIGH_DISCOUNT',
-                'SALE_DISCOUNT',
-                'PRICE_OVERRIDE',
-                'MANUAL_PRICE',
-                'CREDIT_OVERRIDE',
-                'CREDIT_LIMIT',
-                'CREDIT_LIMIT_OVERRIDE',
-                'POS_OVERRIDE',
-                'MOBILE_AUTHORIZATION',
-                'GENERAL_ACTION'
+                ...PRICE_OVERRIDE_ACTIONS,
+                ...DISCOUNT_APPROVAL_ACTIONS,
+                ...CREDIT_APPROVAL_ACTIONS
             ]);
             const normalizedActionType = String(supervisorApprovalRecord.actionType || '').trim().toUpperCase();
             if (!normalizedActionType || !allowedSaleApprovalActions.has(normalizedActionType)) {
                 throw new Error(`AUTH_REQUIRED: La aprobación proporcionada (${supervisorApprovalRecord.actionType || 'N/A'}) no corresponde a autorización de ventas o descuentos.`);
+            }
+            if (needsPriceOverrideApproval && !PRICE_OVERRIDE_ACTIONS.has(normalizedActionType)) {
+                throw new Error(`AUTH_REQUIRED: La aprobación proporcionada (${supervisorApprovalRecord.actionType}) no autoriza modificación de precios.`);
+            }
+            if (needsDiscountApproval && !DISCOUNT_APPROVAL_ACTIONS.has(normalizedActionType)) {
+                throw new Error(`AUTH_REQUIRED: La aprobación proporcionada (${supervisorApprovalRecord.actionType}) no autoriza aplicación de descuentos.`);
             }
         }
 
@@ -854,7 +867,7 @@ class SaleService {
                     remainingChangeUsd = precision.round(Math.max(0, precision.subtract(remainingChangeUsd, deductedUsd)), 2);
                     if (rawClientChangeBreakdown.length === 0) {
                         normalizedChangeBreakdown.push({
-                            currency: isVes ? 'VES' : (isEur ? 'EUR' : 'USD'),
+                            currency: isVes ? 'VES' : (isEur ? 'EUR' : (regionCfg.currencyCode || 'USD')),
                             method: mLower,
                             amount: precision.round(deductNative, 2)
                         });
@@ -1482,7 +1495,11 @@ class SaleService {
                     throw new Error(`CREDIT_ERROR: Cliente no encontrado en la base de datos.`);
                 }
 
-                const hasVerifiedCreditOverride = Boolean(options.bypassCreditLimit || supervisorApprovalRecord);
+                const normalizedCreditAction = String(supervisorApprovalRecord?.actionType || '').trim().toUpperCase();
+                const hasVerifiedCreditOverride = Boolean(
+                    options.bypassCreditLimit ||
+                    (supervisorApprovalRecord && CREDIT_APPROVAL_ACTIONS.has(normalizedCreditAction))
+                );
 
                 // 🛡️ REGLA FINANCIERA: Bloqueo explícito por suspensión administrativa
                 if (customer.isCreditBlocked && !hasVerifiedCreditOverride) {
@@ -1724,7 +1741,7 @@ class SaleService {
 
             // Propagar cambio de stock por LAN en tiempo real
             try {
-                if (Array.isArray(items) && items.length > 0) {
+                if (!options.suppressLanBroadcast && Array.isArray(items) && items.length > 0) {
                     const broadcastItems = items.map(it => {
                         const rawId = String(it.productId || it.id || '').trim();
                         const cleanId = rawId.replace(CLEAN_PRODUCT_ID_REGEX, '');
@@ -1735,13 +1752,19 @@ class SaleService {
                             : (isBulk ? (Number(it.unitsPerBulk) || 1) : (isMidBulk ? (Number(it.unitsPerMidBulk) || 1) : 1));
                         const qty = precision.multiply(Number(it.quantity) || 1, mult);
                         return { productId: cleanId, quantity: qty, name: it.name };
-                    });
-                    LANClusterService.broadcastLANEvent('lan_stock_update', {
-                        companyId: String(companyId || reqUser?.companyId || '2'),
-                        items: broadcastItems,
-                        sourceTerminalId: saleData.terminalId || null,
-                        timestamp: Date.now()
-                    });
+                    }).filter(it => Boolean(it.productId));
+                    if (broadcastItems.length > 0) {
+                        const stockEventId = (saleRecord?.id || saleData?.transactionId)
+                            ? `sale_stock_${saleRecord?.id || saleData?.transactionId}`
+                            : `srv_stk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+                        LANClusterService.broadcastLANEvent('lan_stock_update', {
+                            eventId: stockEventId,
+                            companyId: String(companyId || reqUser?.companyId || '2'),
+                            items: broadcastItems,
+                            sourceTerminalId: saleData.terminalId || null,
+                            timestamp: Date.now()
+                        });
+                    }
                 }
             } catch (lanErr) {}
 

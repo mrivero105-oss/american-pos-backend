@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   ArrowLeft, 
   Wallet, 
@@ -161,6 +161,10 @@ export default function MobileCashView({
   const [isSubmittingClose, setIsSubmittingClose] = useState(false);
   const [supervisorAuthRequest, setSupervisorAuthRequest] = useState(null);
 
+  const isSubmittingOpenRef = useRef(false);
+  const isSubmittingMovementRef = useRef(false);
+  const isSubmittingCloseRef = useRef(false);
+
   // Cargar Turno Actual desde el Servidor PC (registerId único del dispositivo con fallback a 'Caja Móvil' legado)
   const fetchCurrentShift = useCallback(async () => {
     setIsLoadingShift(true);
@@ -176,8 +180,30 @@ export default function MobileCashView({
         setCurrentShift(shiftResp.data);
         try { localStorage.setItem('pos_mobile_current_shift', JSON.stringify(shiftResp.data)); } catch (caughtErr) { console.warn('[MobileCashView] Error accediendo almacenamiento web local:', caughtErr?.message || caughtErr); }
       } else {
-        setCurrentShift(null);
-        try { localStorage.removeItem('pos_mobile_current_shift'); } catch (caughtErr) { console.warn('[MobileCashView] Error accediendo almacenamiento web local:', caughtErr?.message || caughtErr); }
+        // No borrar un turno offline local (shift_off_...) que todavía espera sincronizarse con /cash/open
+        let preservedOfflineShift = null;
+        try {
+          const cachedRaw = localStorage.getItem('pos_mobile_current_shift');
+          const cachedObj = cachedRaw ? JSON.parse(cachedRaw) : null;
+          if (cachedObj && (cachedObj.isOffline === true || String(cachedObj.id || '').startsWith('shift_off_'))) {
+            const queueItems = await primaryDb.getAll('syncQueue').catch(() => []);
+            const hasPendingOpen = Array.isArray(queueItems) && queueItems.some(
+              (qi) => qi?.endpoint === '/cash/open' && !qi?.failedPermanent
+            );
+            if (hasPendingOpen || cachedObj.isOffline === true) {
+              preservedOfflineShift = cachedObj;
+            }
+          }
+        } catch (caughtErr) {
+          console.warn('[MobileCashView] Error verificando turno offline pendiente:', caughtErr?.message || caughtErr);
+        }
+
+        if (preservedOfflineShift) {
+          setCurrentShift(preservedOfflineShift);
+        } else {
+          setCurrentShift(null);
+          try { localStorage.removeItem('pos_mobile_current_shift'); } catch (caughtErr) { console.warn('[MobileCashView] Error accediendo almacenamiento web local:', caughtErr?.message || caughtErr); }
+        }
       }
     } catch (_err) {
       // Fallback a almacenamiento local / offline
@@ -303,7 +329,13 @@ export default function MobileCashView({
 
     const hasBreakdown = currentShift?.initialBreakdown && typeof currentShift.initialBreakdown === 'object';
     const initialUsd = hasBreakdown
-      ? Number(currentShift.initialBreakdown.cash_usd || 0)
+      ? Number(
+          currentShift.initialBreakdown.cash
+          ?? currentShift.initialBreakdown.cash_usd
+          ?? currentShift.initialAmountUsd
+          ?? currentShift.initialAmount
+          ?? 0
+        )
       : Number(currentShift?.initialAmountUsd ?? (currentShift?.currency === 'USD' ? currentShift?.initialAmount : 0) ?? 0);
 
     const initialBs = hasBreakdown
@@ -359,6 +391,8 @@ export default function MobileCashView({
   // Manejador: Abrir Turno de Caja
   const handleOpenShift = async (e) => {
     e.preventDefault();
+    if (isSubmittingOpenRef.current || isSubmittingOpen) return;
+    isSubmittingOpenRef.current = true;
     setIsSubmittingOpen(true);
     const parsedUsd = parseFloat(openFloatUSD) || 0;
     const parsedBs = parseFloat(openFloatBS) || 0;
@@ -391,6 +425,14 @@ export default function MobileCashView({
       showToast('✅ ¡Turno de caja abierto exitosamente!');
     } catch (err) {
       const httpStatus = err?.response?.status;
+      if (httpStatus === 409 && err?.response?.data?.existingShift?.id) {
+        const existing = err.response.data.existingShift;
+        setCurrentShift(existing);
+        try { localStorage.setItem('pos_mobile_current_shift', JSON.stringify(existing)); } catch (caughtErr) { console.warn('[MobileCashView] Error guardando turno existente:', caughtErr?.message || caughtErr); }
+        setIsOpenShiftModalOpen(false);
+        showToast('ℹ️ Se sincronizó con tu turno ya abierto en el servidor PC.');
+        return;
+      }
       if (httpStatus && httpStatus >= 400 && httpStatus < 500) {
         const msg = err?.response?.data?.error || err?.response?.data?.message || 'No tienes permiso o no es posible abrir turno';
         showToast(`⚠️ ${msg}`);
@@ -408,6 +450,7 @@ export default function MobileCashView({
       setCurrentShift(offlineShift);
       try { localStorage.setItem('pos_mobile_current_shift', JSON.stringify(offlineShift)); } catch (caughtErr) { console.warn('[MobileCashView] Error accediendo almacenamiento web local:', caughtErr?.message || caughtErr); }
       try {
+        await primaryDb.put('cashShifts', offlineShift);
         await primaryDb.put('syncQueue', {
           id: openIdempotencyKey,
           idempotencyKey: openIdempotencyKey,
@@ -422,6 +465,7 @@ export default function MobileCashView({
       setIsOpenShiftModalOpen(false);
       showToast('⚡ Turno abierto offline (se sincronizará al conectar con PC).');
     } finally {
+      isSubmittingOpenRef.current = false;
       setIsSubmittingOpen(false);
     }
   };
@@ -429,6 +473,11 @@ export default function MobileCashView({
   // Manejador: Registrar Movimiento de Caja
   const handleRecordMovement = async (e) => {
     e.preventDefault();
+    if (isSubmittingMovementRef.current || isSubmittingMovement) return;
+    if (!currentShift) {
+      showToast('⚠️ Debes abrir un turno de caja antes de registrar un movimiento');
+      return;
+    }
     const amountNum = parseFloat(movementAmount);
     if (!amountNum || amountNum <= 0) {
       showToast('⚠️ Ingresa un monto válido mayor a 0');
@@ -439,6 +488,7 @@ export default function MobileCashView({
       return;
     }
 
+    isSubmittingMovementRef.current = true;
     setIsSubmittingMovement(true);
     const movIdempotencyKey = `cash_mov_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const payload = {
@@ -447,6 +497,7 @@ export default function MobileCashView({
       amount: amountNum,
       currency: movementCurrency,
       reason: movementReason.trim(),
+      shiftId: currentShift?.id || null,
       registerId: currentShift?.registerId || getActiveMobileRegisterId()
     };
 
@@ -484,17 +535,10 @@ export default function MobileCashView({
       }
       // Offline fallback: solo ante fallo de red / 5xx actualizar turno en curso e insertar en cola de sincronización
       setCurrentShift(prev => {
-        const baseShift = prev || {
-          id: `shift_off_${Date.now()}`,
-          initialAmountUsd: 0,
-          initialAmountBs: 0,
-          openedAt: new Date().toISOString(),
-          movements: [],
-          isOffline: true
-        };
+        if (!prev) return prev;
         const updated = {
-          ...baseShift,
-          movements: [localMovObj, ...(Array.isArray(baseShift.movements) ? baseShift.movements : [])]
+          ...prev,
+          movements: [localMovObj, ...(Array.isArray(prev.movements) ? prev.movements : [])]
         };
         try { localStorage.setItem('pos_mobile_current_shift', JSON.stringify(updated)); } catch (caughtErr) { console.warn('[MobileCashView] Error accediendo almacenamiento web local:', caughtErr?.message || caughtErr); }
         return updated;
@@ -514,7 +558,7 @@ export default function MobileCashView({
             ...payload,
             description: payload.reason,
             date: localMovObj.createdAt,
-            status: 'pending_sync'
+            status: 'synced_via_cash_movement'
           });
         }
       } catch (caughtErr) { console.warn('[MobileCashView] Error encolando operación en syncQueue:', caughtErr?.message || caughtErr); }
@@ -523,15 +567,22 @@ export default function MobileCashView({
       setMovementAmount('');
       setMovementReason('');
     } finally {
+      isSubmittingMovementRef.current = false;
       setIsSubmittingMovement(false);
     }
   };
 
   const executeCloseShift = async (payload, cUSD, cBS, { isBlind = false } = {}) => {
+    if (isSubmittingCloseRef.current || isSubmittingClose) return;
+    isSubmittingCloseRef.current = true;
     setIsSubmittingClose(true);
     const endpoint = isBlind ? '/cash/close-blind' : '/cash/close';
+    const closeIdempotencyKey = `cash_close_${String(payload.shiftId || currentShift?.id || terminalRegisterId).replace(/[^a-zA-Z0-9_-]/g, '')}`;
     try {
-      const res = await api.post(endpoint, payload, { timeout: 10000 });
+      const res = await api.post(endpoint, payload, {
+        timeout: 10000,
+        headers: { 'Idempotency-Key': closeIdempotencyKey }
+      });
       const closed = res.data?.shift || res.data || { ...payload, closedAt: new Date().toISOString() };
       setLastZReportData({
         ...closed,
@@ -569,10 +620,11 @@ export default function MobileCashView({
         showToast(`⚠️ ${msg}`);
         return;
       }
-      // Fallback offline con sincronización diferida
+      // Fallback offline con sincronización diferida e idempotencia determinista por turno
       try {
         await primaryDb.put('syncQueue', {
-          id: `cash_close_${Date.now()}`,
+          id: closeIdempotencyKey,
+          idempotencyKey: closeIdempotencyKey,
           endpoint,
           method: 'POST',
           payload,
@@ -595,8 +647,9 @@ export default function MobileCashView({
       setIsCloseShiftModalOpen(false);
       setReportType('Z');
       setIsReportModalOpen(true);
-      showToast('⚡ Caja cerrada en modo local (se sincronizará al reconectar).');
+      showToast('⚡ Caja cerrada en modo local (se sincronizará al conectar).');
     } finally {
+      isSubmittingCloseRef.current = false;
       setIsSubmittingClose(false);
     }
   };

@@ -19,6 +19,7 @@ class LANSyncService {
     this.pollInterval = null;
     this.isListeningNetwork = false;
     this.printedSaleIds = new Set();
+    this.seenStockEventIds = new Set();
     this._socketBaseUrl = null;
     this._socketAuthToken = null;
     this._usesExternalSocket = false;
@@ -26,6 +27,20 @@ class LANSyncService {
     this.isActive = false;
     this.consecutivePeerFailures = 0;
     this.lastPeerErrorMsg = null;
+  }
+
+  _hasSeenStockEventId(eventId) {
+    if (!eventId) return false;
+    const key = String(eventId);
+    if (this.seenStockEventIds.has(key)) return true;
+    this.seenStockEventIds.add(key);
+    if (this.seenStockEventIds.size > 200) {
+      const oldest = this.seenStockEventIds.values().next().value;
+      if (oldest !== undefined) {
+        this.seenStockEventIds.delete(oldest);
+      }
+    }
+    return false;
   }
 
   getPeerPollBackoffMs() {
@@ -365,6 +380,11 @@ class LANSyncService {
 
     const onStockUpdate = async (payload) => {
       if (!payload || !Array.isArray(payload.items)) return;
+      if (this._hasSeenStockEventId(payload.eventId)) return;
+      const myCompanyId = typeof window !== 'undefined' ? String(localStorage.getItem('companyId') || '').trim() : '';
+      if (myCompanyId && payload.companyId && String(payload.companyId) !== myCompanyId) {
+        return;
+      }
       const myTerminalId = getTerminalId();
       const legacyTermId = typeof window !== 'undefined' ? localStorage.getItem('pos_terminal_id') : null;
       if (
@@ -373,9 +393,19 @@ class LANSyncService {
       ) {
         return;
       }
-      console.log('[LAN_SYNC] 📦 Actualización P2P de stock recibida:', payload.items.length, 'ítems');
-      await this.applyLocalStockUpdate(payload.items);
-      window.dispatchEvent(new CustomEvent('lan-stock-update-received', { detail: payload.items }));
+      const normalizedItems = payload.items
+        .map((it) => {
+          const cleanPid = String(it?.productId || it?.producto_id || it?.id || '')
+            .trim()
+            .replace(/__bulk$|__mid$|__pres_.*$|__wpres_.*$|__srv_.*$/, '');
+          if (!cleanPid) return null;
+          return { ...it, productId: cleanPid };
+        })
+        .filter(Boolean);
+      if (normalizedItems.length === 0) return;
+      console.log('[LAN_SYNC] 📦 Actualización P2P de stock recibida:', normalizedItems.length, 'ítems');
+      await this.applyLocalStockUpdate(normalizedItems);
+      window.dispatchEvent(new CustomEvent('lan-stock-update-received', { detail: normalizedItems }));
     };
 
     const onQuarantineResolved = (data) => {
@@ -579,9 +609,8 @@ class LANSyncService {
         const qty = Number(item.quantity || item.qty || 0);
         const factor = Math.max(1, Number(item.factorConversion || item.unitsMultiplier || 1));
         const deductUnits = qty * factor;
-        if (!rawId || deductUnits <= 0) continue;
-
-        const strId = String(rawId).trim();
+        const strId = String(rawId || '').trim().replace(/__bulk$|__mid$|__pres_.*$|__wpres_.*$|__srv_.*$/, '');
+        if (!strId || deductUnits <= 0) continue;
         const numId = Number(strId);
         const hasValidNumId = !isNaN(numId) && numId > 0;
 
@@ -674,17 +703,36 @@ class LANSyncService {
       // También emitir actualización de stock para ítems vendidos con factor de conversión (bultos/presentaciones) y marca de origen
       const items = Array.isArray(sale.items) ? sale.items : (Array.isArray(sale.SaleItems) ? sale.SaleItems : []);
       if (items.length > 0) {
-        this.socket.emit('lan_stock_update', {
-          companyId,
-          sourceTerminalId,
-          sourceSocketId: this.socket.id || null,
-          items: items.map(it => ({
-            productId: String(it.productId || it.id || '').replace(/__bulk$|__mid$|__pres_.*$/, ''),
-            barcode: it.barcode || it.codigo_barras || undefined,
-            quantity: Number(it.quantity || 1),
-            factorConversion: Math.max(1, Number(it.factorConversion || it.unitsMultiplier || (it.isBulk ? it.unitsPerBulk : (it.isMidBulk ? it.unitsPerMidBulk : 1)) || 1))
-          }))
-        });
+        const mappedItems = items
+          .map(it => {
+            const rawPid = it.productId || it.producto_id || it.product?.productId || it.product?.id || it.id || '';
+            const cleanPid = String(rawPid).trim().replace(/__bulk$|__mid$|__pres_.*$|__wpres_.*$|__srv_.*$/, '');
+            if (!cleanPid) return null;
+            const isBulkFlag = Boolean(it.isBulk || it.product?.isBulk || String(rawPid).endsWith('__bulk'));
+            const isMidFlag = Boolean(it.isMidBulk || it.product?.isMidBulk || String(rawPid).endsWith('__mid'));
+            const bulkUnits = Number(it.unitsPerBulk || it.product?.unitsPerBulk || 1) || 1;
+            const midUnits = Number(it.unitsPerMidBulk || it.product?.unitsPerMidBulk || 1) || 1;
+            return {
+              productId: cleanPid,
+              barcode: it.barcode || it.codigo_barras || it.product?.barcode || undefined,
+              quantity: Number(it.quantity || it.qty || 1),
+              factorConversion: Math.max(1, Number(it.factorConversion || it.unitsMultiplier || it.product?.factorConversion || it.product?.unitsMultiplier || (isBulkFlag ? bulkUnits : (isMidFlag ? midUnits : 1)) || 1))
+            };
+          })
+          .filter(Boolean);
+
+        if (mappedItems.length > 0) {
+          const eventId = (sale.id || sale.transactionId)
+            ? `sale_stock_${sale.id || sale.transactionId}`
+            : `stk_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          this.socket.emit('lan_stock_update', {
+            eventId,
+            companyId,
+            sourceTerminalId,
+            sourceSocketId: this.socket.id || null,
+            items: mappedItems
+          });
+        }
       }
     } catch (e) {
       console.warn('[LAN_SYNC] No se pudo propagar venta P2P:', e);

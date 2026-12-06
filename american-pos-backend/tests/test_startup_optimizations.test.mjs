@@ -77,7 +77,20 @@ test('Startup 4 — SupabaseSyncService consolida mutaciones duplicadas en el lo
 
     const sentPayloads = [];
     const prodId = `startup-dedup-${Date.now()}`;
+    let pausedOutboxIds = [];
     try {
+        // Aislar filas PENDING/PROCESSING residuales en americanpos_test para garantizar lote limpio de 50
+        const { Op } = require('sequelize');
+        const residualRows = await SyncOutbox.findAll({
+            where: { status: { [Op.in]: ['PENDING', 'PROCESSING'] } },
+            attributes: ['id'],
+            raw: true
+        });
+        pausedOutboxIds = residualRows.map((r) => r.id);
+        if (pausedOutboxIds.length > 0) {
+            await SyncOutbox.update({ status: 'TEST_PAUSED' }, { where: { id: { [Op.in]: pausedOutboxIds } } });
+        }
+
         SupabaseSyncService.supabaseUrl = 'http://mock.supabase.local';
         SupabaseSyncService.serviceKey = 'mock-key';
         SupabaseSyncService._isRealCloudTargetInIsolatedEnv = () => false;
@@ -109,6 +122,9 @@ test('Startup 4 — SupabaseSyncService consolida mutaciones duplicadas en el lo
         SupabaseSyncService.serviceKey = origKey;
         SupabaseSyncService._isRealCloudTargetInIsolatedEnv = origIsoCheck;
         await SyncOutbox.destroy({ where: { entity_id: prodId } }).catch(() => {});
+        if (pausedOutboxIds.length > 0) {
+            await SyncOutbox.update({ status: 'PENDING' }, { where: { id: pausedOutboxIds, status: 'TEST_PAUSED' } }).catch(() => {});
+        }
     }
 });
 
@@ -383,10 +399,18 @@ process.send({ type: 'worker_ready' });
         assert.equal(mediaRes.botSent, true);
         assert.equal(WhatsappBotService.botSentMessageIds.has('id-med-1'), true);
 
-        // Esperar a que procese incoming_consolidated, caiga por exit(1) y se recupere en nuevo worker
-        await new Promise((r) => setTimeout(r, 350));
-        const logContent = fs.readFileSync(spawnLogPath, 'utf8');
-        const spawns = logContent.split('\n').filter((l) => l === 'spawn');
+        // Esperar a que procese incoming_consolidated, caiga por exit(1) y se recupere en nuevo worker (polling hasta 2.5s en Windows)
+        let logContent = '';
+        let spawns = [];
+        const waitDeadline = Date.now() + 2500;
+        while (Date.now() < waitDeadline) {
+            await new Promise((r) => setTimeout(r, 80));
+            logContent = fs.existsSync(spawnLogPath) ? fs.readFileSync(spawnLogPath, 'utf8') : '';
+            spawns = logContent.split('\n').filter((l) => l === 'spawn');
+            if (spawns.length >= 2 && logContent.includes('ai_reply:584121234567@c.us')) {
+                break;
+            }
+        }
         assert.ok(spawns.length >= 2, `El supervisor debe haber reiniciado el worker tras el crash (${spawns.length} spawns)`);
         assert.ok(logContent.includes('ai_reply:584121234567@c.us'), 'El mensaje entrante debe manejarse en el padre y enviarse por IPC al worker');
     } finally {

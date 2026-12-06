@@ -241,8 +241,8 @@ function App() {
   useEffect(() => {
     // Global Shortcuts
     const handleGlobalShortcuts = (e) => {
-      // Manual Lock with Ctrl+L or F1
-      if (((e.ctrlKey && e.key === 'l') || e.key === 'F1') && !isLocked) {
+      // Manual Lock with Ctrl+L (F1 se bloquea nativamente en Electron para evitar ayuda del OS)
+      if ((e.ctrlKey && e.key.toLowerCase() === 'l') && !isLocked) {
         e.preventDefault();
         appLock();
         return;

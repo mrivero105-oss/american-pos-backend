@@ -25,7 +25,9 @@ import {
     CreditCard,
     CheckCheck,
     ShieldCheck,
-    History
+    History,
+    Sparkles,
+    AlertTriangle
 } from 'lucide-react';
 import api from '../services/api';
 import PrinterScanModal from '../components/PrinterScanModal';
@@ -35,6 +37,7 @@ import InvoiceSettlementModal from '../components/InvoiceSettlementModal';
 import ImportedInvoicesDrawer from '../components/ImportedInvoicesDrawer';
 import toast from 'react-hot-toast';
 import { normalizeProductImage } from '../utils/imageProcess';
+import { prepareInvoiceFilesForUpload } from '../utils/invoiceImagePreprocess';
 
 // --- UTILIDADES MATEMÁTICAS DE ALTA PRECISIÓN ---
 
@@ -80,6 +83,18 @@ const computeSalesPriceExact = (bulkPrice, unitsPerBulk, margin, manualPvp = nul
 };
 
 const isItemReadyToSave = (item) => Boolean(item.isNew || (item.approved && item.matchedProduct));
+
+const hasItemAuditAlert = (item) => {
+    if (!item) return false;
+    if (item.auditStatus === 'review') return true;
+    const oldCost = Number(item.matchedProduct?.currentCost ?? item.matchedProduct?.cost ?? 0);
+    if (oldCost > 0) {
+        const unitCost = computeUnitCostExact(item.price, item.quantity);
+        const pct = Math.abs(((unitCost - oldCost) / oldCost) * 100);
+        if (pct >= 35) return true;
+    }
+    return false;
+};
 
 const getLocalDateISO = (d = new Date()) => {
     const year = d.getFullYear();
@@ -240,10 +255,15 @@ const MobileCatalogItemCard = ({
     const unitCost = computeUnitCostExact(item.price, item.quantity);
     const suggestedPvp = computeSalesPriceExact(item.price, item.quantity, item.margin, item.manualPvp);
     const isReady = isItemReadyToSave(item);
+    const oldUnitCost = Number(item.matchedProduct?.currentCost ?? item.matchedProduct?.cost ?? 0);
+    const costDiffPct = oldUnitCost > 0 ? ((unitCost - oldUnitCost) / oldUnitCost) * 100 : 0;
+    const hasCostAnomaly = oldUnitCost > 0 && Math.abs(costDiffPct) >= 35;
 
     return (
         <div className={`p-4 rounded-2xl border transition-all space-y-3 shadow-sm touch-pan-y ${
-            !item.matchedProduct && !item.isNew
+            item.auditStatus === 'review'
+                ? 'bg-rose-500/[0.04] border-rose-500/40'
+                : !item.matchedProduct && !item.isNew
                 ? 'bg-amber-500/[0.04] border-amber-500/30'
                 : isReady
                 ? 'bg-white dark:bg-slate-900 border-emerald-500/30'
@@ -256,6 +276,27 @@ const MobileCatalogItemCard = ({
                         {item.externalName}
                     </span>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                        {item.auditStatus === 'review' && (
+                            <span
+                                className="text-[9px] font-black uppercase px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 flex items-center gap-1"
+                                title={(item.auditNotes || []).join(' · ')}
+                            >
+                                <AlertTriangle size={10} /> Revisar lectura
+                            </span>
+                        )}
+                        {item.auditStatus === 'auto_fixed' && (
+                            <span
+                                className="text-[9px] font-bold uppercase px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/25"
+                                title={(item.auditNotes || []).join(' · ')}
+                            >
+                                Auto-ajustado
+                            </span>
+                        )}
+                        {hasCostAnomaly && (
+                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                                Costo {costDiffPct > 0 ? '+' : ''}{costDiffPct.toFixed(0)}% (revisar Un/Bulto)
+                            </span>
+                        )}
                         {item.isNew ? (
                             <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-md bg-primary-500/10 text-primary-600 dark:text-primary-400 border border-primary-500/20">
                                 Nuevo en Catálogo
@@ -466,13 +507,17 @@ const MobileCatalogItemCard = ({
     );
 };
 
-export default function CatalogImporter() {
+export default function CatalogImporter({ onImportComplete = null } = {}) {
     const [searchParams] = useSearchParams();
     const urlSupplierId = searchParams.get('supplierId') || '';
 
     // Estados de carga y modo de operación
     const [importMode, setImportMode] = useState('INVOICE'); // 'INVOICE' (Factura/Compra) | 'CATALOG' (Solo Costos)
-    const [file, setFile] = useState(null);
+    const [selectedFiles, setSelectedFiles] = useState([]);
+    const file = selectedFiles[0] || null;
+    const [highPrecisionMode, setHighPrecisionMode] = useState(false);
+    const [auditSummary, setAuditSummary] = useState(null);
+    const [onlyAlertsFilter, setOnlyAlertsFilter] = useState(false);
     const [isDragging, setIsDragging] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
     const [items, setItems] = useState([]);
@@ -744,7 +789,12 @@ export default function CatalogImporter() {
         setRateSource(src);
         setImportMode(detectedMode);
         setReferenceNumber(data?.referenceNumber || '');
+        setAuditSummary(data?.auditSummary || null);
+        setOnlyAlertsFilter(false);
         setDocTotals({
+            exempt: data?.docExemptTotal != null ? Number(data.docExemptTotal) : null,
+            taxableBase: data?.docTaxableBase != null ? Number(data.docTaxableBase) : null,
+            discount: data?.docDiscountTotal != null ? Number(data.docDiscountTotal) : null,
             subtotal: data?.docSubtotal != null ? Number(data.docSubtotal) : null,
             tax: data?.docTaxAmount != null ? Number(data.docTaxAmount) : null,
             total: data?.docTotal != null ? Number(data.docTotal) : null
@@ -837,32 +887,48 @@ export default function CatalogImporter() {
                 isNew: false,
                 stock: autoStock,
                 stockManuallyEdited: false,
-                image: null
+                image: null,
+                auditStatus: item.auditStatus || 'ok',
+                auditNotes: Array.isArray(item.auditNotes) ? item.auditNotes : [],
+                lineSubtotalPrinted: item.lineSubtotalPrinted != null ? Number(item.lineSubtotalPrinted) : null,
+                taxMarkerPrinted: item.taxMarkerPrinted || null
             };
         }));
 
         return true;
     };
 
-    const handleReparseCurrentInvoice = async () => {
+    const handleReparseCurrentInvoice = async (opts = {}) => {
+        const forceHighPrecision = Boolean(opts?.highPrecision);
         if (!invoiceUrl) {
             toast.error('No hay ninguna factura digitalizada abierta');
             return;
         }
         setIsLoading(true);
-        const toastId = toast.loading('Extrayendo renglones y precios con Inteligencia Artificial...');
+        const toastId = toast.loading(
+            forceHighPrecision
+                ? 'Re-auditando factura con IA de Alta Precisión (doble verificación contable)...'
+                : 'Extrayendo renglones y precios con Inteligencia Artificial...'
+        );
         try {
             const { data } = await api.post('/products/reparse-invoice', {
                 invoiceUrl,
-                supplierId: selectedSupplierId || null
+                supplierId: selectedSupplierId || null,
+                highPrecision: forceHighPrecision
             }, {
-                timeout: 180000
+                timeout: 240000
             });
 
             const success = applyExtractedCatalogData(data);
             if (success) {
                 const count = Array.isArray(data?.items) ? data.items.length : (Array.isArray(data?.rawItems) ? data.rawItems.length : 0);
-                toast.success(`¡Éxito! ${count} renglones extraídos (Tasa: Bs. ${Number(data?.rate || 1).toFixed(2)})`, { id: toastId });
+                const audit = data?.auditSummary;
+                const auditNote = audit?.status === 'verified'
+                    ? ' · Cuadre exacto ✓'
+                    : audit?.status === 'auto_corrected'
+                    ? ` · Auto-corregido (${audit.passes || 1} pase)`
+                    : (audit?.flaggedLineCount > 0 ? ` · Revisar ${audit.flaggedLineCount} fila(s)` : '');
+                toast.success(`¡Éxito! ${count} renglones extraídos (Tasa: Bs. ${Number(data?.rate || 1).toFixed(2)})${auditNote}`, { id: toastId, duration: 5500 });
                 setShowInvoiceViewer(false);
             } else {
                 toast.error('No se pudieron detectar productos en la factura', { id: toastId });
@@ -1034,14 +1100,17 @@ export default function CatalogImporter() {
 
     // Filtrado O(1) preservando el índice real exacto de cada fila
     const filteredEntries = useMemo(() => {
-        const indexed = items.map((item, realIndex) => ({ item, realIndex }));
+        let indexed = items.map((item, realIndex) => ({ item, realIndex }));
+        if (onlyAlertsFilter) {
+            indexed = indexed.filter(({ item }) => hasItemAuditAlert(item));
+        }
         if (!filterQuery.trim()) return indexed;
         const q = filterQuery.toLowerCase();
         return indexed.filter(({ item }) =>
             item.externalName.toLowerCase().includes(q) ||
             Boolean(item.matchedProduct?.name?.toLowerCase().includes(q))
         );
-    }, [items, filterQuery]);
+    }, [items, filterQuery, onlyAlertsFilter]);
 
     // Cálculos en tiempo real para el Semáforo de Cuadre Fiscal
     const liveSummary = useMemo(() => {
@@ -1080,6 +1149,7 @@ export default function CatalogImporter() {
         const readyCount = items.filter(isItemReadyToSave).length;
         const unapprovedLinkedCount = items.filter(i => i.matchedProduct && !i.approved && !i.isNew).length;
         const unlinkedCount = items.filter(i => !i.matchedProduct && !i.isNew).length;
+        const flaggedRowsCount = items.filter(hasItemAuditAlert).length;
 
         // Comparación con total impreso de factura si existe
         let diffDoc = null;
@@ -1105,6 +1175,7 @@ export default function CatalogImporter() {
             readyCount,
             unapprovedLinkedCount,
             unlinkedCount,
+            flaggedRowsCount,
             diffDoc,
             isReconciled
         };
@@ -1115,51 +1186,79 @@ export default function CatalogImporter() {
     const onDrop = (e) => {
         e.preventDefault();
         setIsDragging(false);
-        if (e.dataTransfer.files?.[0]) handleFile(e.dataTransfer.files[0]);
+        if (e.dataTransfer.files?.length > 0) handleFiles(Array.from(e.dataTransfer.files));
     };
 
-    const handleFile = (selectedFile) => {
+    const handleFiles = (incomingFiles) => {
+        const list = (Array.isArray(incomingFiles) ? incomingFiles : [incomingFiles]).filter(Boolean);
         const validExts = ['pdf', 'png', 'jpg', 'jpeg', 'webp'];
-        const ext = (selectedFile.name.split('.').pop() || '').toLowerCase();
-        if (!validExts.includes(ext) && !selectedFile.type.startsWith('image/')) {
+        const accepted = list.filter((f) => {
+            const ext = (f.name.split('.').pop() || '').toLowerCase();
+            return validExts.includes(ext) || f.type?.startsWith('image/');
+        });
+        if (accepted.length === 0) {
             toast.error('Por favor sube un archivo PDF o Imagen de factura (JPG/PNG/WEBP)');
             return;
         }
-        setFile(selectedFile);
+        if (accepted.length > 6) {
+            toast('Se tomarán las primeras 6 imágenes/páginas de la factura', { icon: 'ℹ️' });
+        }
+        setSelectedFiles(accepted.slice(0, 6));
     };
 
+    const handleFile = (selectedFile) => handleFiles([selectedFile]);
+
     const processFile = async () => {
-        if (!file) return;
+        if (selectedFiles.length === 0) return;
         setIsLoading(true);
-        const formData = new FormData();
-        formData.append('catalog', file);
-        if (selectedSupplierId) formData.append('supplierId', selectedSupplierId);
+        const toastId = toast.loading(
+            highPrecisionMode
+                ? 'Analizando documento en Modo Alta Precisión (IA Frontier + Auditoría Contable)...'
+                : 'Analizando documento y verificando cuadre fiscal con IA...'
+        );
 
         try {
+            const prepared = await prepareInvoiceFilesForUpload(selectedFiles);
+            const formData = new FormData();
+            prepared.files.forEach((f) => formData.append('catalog', f));
+            if (prepared.splitOriginalFirst) {
+                formData.append('splitOriginalFirst', 'true');
+            }
+            if (highPrecisionMode) {
+                formData.append('highPrecision', 'true');
+            }
+            if (selectedSupplierId) formData.append('supplierId', selectedSupplierId);
+
             const { data } = await api.post('/products/import-catalog', formData, {
                 headers: { 'Content-Type': 'multipart/form-data' },
-                timeout: 180000
+                timeout: 240000
             });
 
             const success = applyExtractedCatalogData(data);
             if (!success) {
-                toast.error('No se detectaron renglones de productos en el documento');
+                toast.error('No se detectaron renglones de productos en el documento', { id: toastId });
                 return;
             }
 
             const rawList = Array.isArray(data?.items) ? data.items : (data?.rawItems || []);
             const currency = (data?.currency || 'USD').toUpperCase();
             const rate = Number(data?.rate || 1);
+            const audit = data?.auditSummary;
+            const auditBadge = audit?.status === 'verified'
+                ? ' · Cuadre exacto ✓'
+                : audit?.status === 'auto_corrected'
+                ? ` · Auto-corregido (${audit.passes || 1} pase)`
+                : (audit?.flaggedLineCount > 0 ? ` · Revisar ${audit.flaggedLineCount} fila(s)` : '');
 
             if (currency === 'BS') {
-                toast.success(`Documento en Bolívares: ${rawList.length} renglones (Tasa BCV: Bs. ${rate.toFixed(2)}).`, { duration: 5000 });
+                toast.success(`Documento en Bolívares: ${rawList.length} renglones (Tasa BCV: Bs. ${rate.toFixed(2)})${auditBadge}`, { id: toastId, duration: 5500 });
             } else {
-                toast.success(`${rawList.length} renglones detectados correctamente (USD)`);
+                toast.success(`${rawList.length} renglones detectados (USD)${auditBadge}`, { id: toastId, duration: 5000 });
             }
         } catch (error) {
             console.error('Error processing document:', error);
             const errMsg = error.response?.data?.error || error.message || 'Error al analizar el documento';
-            toast.error(errMsg, { duration: 6000 });
+            toast.error(errMsg, { id: toastId, duration: 6000 });
         } finally {
             setIsLoading(false);
         }
@@ -1497,9 +1596,15 @@ export default function CatalogImporter() {
                 if (Array.isArray(freshSups)) setSuppliers(freshSups);
             } catch (caughtErr) { console.warn('[CatalogImporter] Error en operación auxiliar:', caughtErr?.message || caughtErr); }
 
+            if (typeof onImportComplete === 'function') {
+                try { onImportComplete(resData); } catch { /* noop */ }
+            }
+
             setIsSettlementModalOpen(false);
             setItems([]);
-            setFile(null);
+            setSelectedFiles([]);
+            setAuditSummary(null);
+            setOnlyAlertsFilter(false);
             setInvoiceUrl('');
             setReferenceNumber('');
             setPaymentStatus('paid');
@@ -1607,7 +1712,7 @@ export default function CatalogImporter() {
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={handleReparseCurrentInvoice}
+                                    onClick={() => handleReparseCurrentInvoice({ highPrecision: false })}
                                     disabled={isLoading}
                                     className="flex-1 sm:flex-initial justify-center px-4 py-2.5 sm:py-2 rounded-xl bg-primary-600 hover:bg-primary-700 text-white font-bold text-xs uppercase tracking-wider flex items-center gap-2 shadow-sm cursor-pointer disabled:opacity-50 transition-all active:scale-95"
                                 >
@@ -1663,22 +1768,20 @@ export default function CatalogImporter() {
                                 <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Captura por Dispositivo</h3>
 
                                 <div className="space-y-2">
-                                    {!(typeof window !== 'undefined' && !window.electronAPI && (Boolean(window.Capacitor?.isNativePlatform?.()) || window.location.hash.includes('/mobile') || window.location.pathname.includes('/mobile'))) && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowPrinterModal(true)}
-                                            disabled={isScanningPrinter}
-                                            className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-left transition-all flex items-center gap-3.5 cursor-pointer disabled:opacity-50 group"
-                                        >
-                                            <div className="p-2.5 rounded-lg bg-white dark:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-600 shrink-0 group-hover:text-primary-600 transition-colors">
-                                                {isScanningPrinter ? <Loader2 size={18} className="animate-spin" /> : <Printer size={18} />}
-                                            </div>
-                                            <div className="min-w-0">
-                                                <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">Escanear desde Impresora</h4>
-                                                <p className="text-[11px] text-slate-500 truncate">Captura directa desde escáner USB o Red</p>
-                                            </div>
-                                        </button>
-                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowPrinterModal(true)}
+                                        disabled={isScanningPrinter}
+                                        className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-left transition-all flex items-center gap-3.5 cursor-pointer disabled:opacity-50 group"
+                                    >
+                                        <div className="p-2.5 rounded-lg bg-white dark:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-600 shrink-0 group-hover:text-primary-600 transition-colors">
+                                            {isScanningPrinter ? <Loader2 size={18} className="animate-spin" /> : <Printer size={18} />}
+                                        </div>
+                                        <div className="min-w-0">
+                                            <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">Escanear desde Impresora</h4>
+                                            <p className="text-[11px] text-slate-500 truncate">Captura directa desde escáner USB o Red</p>
+                                        </div>
+                                    </button>
 
                                     <button
                                         type="button"
@@ -1710,18 +1813,34 @@ export default function CatalogImporter() {
                                 }`}
                             >
                                 {file ? (
-                                    <div className="space-y-5 animate-in zoom-in-95 duration-200 relative z-10 max-w-sm">
+                                    <div className="space-y-4 animate-in zoom-in-95 duration-200 relative z-10 max-w-md">
                                         <div className="w-16 h-16 bg-primary-50 dark:bg-primary-950/50 text-primary-600 dark:text-primary-400 rounded-2xl flex items-center justify-center mx-auto border border-primary-200 dark:border-primary-800/60 shadow-xs">
                                             <FileText size={32} />
                                         </div>
                                         <div>
-                                            <p className="text-base font-bold text-slate-900 dark:text-white truncate">{file.name}</p>
-                                            <p className="text-xs font-mono text-slate-500 mt-1">{(file.size / 1024 / 1024).toFixed(2)} MB • Documento listo para procesar</p>
+                                            <p className="text-base font-bold text-slate-900 dark:text-white truncate">
+                                                {selectedFiles.length > 1
+                                                    ? `${selectedFiles.length} fotos/páginas de factura listas`
+                                                    : file.name}
+                                            </p>
+                                            <p className="text-xs font-mono text-slate-500 mt-1">
+                                                {(selectedFiles.reduce((acc, f) => acc + Number(f.size || 0), 0) / 1024 / 1024).toFixed(2)} MB • Auditoría contable automática activa
+                                            </p>
                                         </div>
-                                        <div className="flex gap-2.5 justify-center pt-2">
+                                        <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/50 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 cursor-pointer select-none">
+                                            <input
+                                                type="checkbox"
+                                                checked={highPrecisionMode}
+                                                onChange={(e) => setHighPrecisionMode(e.target.checked)}
+                                                className="rounded border-indigo-400 text-indigo-600 focus:ring-indigo-500"
+                                            />
+                                            <Sparkles size={13} className="shrink-0" />
+                                            <span>Modo Alta Precisión directa (facturas muy largas o borrosas)</span>
+                                        </label>
+                                        <div className="flex gap-2.5 justify-center pt-1">
                                             <button
                                                 type="button"
-                                                onClick={() => setFile(null)}
+                                                onClick={() => setSelectedFiles([])}
                                                 className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-xs hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors border border-slate-200 dark:border-slate-700 cursor-pointer"
                                             >
                                                 Cambiar
@@ -1744,7 +1863,7 @@ export default function CatalogImporter() {
                                         </div>
                                         <div>
                                             <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">Suelta aquí tu Factura o Catálogo</h3>
-                                            <p className="text-xs text-slate-500 mt-1">Arrastra el archivo o haz clic en cualquier parte de este recuadro para explorar</p>
+                                            <p className="text-xs text-slate-500 mt-1">Arrastra 1 PDF o hasta 6 fotos/tramos de una misma factura, o haz clic para explorar</p>
                                         </div>
                                         <div className="flex items-center justify-center gap-2 pt-2 text-[11px] font-mono text-slate-400">
                                             <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">PDF</span>
@@ -1754,8 +1873,9 @@ export default function CatalogImporter() {
                                         </div>
                                         <input
                                             type="file"
+                                            multiple
                                             accept=".pdf,.png,.jpg,.jpeg,.webp"
-                                            onChange={(e) => e.target.files?.[0] && handleFile(e.target.files[0])}
+                                            onChange={(e) => e.target.files?.length > 0 && handleFiles(Array.from(e.target.files))}
                                             className="absolute inset-0 opacity-0 cursor-pointer"
                                         />
                                     </div>
@@ -1774,9 +1894,34 @@ export default function CatalogImporter() {
                                     <CheckCircle2 size={20} />
                                 </div>
                                 <div>
-                                    <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
-                                        {importMode === 'INVOICE' ? 'Revisión y Conciliación de Factura' : 'Actualización de Catálogo de Precios'}
-                                    </h3>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <h3 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                                            {importMode === 'INVOICE' ? 'Revisión y Conciliación de Factura' : 'Actualización de Catálogo de Precios'}
+                                        </h3>
+                                        {auditSummary && (
+                                            <span
+                                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border inline-flex items-center gap-1 ${
+                                                    auditSummary.status === 'verified'
+                                                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                                                        : auditSummary.status === 'auto_corrected'
+                                                        ? 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/30'
+                                                        : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                                                }`}
+                                                title={auditSummary.modelUsed ? `Modelo: ${auditSummary.modelUsed} · Pasadas: ${auditSummary.passes || 1}${auditSummary.usedVectorText ? ' · Texto PDF vectorial' : ''}` : ''}
+                                            >
+                                                {auditSummary.status === 'verified' && <ShieldCheck size={11} />}
+                                                {auditSummary.status === 'auto_corrected' && <Sparkles size={11} />}
+                                                {auditSummary.status === 'needs_review' && <AlertTriangle size={11} />}
+                                                <span>
+                                                    {auditSummary.status === 'verified'
+                                                        ? `Verificado IA${auditSummary.usedVectorText ? ' + PDF' : ''}`
+                                                        : auditSummary.status === 'auto_corrected'
+                                                        ? `Auto-corregido (${auditSummary.passes || 1} pase${(auditSummary.passes || 1) > 1 ? 's' : ''})`
+                                                        : `Revisar ${auditSummary.flaggedLineCount > 0 ? `${auditSummary.flaggedLineCount} fila(s)` : 'cuadre'}`}
+                                                </span>
+                                            </span>
+                                        )}
+                                    </div>
                                     <p className="text-xs text-slate-500 font-medium">
                                         <strong className="text-emerald-600 dark:text-emerald-400">{liveSummary.readyCount}</strong> de <strong>{items.length}</strong> renglones listos para guardar
                                         {detectedSupplierLabel && !selectedSupplierId ? ` • Detectado: ${detectedSupplierLabel}` : ''}
@@ -1787,14 +1932,26 @@ export default function CatalogImporter() {
                             {/* Acciones Principales */}
                             <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto justify-end">
                                 {invoiceUrl && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowInvoiceViewer(true)}
-                                        className="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/50 font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
-                                    >
-                                        <Eye size={14} />
-                                        <span>Ver Documento</span>
-                                    </button>
+                                    <>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleReparseCurrentInvoice({ highPrecision: true })}
+                                            disabled={isLoading}
+                                            className="px-3 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/40 dark:hover:bg-purple-900/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800/50 font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                                            title="Vuelve a auditar la factura digitalizada con el modelo IA Frontier en resolución ultra alta"
+                                        >
+                                            {isLoading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                                            <span>Re-auditar IA Pro</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowInvoiceViewer(true)}
+                                            className="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/50 font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
+                                        >
+                                            <Eye size={14} />
+                                            <span>Ver Documento</span>
+                                        </button>
+                                    </>
                                 )}
                                 <button
                                     type="button"
@@ -1807,7 +1964,11 @@ export default function CatalogImporter() {
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => setItems([])}
+                                    onClick={() => {
+                                        setItems([]);
+                                        setAuditSummary(null);
+                                        setOnlyAlertsFilter(false);
+                                    }}
                                     className="px-3.5 py-2 rounded-xl text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 bg-slate-50 dark:bg-slate-800/60 font-semibold text-xs transition-colors border border-slate-200 dark:border-slate-800 cursor-pointer shrink-0"
                                 >
                                     Descartar
@@ -1829,6 +1990,16 @@ export default function CatalogImporter() {
                                 </button>
                             </div>
                         </div>
+
+                        {auditSummary?.autoAdjustments?.length > 0 && (
+                            <div className="px-3.5 py-2 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-800/40 text-[11px] text-indigo-800 dark:text-indigo-200 flex items-start gap-2">
+                                <Sparkles size={14} className="text-indigo-500 shrink-0 mt-0.5" />
+                                <div className="space-y-0.5">
+                                    <span className="font-bold">Ajuste contable automático aplicado: </span>
+                                    <span>{auditSummary.autoAdjustments.join(' · ')}</span>
+                                </div>
+                            </div>
+                        )}
 
                         {/* Fila de Controles Fiscales y Contables */}
                         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
@@ -1989,6 +2160,22 @@ export default function CatalogImporter() {
                                         <span>Crear Sin Vínculo ({liveSummary.unlinkedCount})</span>
                                     </button>
                                 )}
+
+                                {liveSummary.flaggedRowsCount > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setOnlyAlertsFilter((prev) => !prev)}
+                                        className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                            onlyAlertsFilter
+                                                ? 'bg-rose-600 text-white border-rose-500 shadow-xs'
+                                                : 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                                        }`}
+                                        title="Filtra únicamente los renglones con descuadre de subtotal o variación anómala de costo"
+                                    >
+                                        <AlertTriangle size={13} />
+                                        <span>{onlyAlertsFilter ? 'Mostrando Alertas' : `Solo Alertas (${liveSummary.flaggedRowsCount})`}</span>
+                                    </button>
+                                )}
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2.5">
@@ -2122,13 +2309,20 @@ export default function CatalogImporter() {
                                     const suggestedPvp = computeSalesPriceExact(item.price, item.quantity, item.margin, item.manualPvp);
                                     const oldUnitCost = Number(item.matchedProduct?.currentCost ?? item.matchedProduct?.cost ?? 0);
                                     const costDiffPct = oldUnitCost > 0 ? ((unitCost - oldUnitCost) / oldUnitCost) * 100 : 0;
+                                    const hasCostAnomaly = oldUnitCost > 0 && Math.abs(costDiffPct) >= 35;
                                     const isReady = isItemReadyToSave(item);
 
                                     return (
                                         <div
                                             key={item._rowId}
                                             className={`flex items-center px-3 py-3 transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/60 ${
-                                                !item.matchedProduct && !item.isNew ? 'bg-amber-50/40 dark:bg-amber-500/[0.03]' : ''
+                                                item.auditStatus === 'review'
+                                                    ? 'bg-rose-50/70 dark:bg-rose-500/[0.06] border-l-4 border-l-rose-500'
+                                                    : hasCostAnomaly
+                                                    ? 'bg-amber-50/50 dark:bg-amber-500/[0.04] border-l-4 border-l-amber-400'
+                                                    : !item.matchedProduct && !item.isNew
+                                                    ? 'bg-amber-50/40 dark:bg-amber-500/[0.03]'
+                                                    : ''
                                             }`}
                                         >
                                             {/* Nombre Externo */}
@@ -2136,8 +2330,39 @@ export default function CatalogImporter() {
                                                 <span className="text-[11px] font-black text-slate-800 dark:text-white uppercase whitespace-normal block leading-tight">
                                                     {item.externalName}
                                                 </span>
-                                                {item.barcode && (
-                                                    <span className="text-[9px] font-mono text-slate-400 block mt-0.5">{item.barcode}</span>
+                                                <div className="flex flex-wrap items-center gap-1 mt-1">
+                                                    {item.barcode && (
+                                                        <span className="text-[9px] font-mono text-slate-400">{item.barcode}</span>
+                                                    )}
+                                                    {item.auditStatus === 'review' && (
+                                                        <span
+                                                            className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 inline-flex items-center gap-0.5"
+                                                            title={(item.auditNotes || []).join(' · ')}
+                                                        >
+                                                            <AlertTriangle size={9} /> Revisar
+                                                        </span>
+                                                    )}
+                                                    {item.auditStatus === 'auto_fixed' && (
+                                                        <span
+                                                            className="text-[8px] font-bold uppercase px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25"
+                                                            title={(item.auditNotes || []).join(' · ')}
+                                                        >
+                                                            Auto-ajustado
+                                                        </span>
+                                                    )}
+                                                    {hasCostAnomaly && (
+                                                        <span
+                                                            className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30"
+                                                            title={`Costo unitario difiere ${costDiffPct > 0 ? '+' : ''}${costDiffPct.toFixed(1)}% vs tu inventario ($${formatSmartUsd(oldUnitCost)}). Verifica Un/Bulto.`}
+                                                        >
+                                                            Rev. Un/Bulto
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                {item.auditStatus === 'review' && item.auditNotes?.[0] && (
+                                                    <span className="text-[9px] font-semibold text-rose-600 dark:text-rose-400 block mt-0.5 leading-tight">
+                                                        {item.auditNotes[0]}
+                                                    </span>
                                                 )}
                                             </div>
 
@@ -2589,7 +2814,9 @@ export default function CatalogImporter() {
             <CameraScanModal
                 isOpen={showCameraModal}
                 onClose={() => setShowCameraModal(false)}
+                allowMultiCapture={true}
                 onCapture={(capturedFile) => handleFile(capturedFile)}
+                onCaptureMultiple={(capturedFiles) => handleFiles(capturedFiles)}
             />
 
             {/* Modal Visor de Factura Real */}

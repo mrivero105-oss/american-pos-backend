@@ -4,6 +4,7 @@ import {
   RefreshCw,
   Wallet,
   FileText,
+  FileSpreadsheet,
   Box,
   Users,
   TrendingUp,
@@ -16,6 +17,7 @@ export const MOBILE_MODULE_PERMISSIONS = {
   sales: 'canViewSalesHistory',
   customers: 'canManageCustomers',
   inventory: 'canManageInventory',
+  importer: 'canImportCatalog',
   expenses: 'canManageExpenses',
   'owner-dashboard': 'canViewReports',
   bi: 'canAccessBI',
@@ -37,6 +39,7 @@ export function buildMobileNavSections(hasPermission) {
       title: 'Gestión Móvil',
       items: [
         { id: 'inventory', moduleId: 'inventory', label: 'Inventario', icon: Box, desc: 'Productos, precios y conteo', permission: 'canManageInventory' },
+        { id: 'importer', moduleId: 'importer', label: 'Importar Factura', icon: FileSpreadsheet, desc: 'Impresora, cámara, PDF e IA', permission: 'canImportCatalog' },
         { id: 'customers', moduleId: 'customers', label: 'Clientes', icon: Users, desc: 'Directorio y saldos', permission: 'canManageCustomers' },
         { id: 'expenses', moduleId: 'expenses', label: 'Gastos', icon: Banknote, desc: 'Caja chica y egresos', permission: 'canManageExpenses' }
       ]

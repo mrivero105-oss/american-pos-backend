@@ -105,6 +105,7 @@ const apiMajor = Number(process.env.ISAAC_API_MAJOR || 2) || 2;
 const rawChannel = String(process.env.OTA_CHANNEL || 'stable').trim().toLowerCase();
 const otaChannel = rawChannel === 'canary' ? 'canary' : 'stable';
 const manifestFileName = otaChannel === 'canary' ? 'version-canary.json' : 'version.json';
+const zipFileName = otaChannel === 'canary' ? 'dist-canary.zip' : 'dist.zip';
 
 // 3. Firma digital RSA-SHA256 obligatoria (v1 retrocompatible + contrato v2 con minApkVersionCode/apiMajor/channel)
 const defaultLocalKeyPath = path.join(os.homedir(), '.isaac-pos-secrets', 'ota_signing_private.pem');
@@ -133,7 +134,7 @@ if (otaPrivKeyPem) {
 const versionPayload = {
   version: fullVersion,
   buildTime: buildTimeIso,
-  bundleUrl: '/dist.zip',
+  bundleUrl: `/${zipFileName}`,
   checksum,
   minApkVersionCode,
   apiMajor,
@@ -165,7 +166,7 @@ for (const targetDir of targetDirs) {
     } catch (_) {}
   }
   if (fs.existsSync(targetDir)) {
-    fs.writeFileSync(path.join(targetDir, 'dist.zip'), zipBuffer);
+    fs.writeFileSync(path.join(targetDir, zipFileName), zipBuffer);
     fs.writeFileSync(path.join(targetDir, manifestFileName), JSON.stringify(versionPayload, null, 2), 'utf8');
     if (manifestFileName === 'version.json') {
       // Mantener copia de versión estable
@@ -179,7 +180,7 @@ for (const targetDir of targetDirs) {
         fs.copyFileSync(backendIndexHtml, path.join(targetDir, 'index.html'));
       } catch (_) {}
     }
-    console.log(`[MOBILE OTA SYNC] Actualizado dist.zip + version.json + APK en: ${targetDir}`);
+    console.log(`[MOBILE OTA SYNC] Actualizado ${zipFileName} + ${manifestFileName} + APK en: ${targetDir}`);
   }
 }
 
@@ -201,9 +202,9 @@ for (const targetDir of targetDirs) {
   }
 
   try {
-    console.log('[MOBILE OTA SYNC] ☁️ Publicando dist.zip y version.json en Supabase Storage (Internet 24/7)...');
+    console.log(`[MOBILE OTA SYNC] ☁️ Publicando ${zipFileName} y ${manifestFileName} en Supabase Storage (Internet 24/7)...`);
 
-    const zipUploadRes = await fetch(`${supabaseUrl}/storage/v1/object/app-updates/dist.zip`, {
+    const zipUploadRes = await fetch(`${supabaseUrl}/storage/v1/object/app-updates/${zipFileName}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${supabaseKey}`,
@@ -214,12 +215,12 @@ for (const targetDir of targetDirs) {
       body: zipBuffer
     });
     if (!zipUploadRes.ok) {
-      throw new Error(`HTTP ${zipUploadRes.status} subiendo dist.zip: ${await zipUploadRes.text()}`);
+      throw new Error(`HTTP ${zipUploadRes.status} subiendo ${zipFileName}: ${await zipUploadRes.text()}`);
     }
 
     const cloudVersionPayload = {
       ...versionPayload,
-      bundleUrl: `${supabaseUrl}/storage/v1/object/public/app-updates/dist.zip`
+      bundleUrl: `${supabaseUrl}/storage/v1/object/public/app-updates/${zipFileName}`
     };
     const verUploadRes = await fetch(`${supabaseUrl}/storage/v1/object/app-updates/${manifestFileName}`, {
       method: 'POST',

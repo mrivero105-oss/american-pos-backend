@@ -88,6 +88,7 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
     private final NativeHardwareUtils.BurstScanGate burstGate =
             new NativeHardwareUtils.BurstScanGate(NativeHardwareUtils.DEFAULT_BURST_COOLDOWN_MS);
     private final AtomicBoolean closing = new AtomicBoolean(false);
+    private final AtomicBoolean scanLocked = new AtomicBoolean(false);
     private final ArrayList<String> scannedCodes = new ArrayList<>();
 
     private boolean burstMode = false;
@@ -204,7 +205,7 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
 
     @OptIn(markerClass = ExperimentalGetImage.class)
     private void analyzeImageProxy(ImageProxy imageProxy) {
-        if (closing.get()) {
+        if (closing.get() || scanLocked.get()) {
             imageProxy.close();
             return;
         }
@@ -218,7 +219,7 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
         barcodeScanner.process(inputImage)
                 .addOnSuccessListener(barcodes -> {
                     consecutiveMlKitErrors = 0;
-                    if (closing.get() || barcodes == null || barcodes.isEmpty()) return;
+                    if (closing.get() || scanLocked.get() || barcodes == null || barcodes.isEmpty()) return;
                     for (Barcode barcode : barcodes) {
                         String rawValue = barcode.getRawValue();
                         String accepted = burstGate.acceptOrNull(rawValue, System.currentTimeMillis());
@@ -243,7 +244,7 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
     }
 
     private void onCodeAccepted(String code, int format) {
-        if (closing.get()) return;
+        if (closing.get() || scanLocked.get()) return;
         scannedCodes.add(code);
         int total = scannedCodes.size();
 
@@ -264,8 +265,9 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
         }
 
         if (!burstMode || "ASSIGN".equalsIgnoreCase(targetMode)) {
-            closing.set(true);
-            mainHandler.postDelayed(() -> finishWithResult(false, null), 180L);
+            if (scanLocked.compareAndSet(false, true)) {
+                mainHandler.postDelayed(() -> finishWithResult(false, null), 180L);
+            }
         }
     }
 
@@ -328,6 +330,7 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        scanLocked.set(true);
         closing.set(true);
         mainHandler.removeCallbacksAndMessages(null);
         try {

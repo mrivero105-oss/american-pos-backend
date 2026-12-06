@@ -36,16 +36,32 @@ class PDFService {
     }
 
     /**
-     * Extrae estructura contable desde un PDF o imagen de factura/catálogo.
-     * @param {string} filePath Ruta al archivo PDF o Imagen.
+     * Extrae estructura contable desde uno o varios archivos PDF o imagen de factura/catálogo.
+     * @param {string|string[]} filePathOrPaths Ruta o arreglo de rutas (multi-página / tramos).
+     * @param {object} [options] Opciones: { highPrecision?: boolean }
      */
-    static async parseCatalog(filePath) {
-        try {
-            await fs.promises.access(filePath, fs.constants.F_OK);
-        } catch (e) {
-            throw new Error(`El archivo no se encontró en la ruta: ${filePath}`);
+    static async parseCatalog(filePathOrPaths, options = {}) {
+        const paths = Array.isArray(filePathOrPaths) ? filePathOrPaths.filter(Boolean) : [filePathOrPaths];
+        if (paths.length === 0) {
+            throw new Error('No se proporcionó ningún archivo para analizar.');
         }
 
+        for (const p of paths) {
+            try {
+                await fs.promises.access(p, fs.constants.F_OK);
+            } catch (_e) {
+                throw new Error(`El archivo no se encontró en la ruta: ${p}`);
+            }
+        }
+
+        // Flujo multi-imagen / multi-página (ej. varias fotos o franjas de un ticket largo)
+        if (paths.length > 1) {
+            console.log(`[PDFService] Lote multi-imagen detectado (${paths.length} archivos). Procesando en conjunto con motor multimodal de alta precisión...`);
+            const buffers = await Promise.all(paths.map((p) => fs.promises.readFile(p)));
+            return await this._fallbackToAI(buffers, options);
+        }
+
+        const filePath = paths[0];
         let dataBuffer = await fs.promises.readFile(filePath);
 
         // Si el archivo es una imagen directa (JPG/PNG/WEBP) obtenida desde escáner o cámara
@@ -53,7 +69,7 @@ class PDFService {
         const asciiHeader = dataBuffer.slice(0, 4).toString('ascii');
         if (hexHeader.startsWith('ffd8ff') || hexHeader.startsWith('89504e47') || asciiHeader.toLowerCase().startsWith('riff')) {
             console.log('[PDFService] Archivo de imagen detectado. Procesando directamente con Visión de IA Multimodal...');
-            return await this._fallbackToAI(dataBuffer);
+            return await this._fallbackToAI(dataBuffer, options);
         }
 
         let parser = null;
@@ -66,10 +82,13 @@ class PDFService {
             const groupedText = result && typeof result.text === 'string' ? result.text : '';
             const looksLikeFiscalInvoice = /\b(FACTURA|SENIAT|BASE\s+IMPONIBLE|NRO\.?\s*CONTROL|NOTA\s+DE\s+ENTREGA)\b/i.test(groupedText);
 
-            if (looksLikeFiscalInvoice && dataBuffer.length <= 15 * 1024 * 1024 && getAIService().initialized) {
+            if ((options.highPrecision || looksLikeFiscalInvoice) && dataBuffer.length <= 15 * 1024 * 1024 && getAIService().initialized) {
                 try {
-                    console.log('[PDFService] Documento fiscal detectado en PDF. Aplicando motor multimodal de alta precisión...');
-                    const aiInvoice = await this._fallbackToAI(dataBuffer);
+                    console.log(`[PDFService] Documento fiscal/alta precisión detectado en PDF (textoVectorial=${groupedText.trim().length} chars). Aplicando motor híbrido texto+visión...`);
+                    const aiInvoice = await this._fallbackToAI(dataBuffer, {
+                        ...options,
+                        extractedText: groupedText
+                    });
                     if (aiInvoice && Array.isArray(aiInvoice.items) && aiInvoice.items.length > 0) {
                         return aiInvoice;
                     }
@@ -95,7 +114,10 @@ class PDFService {
             if (extractedItems.length < 2) {
                 console.log(`[PDF] Extracción de texto insuficiente (${extractedItems.length} items). Activando Visión Artificial con IA...`);
                 try {
-                    const aiItems = await this._fallbackToAI(dataBuffer);
+                    const aiItems = await this._fallbackToAI(dataBuffer, {
+                        ...options,
+                        extractedText: groupedText
+                    });
                     if (aiItems) return aiItems;
                 } catch (aiErr) {
                     console.warn(`[PDF] Fallback de IA no completó: ${aiErr.message}`);
@@ -111,7 +133,7 @@ class PDFService {
         } catch (error) {
             console.error('CRITICAL PDF PARSE ERROR:', error);
             try {
-                return await this._fallbackToAI(dataBuffer);
+                return await this._fallbackToAI(dataBuffer, options);
             } catch (aiError) {
                 throw new Error(aiError.message || `Fallo técnico al leer el PDF: ${error.message}`);
             }
@@ -343,9 +365,9 @@ class PDFService {
     /**
      * Fallback multimodal por IA para imágenes, escaneos o facturas complejas.
      */
-    static async _fallbackToAI(buffer) {
+    static async _fallbackToAI(bufferOrBuffers, options = {}) {
         try {
-            return await getAIService().analyzeInvoicePDF(buffer);
+            return await getAIService().analyzeInvoicePDF(bufferOrBuffers, options);
         } catch (error) {
             console.error('[PDF] Fallo en fallback de IA:', error.message);
             throw error;

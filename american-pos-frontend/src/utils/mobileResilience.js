@@ -105,6 +105,10 @@ const TENANT_LOCALSTORAGE_KEYS = [
   'pos_payment_methods',
   'pos_mobile_current_shift',
   'pos_mobile_sync_alerts_v1',
+  'pos_mobile_products_last_sync',
+  'isaac_mobile_active_cart_v1',
+  'isaac_pos_mobile_expenses',
+  'isaac_pos_last_tenant_key',
   'isaac_pos_cached_cashiers',
   'isaac_pos_offline_verifiers',
   'isaac_pos_last_online_auth_at',
@@ -119,6 +123,8 @@ const UNIFIED_DB_STORES_TO_CLEAR = [
   'categories',
   'customers',
   'suppliers',
+  'promotions',
+  'variants',
   'expenses',
   'cashShifts',
   'metadata',
@@ -155,7 +161,7 @@ export async function resetLocalTenantWorkspace({ force = false, keepAuthToken =
   }
 
   // Limpiar tablas de Dexie/localDb si son independientes en modo navegador
-  const localTables = ['products', 'customers', 'sales', 'expenses', 'suppliers', 'cashShifts'];
+  const localTables = ['products', 'customers', 'sales', 'expenses', 'suppliers', 'cashShifts', 'variants'];
   for (const tbl of localTables) {
     try {
       if (localDb && localDb[tbl] && typeof localDb[tbl].clear === 'function') {

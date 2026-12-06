@@ -23,7 +23,7 @@ const COUNTRIES = COUNTRY_LIST.map((cfg) => ({
 /**
  * Banderas SVG inline 100% offline para evitar que Windows renderice emojis de bandera como texto plano ("VE", "EC", etc.).
  */
-function CountryFlag({ code, className = 'w-6 h-4' }) {
+export function CountryFlag({ code, className = 'w-6 h-4' }) {
     const baseCls = `${className} rounded-[3px] shadow-xs ring-1 ring-black/10 dark:ring-white/15 shrink-0`;
     switch (code) {
         case 'VE':

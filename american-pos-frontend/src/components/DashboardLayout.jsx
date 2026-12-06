@@ -15,12 +15,14 @@ import useSidebarSmartScroll from '../hooks/useSidebarSmartScroll';
 import { usePos } from '../hooks/PosContext';
 import {
     formatStock,
+    getRegionConfig,
     isDualCurrencyMode,
     isSingleCurrencyCountry,
     isUsdOnlyMode,
     fetchBusinessSettingsCached,
     fetchCurrentShiftCached
 } from '../utils/format';
+import { CountryFlag } from './settings/RegionSettings';
 import CloudSyncIndicator from './CloudSyncIndicator';
 import WhatsappBotIndicator from './WhatsappBotIndicator';
 import UpdateAlertBadge from './common/UpdateAlertBadge';
@@ -1101,14 +1103,16 @@ export default function DashboardLayout() {
                                             })()}
                                         </div>
                                     )}
+                                </div>
 
-                                    {/* User Avatar Menu Trigger */}
-                                    <div className="relative shrink-0">
-                                        <button
-                                            onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
-                                            className="h-9 flex items-center gap-2 pl-1 pr-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/80 rounded-xl transition-all cursor-pointer border border-slate-200/90 dark:border-slate-800 shadow-xs shrink-0 select-none group"
-                                            title={user?.name || user?.username || 'Usuario'}
-                                        >
+                                {/* Capsule 3: User Avatar Menu Trigger */}
+                                <div className="relative shrink-0">
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
+                                        className="h-9 flex items-center gap-2 pl-1 pr-2.5 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/80 rounded-xl transition-all cursor-pointer border border-slate-200/90 dark:border-slate-800 shadow-xs shrink-0 select-none group"
+                                        title={user?.name || user?.username || 'Usuario'}
+                                    >
                                             {/* Avatar Squircle con fondo oscuro sólido y contraste perfecto */}
                                             <div className="w-7 h-7 rounded-lg bg-slate-900 dark:bg-slate-800 flex items-center justify-center text-white font-black text-xs shadow-xs shrink-0 ring-1 ring-black/10 dark:ring-white/10">
                                                 {(user?.name || user?.username || 'U').charAt(0).toUpperCase()}
@@ -1158,18 +1162,15 @@ export default function DashboardLayout() {
                                                                 </span>
                                                                 <span className="text-slate-300 dark:text-slate-600">·</span>
                                                                 <span className="inline-flex items-center gap-1.5 font-bold text-[10px] text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                                                                    <svg className="w-3.5 h-2.5 rounded-[2px] shadow-xs shrink-0 overflow-hidden border border-black/15" viewBox="0 0 900 600">
-                                                                        <rect width="900" height="200" fill="#FCE300" />
-                                                                        <rect y="200" width="900" height="200" fill="#003DA5" />
-                                                                        <rect y="400" width="900" height="200" fill="#EF3340" />
-                                                                        <g fill="#FFFFFF" transform="translate(450, 350)">
-                                                                            {[-70, -50, -30, -10, 10, 30, 50, 70].map((deg, i) => {
-                                                                                const a = (deg - 90) * (Math.PI / 180);
-                                                                                return <circle key={i} cx={Math.round(100 * Math.cos(a))} cy={Math.round(100 * Math.sin(a))} r="11" />;
-                                                                            })}
-                                                                        </g>
-                                                                    </svg>
-                                                                    <span>{String(country || 'VENEZUELA').toUpperCase()}</span>
+                                                                    {(() => {
+                                                                        const activeRegion = getRegionConfig(businessSettings?.country || country);
+                                                                        return (
+                                                                            <>
+                                                                                <CountryFlag code={activeRegion.code} className="w-3.5 h-2.5" />
+                                                                                <span>{String(activeRegion.name || country || 'VENEZUELA').toUpperCase()}</span>
+                                                                            </>
+                                                                        );
+                                                                    })()}
                                                                 </span>
                                                             </div>
                                                         </div>
@@ -1225,7 +1226,6 @@ export default function DashboardLayout() {
                                             </>,
                                             document.body
                                         )}
-                                    </div>
                                 </div>
                             </div>
                         </div>

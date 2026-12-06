@@ -528,6 +528,11 @@ public class PosNativeHardwarePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void sqliteCommitStagedReplace(PluginCall call) {
+        sqliteManager.commitStagedReplace(call);
+    }
+
+    @PluginMethod
     public void discoverLanServersUdp(PluginCall call) {
         networkManager.discoverLanServersUdp(call);
     }

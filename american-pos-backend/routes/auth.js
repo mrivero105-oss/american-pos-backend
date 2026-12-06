@@ -546,6 +546,10 @@ router.post('/change-pin', require('../middleware/auth').verifyToken, validate(c
             invalidateUserAuthCache(req.user.id);
         } catch (cErr) {}
         try {
+            const SupabaseSyncService = require('../services/SupabaseSyncService');
+            SupabaseSyncService.queueUser(user).catch(() => {});
+        } catch (_syncUserErr) {}
+        try {
             const io = req.app?.get?.('io');
             disconnectUserSockets(io, user.id, 'Tu PIN o contraseña fue actualizado. Inicia sesión nuevamente.');
         } catch (_sockErr) {}

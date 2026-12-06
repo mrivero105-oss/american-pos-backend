@@ -38,12 +38,30 @@ Write-Host "`n>>> [4/5] Generando Instalador Windows 10 / 11 (Moderno - Electron
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$rootDir\compilar_instalador_moderno_win10_11.ps1"
 if ($LASTEXITCODE -ne 0) { throw "compilar_instalador_moderno_win10_11 fallo con codigo $LASTEXITCODE" }
 
-# 5. Sincronizar app.asar hacia instalacion local
-Write-Host "`n>>> [5/5] Sincronizando paquete app.asar a instalacion local..." -ForegroundColor Yellow
-$localInstallDir = "$env:LOCALAPPDATA\Programs\Isaac POS Ultra\resources"
+# 5. Sincronizar paquete Electron + app.asar integro hacia instalacion local (compatible con EmbeddedAsarIntegrityValidation)
+Write-Host "`n>>> [5/5] Sincronizando paquete Electron a instalacion local..." -ForegroundColor Yellow
+$localRootDir = "$env:LOCALAPPDATA\Programs\Isaac POS Ultra"
+$localInstallDir = "$localRootDir\resources"
+$sourceAppFiles = "$rootDir\build_ultra\app_files"
 if (Test-Path $localInstallDir) {
-    Copy-Item "$rootDir\build_ultra\app_files\resources\app.asar" "$localInstallDir\app.asar" -Force -ErrorAction SilentlyContinue
-    Write-Host "OK: app.asar sincronizado a $localInstallDir." -ForegroundColor Green
+    $runningLocal = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -and $_.Path.StartsWith($localRootDir, [System.StringComparison]::OrdinalIgnoreCase)
+    }
+    if ($runningLocal) {
+        Write-Warning "Isaac POS Ultra esta en ejecucion en $localRootDir. Cierra la app y ejecuta el instalador para actualizar sin corromper la integridad ASAR."
+    } else {
+        Get-ChildItem -Path $sourceAppFiles -Filter "*.exe" -File | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path $localRootDir $_.Name) -Force
+        }
+        Copy-Item "$sourceAppFiles\resources\app.asar" "$localInstallDir\app.asar" -Force
+        if (Test-Path "$sourceAppFiles\resources\app.asar.unpacked") {
+            if (Test-Path "$localInstallDir\app.asar.unpacked") {
+                Remove-Item "$localInstallDir\app.asar.unpacked" -Recurse -Force
+            }
+            Copy-Item "$sourceAppFiles\resources\app.asar.unpacked" "$localInstallDir\app.asar.unpacked" -Recurse -Force
+        }
+        Write-Host "OK: Ejecutable y app.asar sincronizados integramente en $localRootDir." -ForegroundColor Green
+    }
 }
 
 Write-Host "`n==========================================================" -ForegroundColor Green

@@ -130,21 +130,6 @@ export default function SupervisorAuthModal({
     return () => { isMounted = false; };
   }, [isOpen, currentUser]);
 
-  // Blindaje anti-captura (FLAG_SECURE) mientras el modal de PIN de supervisor está abierto
-  useEffect(() => {
-    const plugin = typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.()
-      ? window.Capacitor?.Plugins?.PosNativeHardware
-      : null;
-    if (!plugin?.setScreenSecure) return undefined;
-    if (isOpen) {
-      plugin.setScreenSecure({ secure: true }).catch(() => {});
-      return () => {
-        plugin.setScreenSecure({ secure: false }).catch(() => {});
-      };
-    }
-    return undefined;
-  }, [isOpen]);
-
   // Ejecución segura de verificación en servidor con SHA-256 (PIN obligatorio)
   const executeAuthorization = useCallback(async (candidatePin) => {
     if (!selectedSupervisorId) {

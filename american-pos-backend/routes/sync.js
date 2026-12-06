@@ -209,6 +209,19 @@ router.get('/cloud-schema-sql', requirePermission('canManageSettings'), (_req, r
     }
 });
 
+/**
+ * POST /cloud-full-sync - Ejecuta un volcado completo (productos, clientes, ventas, cierres y usuarios) hacia Supabase Cloud.
+ */
+router.post('/cloud-full-sync', requirePermission('canManageSettings'), async (_req, res) => {
+    try {
+        const result = await SupabaseSyncService.syncFullSnapshot({ force: true });
+        return res.json(result);
+    } catch (error) {
+        console.error('Cloud full sync error:', error);
+        return res.status(500).json({ success: false, error: error?.message || 'Error en sincronización completa a la nube' });
+    }
+});
+
 const syncController = require('../controllers/syncController');
 
 router.post('/offline-sales', syncController.syncOfflineSales);

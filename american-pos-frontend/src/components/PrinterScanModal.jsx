@@ -14,7 +14,7 @@ export default function PrinterScanModal({ isOpen, onClose, onScan, isScanning }
     const fetchScanners = async () => {
         setIsLoadingDevices(true);
         try {
-            const { data } = await api.get('/products/scanners', { timeout: 5000 });
+            const { data } = await api.get('/products/scanners', { timeout: 12000 });
             const list = data?.scanners || [];
             setScanners(list);
 

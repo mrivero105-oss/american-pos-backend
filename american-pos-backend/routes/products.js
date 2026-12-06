@@ -107,10 +107,24 @@ router.get('/categories', async (req, res) => {
 
 const ScannerService = require('../services/ScannerService');
 
+// Middleware para autorizar escaneo/importación de facturas (Dueño, Admin, Supervisor o con permisos)
+const canImportCatalog = (req, res, next) => {
+    if (!req.user) return res.status(401).json({ error: 'No autorizado' });
+    const role = (req.user.role || '').toLowerCase();
+    const permissions = req.user.permissions || {};
+    if (['admin', 'superadmin', 'owner', 'dueño', 'supervisor'].includes(role) || 
+        permissions.canImportCatalog === true ||
+        permissions.canCreateProducts === true || 
+        permissions.canManageInventory === true) {
+        return next();
+    }
+    return res.status(403).json({ error: 'Acceso denegado: Se requieren permisos para escanear e importar facturas' });
+};
+
 /**
  * GET /scanners - Enumerate connected WIA scanner devices and multifunction printers
  */
-router.get('/scanners', isAdmin, async (req, res) => {
+router.get('/scanners', canImportCatalog, async (req, res) => {
     try {
         const scanners = await ScannerService.listScanners();
         res.json({ scanners });
@@ -129,19 +143,6 @@ router.get('/scanners', isAdmin, async (req, res) => {
         });
     }
 });
-
-// Middleware para autorizar escaneo/importación de facturas (Dueño, Admin, Supervisor o con permisos)
-const canImportCatalog = (req, res, next) => {
-    if (!req.user) return res.status(401).json({ error: 'No autorizado' });
-    const role = (req.user.role || '').toLowerCase();
-    const permissions = req.user.permissions || {};
-    if (['admin', 'superadmin', 'owner', 'dueño', 'supervisor'].includes(role) || 
-        permissions.canCreateProducts === true || 
-        permissions.canManageInventory === true) {
-        return next();
-    }
-    return res.status(403).json({ error: 'Acceso denegado: Se requieren permisos para escanear e importar facturas' });
-};
 
 /**
  * POST /scan-from-printer - Acquire scanned invoice directly from connected scanner/printer via Windows WIA or eSCL
@@ -213,9 +214,13 @@ router.post('/scan-from-printer', canImportCatalog, async (req, res) => {
             referenceNumber: processed?.referenceNumber || extractedData?.referenceNumber || null,
             detectedSupplierId: processed?.detectedSupplierId || null,
             detectedSupplierName: processed?.detectedSupplierName || extractedData?.supplierName || null,
+            docExemptTotal: processed?.docExemptTotal ?? extractedData?.docExemptTotal ?? null,
+            docTaxableBase: processed?.docTaxableBase ?? extractedData?.docTaxableBase ?? null,
+            docDiscountTotal: processed?.docDiscountTotal ?? extractedData?.docDiscountTotal ?? null,
             docSubtotal: processed?.docSubtotal ?? extractedData?.docSubtotal ?? null,
             docTaxAmount: processed?.docTaxAmount ?? extractedData?.docTaxAmount ?? null,
-            docTotal: processed?.docTotal ?? extractedData?.docTotal ?? null
+            docTotal: processed?.docTotal ?? extractedData?.docTotal ?? null,
+            auditSummary: processed?.auditSummary ?? extractedData?.auditSummary ?? null
         });
     } catch (err) {
         console.error('[SCANNER ROUTE] Error procesando imagen escaneada:', err);
@@ -1112,43 +1117,64 @@ const buildCatalogImportResponse = (invoiceUrl, extractedData, processed) => {
         referenceNumber: processed?.referenceNumber || extractedData?.referenceNumber || null,
         detectedSupplierId: processed?.detectedSupplierId || null,
         detectedSupplierName: processed?.detectedSupplierName || extractedData?.supplierName || null,
+        docExemptTotal: processed?.docExemptTotal ?? extractedData?.docExemptTotal ?? null,
+        docTaxableBase: processed?.docTaxableBase ?? extractedData?.docTaxableBase ?? null,
+        docDiscountTotal: processed?.docDiscountTotal ?? extractedData?.docDiscountTotal ?? null,
         docSubtotal: processed?.docSubtotal ?? extractedData?.docSubtotal ?? null,
         docTaxAmount: processed?.docTaxAmount ?? extractedData?.docTaxAmount ?? null,
-        docTotal: processed?.docTotal ?? extractedData?.docTotal ?? null
+        docTotal: processed?.docTotal ?? extractedData?.docTotal ?? null,
+        auditSummary: processed?.auditSummary ?? extractedData?.auditSummary ?? null
     };
 };
 
 const importCatalogHandler = async (req, res) => {
+    const uploadedFiles = Array.isArray(req.files) && req.files.length > 0
+        ? req.files
+        : (req.file ? [req.file] : []);
+
     try {
-        if (!req.file) return res.status(400).json({ error: 'No se subió ningún archivo' });
-        
-        console.log(`[IMPORT] Iniciando proceso para archivo: ${req.file.originalname} (${req.file.size} bytes)`);
-        
-        const { supplierId } = req.body;
+        if (uploadedFiles.length === 0) {
+            return res.status(400).json({ error: 'No se subió ningún archivo' });
+        }
 
-        // 1. Guardar permanentemente la factura digitalizada
-        const invoiceUrl = await InvoiceService.saveInvoiceFromPath(req.file.path, req.file.originalname);
+        const primaryFile = uploadedFiles[0];
+        const totalSize = uploadedFiles.reduce((acc, f) => acc + Number(f.size || 0), 0);
+        console.log(`[IMPORT] Iniciando proceso para ${uploadedFiles.length} archivo(s): ${primaryFile.originalname} (${totalSize} bytes)`);
 
-        // 2. Extraer datos con OCR / IA
-        const extractedItems = await getPDFService().parseCatalog(req.file.path);
+        const { supplierId } = req.body || {};
+        const highPrecision = req.body?.highPrecision === true || req.body?.highPrecision === 'true';
+        const splitOriginalFirst = (req.body?.splitOriginalFirst === true || req.body?.splitOriginalFirst === 'true') && uploadedFiles.length >= 3;
+
+        // 1. Guardar permanentemente la factura digitalizada (archivo principal de respaldo completo)
+        const invoiceUrl = await InvoiceService.saveInvoiceFromPath(primaryFile.path, primaryFile.originalname);
+
+        // 2. Extraer datos con OCR / IA de alta precisión (si viene original + franjas nítidas, analizar las franjas)
+        const filesForAi = splitOriginalFirst ? uploadedFiles.slice(1) : uploadedFiles;
+        const filePaths = filesForAi.map((f) => f.path);
+        const extractedItems = await getPDFService().parseCatalog(
+            filePaths.length === 1 ? filePaths[0] : filePaths,
+            { highPrecision }
+        );
         const rawList = Array.isArray(extractedItems) ? extractedItems : (extractedItems?.items || []);
-        
-        console.log(`[IMPORT] Extraídos ${rawList.length} registros del documento (Factura guardada en ${invoiceUrl})`);
-        
+
+        console.log(`[IMPORT] Extraídos ${rawList.length} registros del documento (Factura guardada en ${invoiceUrl}, audit=${extractedItems?.auditSummary?.status || 'n/a'})`);
+
         // 3. Vincular con productos
         const processed = await ProductService.processCatalogImport(req.user, extractedItems, supplierId);
         const payload = buildCatalogImportResponse(invoiceUrl, extractedItems, processed);
-        
-        // Limpiamos el archivo temporal
-        if (fs.existsSync(req.file.path)) try { fs.unlinkSync(req.file.path); } catch (e) {}
-        
+
         console.log(`[IMPORT] Procesados exitosamente ${payload.items.length} renglones para el usuario`);
 
         res.json(payload);
     } catch (error) {
         console.error('Import catalog error:', error);
-        if (req.file && fs.existsSync(req.file.path)) try { fs.unlinkSync(req.file.path); } catch (e) {}
         res.status(500).json({ error: 'Error al procesar el documento: ' + error.message });
+    } finally {
+        for (const f of uploadedFiles) {
+            if (f?.path && fs.existsSync(f.path)) {
+                try { fs.unlinkSync(f.path); } catch (_e) {}
+            }
+        }
     }
 };
 
@@ -1228,7 +1254,7 @@ router.get('/imported-invoices', canImportCatalog, async (req, res) => {
  */
 router.post('/reparse-invoice', canImportCatalog, async (req, res) => {
     try {
-        const { invoiceUrl, supplierId } = req.body || {};
+        const { invoiceUrl, supplierId, highPrecision = false } = req.body || {};
         if (!invoiceUrl || typeof invoiceUrl !== 'string') {
             return res.status(400).json({ error: 'URL de factura inválida' });
         }
@@ -1253,8 +1279,8 @@ router.post('/reparse-invoice', canImportCatalog, async (req, res) => {
             return res.status(404).json({ error: 'El archivo físico de la factura no existe en el servidor' });
         }
 
-        console.log(`[REPARSE INVOICE] Re-procesando factura digitalizada: ${fullPath}`);
-        const extractedData = await getPDFService().parseCatalog(fullPath);
+        console.log(`[REPARSE INVOICE] Re-procesando factura digitalizada: ${fullPath} (highPrecision=${Boolean(highPrecision)})`);
+        const extractedData = await getPDFService().parseCatalog(fullPath, { highPrecision: Boolean(highPrecision) });
         const processed = await ProductService.processCatalogImport(req.user, extractedData, supplierId);
         const payload = buildCatalogImportResponse(invoiceUrl, extractedData, processed);
 
@@ -1265,8 +1291,8 @@ router.post('/reparse-invoice', canImportCatalog, async (req, res) => {
     }
 });
 
-router.post('/import-catalog', requirePermission('canCreateProducts'), upload.single('catalog'), importCatalogHandler);
-router.post('/import_catalog', requirePermission('canCreateProducts'), upload.single('catalog'), importCatalogHandler);
+router.post('/import-catalog', requirePermission('canCreateProducts'), upload.array('catalog', 6), importCatalogHandler);
+router.post('/import_catalog', requirePermission('canCreateProducts'), upload.array('catalog', 6), importCatalogHandler);
 
 /**
  * POST /apply-mapping - Transacción atómica: Costos, IVA, Stock, Kardex, Orden de Compra y Cuentas por Pagar

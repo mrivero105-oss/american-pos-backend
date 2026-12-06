@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { StockAlert } = require('../database/models');
-const { verifyToken } = require('../middleware/auth');
+const { verifyToken, requirePermission } = require('../middleware/auth');
 
 // GET / - Listar alertas de sobregiro de stock
 router.get('/', verifyToken, async (req, res) => {
@@ -25,8 +25,8 @@ router.get('/', verifyToken, async (req, res) => {
     }
 });
 
-// PUT /:id/resolve - Resolver alerta de stock (aislado por tenant)
-router.put('/:id/resolve', verifyToken, async (req, res) => {
+// PUT /:id/resolve - Resolver alerta de stock (aislado por tenant y protegido por RBAC)
+router.put('/:id/resolve', verifyToken, requirePermission('canManageInventory'), async (req, res) => {
     try {
         const { id } = req.params;
         const userRole = String(req.user?.role || '').toLowerCase();

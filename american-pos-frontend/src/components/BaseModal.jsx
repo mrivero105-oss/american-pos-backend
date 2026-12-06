@@ -11,6 +11,16 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])'
 ].join(', ');
 
+function resolveInlineZIndex(zIndex) {
+  if (typeof zIndex === 'number' && Number.isFinite(zIndex)) return zIndex;
+  if (typeof zIndex !== 'string') return 100000;
+  const bracketMatch = zIndex.match(/z-\[(\d+)\]/);
+  if (bracketMatch) return Number(bracketMatch[1]);
+  const standardMatch = zIndex.match(/\bz-(\d+)\b/);
+  if (standardMatch) return Number(standardMatch[1]);
+  return 100000;
+}
+
 /**
  * Reusable accessible modal component handling Framer Motion animations,
  * Z-index portal mounting, Esc-to-close, overlay clicks, and keyboard focus trapping.
@@ -100,10 +110,15 @@ export default function BaseModal({
 
     if (!isOpen) return null;
 
+    const inlineZIndex = resolveInlineZIndex(zIndex);
+
     const modalContent = (
         <AnimatePresence>
             {isOpen && (
-                <div className={`fixed inset-0 ${zIndex} flex items-center justify-center ${backdropStyle} ${padding} overflow-y-auto overscroll-contain`}>
+                <div
+                    style={{ zIndex: inlineZIndex }}
+                    className={`fixed inset-0 ${zIndex} flex items-center justify-center ${backdropStyle} ${padding} overflow-y-auto overscroll-contain`}
+                >
                     <div
                         className="fixed inset-0 z-0"
                         aria-hidden="true"

@@ -2,6 +2,9 @@ const { GoogleGenAI } = require('@google/genai');
 
 const DEFAULT_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
 const DEFAULT_FALLBACK_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_INVOICE_PRIMARY_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_INVOICE_AUDIT_MODEL = 'gemini-4-argon';
+const DEFAULT_INVOICE_FRONTIER_FALLBACK = 'gemini-4-neon';
 
 const DEPRECATED_MODEL_PATTERN = /^(?:models\/)?(?:gemini-(?:1\.5|2\.0|2\.5)-|gemini-3\.1-flash-lite|gemini-3\.5-flash$|gemini-3\.7-flash$|gemini-3-flash-preview)/i;
 
@@ -78,11 +81,16 @@ function toInteractionContentParts(input) {
                 if (mime.startsWith('image/')) blockType = 'image';
                 else if (mime.startsWith('audio/')) blockType = 'audio';
                 else if (mime.startsWith('video/')) blockType = 'video';
-                parts.push({
+                const block = {
                     type: blockType,
                     data: part.inlineData.data,
                     mime_type: mime
-                });
+                };
+                const resLevel = part.inlineData.resolution || part.resolution;
+                if (resLevel && (blockType === 'image' || blockType === 'document')) {
+                    block.resolution = resLevel;
+                }
+                parts.push(block);
                 continue;
             }
             if (typeof part.text === 'string') {
@@ -244,6 +252,40 @@ function getCandidateModels({ preferred = null, vision = false } = {}) {
     const out = [];
     for (const item of rawList) {
         const clean = normalizeGeminiModelName(item, { vision });
+        if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            out.push(clean);
+        }
+    }
+    return out;
+}
+
+/**
+ * Devuelve la cascada de modelos de alta precisión para escaneo y auditoría contable de facturas.
+ * - stage 'extract' (Pase 1): prioriza gemini-4-hydrogen (precisión superior en tablas densas)
+ * - stage 'audit'   (Pase 2 / Re-auditoría Pro): escala a gemini-4-argon -> gemini-4-neon
+ */
+function getInvoicePrecisionModels({ stage = 'extract', preferred = null } = {}) {
+    const rawList = stage === 'audit'
+        ? [
+            preferred,
+            process.env.GEMINI_INVOICE_AUDIT_MODEL,
+            DEFAULT_INVOICE_AUDIT_MODEL,
+            DEFAULT_INVOICE_FRONTIER_FALLBACK,
+            DEFAULT_INVOICE_PRIMARY_MODEL
+        ]
+        : [
+            preferred,
+            process.env.GEMINI_INVOICE_MODEL,
+            process.env.GEMINI_VISION_MODEL,
+            DEFAULT_INVOICE_PRIMARY_MODEL,
+            DEFAULT_INVOICE_AUDIT_MODEL,
+            DEFAULT_PRIMARY_MODEL
+        ];
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+        const clean = normalizeGeminiModelName(item, { vision: true });
         if (clean && !seen.has(clean)) {
             seen.add(clean);
             out.push(clean);
@@ -439,6 +481,9 @@ function createGeminiClient(apiKey, options = {}) {
 module.exports = {
     DEFAULT_PRIMARY_MODEL,
     DEFAULT_FALLBACK_MODEL,
+    DEFAULT_INVOICE_PRIMARY_MODEL,
+    DEFAULT_INVOICE_AUDIT_MODEL,
+    DEFAULT_INVOICE_FRONTIER_FALLBACK,
     normalizeGeminiModelName,
     createGeminiClient,
     normalizeContents,
@@ -446,5 +491,6 @@ module.exports = {
     toInteractionSteps,
     extractResponseText,
     getCandidateModels,
+    getInvoicePrecisionModels,
     withTimeout
 };

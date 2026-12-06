@@ -1,8 +1,7 @@
-import { useMemo, useCallback } from 'react';
+import { useMemo, useCallback, useRef } from 'react';
 import api from '../../services/api';
 import localDb from '../../db/localDb';
 import { db as primaryDb } from '../../services/db';
-import lanSyncService from '../../services/lanSyncService';
 import mobilePrinterService from '../../services/mobilePrinterService';
 import { evaluateCartPromotions } from '../../utils/promotionsEngine';
 import { getRegionConfig } from '../../utils/regionConfig';
@@ -104,6 +103,10 @@ export function useMobileCheckoutFlow({
   requestSupervisorAuth,
   showToast
 }) {
+  const isProcessingSaleRef = useRef(false);
+  const isSavingQuotationRef = useRef(false);
+  const pendingTxIdRef = useRef({ cartKey: '', txId: '' });
+
   const effectiveRate = useMemo(() => {
     const locked = Number(lockedExchangeRate);
     if (locked > 0) return locked;
@@ -423,6 +426,7 @@ export function useMobileCheckoutFlow({
   }, [setSelectedMethod, totalBS, setAmountPaidBS, setAmountPaidUSD, isIgtfEnabled, isBinanceIgtfEnabled, totalUSD, igtfRatePct, effectiveRate, effectiveBinanceRate, effectiveEuroRate, isDollarCountry]);
 
   const resetCheckoutTransientState = useCallback(() => {
+    pendingTxIdRef.current = { cartKey: '', txId: '' };
     setCart([]);
     setCartDiscountPercent(0);
     setDiscountSupervisorApprovalId(null);
@@ -486,7 +490,8 @@ export function useMobileCheckoutFlow({
   }, [isIvaEnabled, effectiveIvaRate, taxLabel, taxUSD, isDollarCountry, totalBS, effectiveRate, businessInfo?.name, customerName, customerDoc, enrichedCart, subtotalUSD, totalUSD]);
 
   const handleSaveQuotation = useCallback(async () => {
-    if (safeCart.length === 0) return;
+    if (isSavingQuotationRef.current || safeCart.length === 0) return;
+    isSavingQuotationRef.current = true;
     setIsProcessingSale(true);
 
     const resolvedCustomerId = selectedCustomer?.id
@@ -555,6 +560,7 @@ export function useMobileCheckoutFlow({
       openQuotationWhatsApp(offlineQuoteId);
       resetCheckoutTransientState();
     } finally {
+      isSavingQuotationRef.current = false;
       setIsProcessingSale(false);
     }
   }, [
@@ -606,96 +612,110 @@ export function useMobileCheckoutFlow({
   }, [businessInfo, effectiveRate, activeCurrencyMode, showToast, setIsThermalPrinterModalOpen]);
 
   const handleConfirmSale = useCallback(async (overrideOptions = {}) => {
-    if (isProcessingSale) return;
+    if (isProcessingSaleRef.current || isProcessingSale) return;
     if (safeCart.length === 0) return;
-    const isOneTapExact = Boolean(overrideOptions?.oneTapExactCash);
-    if (!isOneTapExact && documentType === 'cotizacion') {
-      await handleSaveQuotation();
-      return;
-    }
-
-    const effectiveDocType = isOneTapExact ? 'factura' : documentType;
-    const effectiveMode = isOneTapExact ? 'express' : checkoutMode;
-    const effectiveSelectedMethodNorm = isOneTapExact ? 'cash_usd' : canonicalSelectedMethod;
-    const effectivePaidUsdVal = isOneTapExact ? 0 : paidUSD;
-    const effectivePaidBsVal = isOneTapExact ? 0 : paidBS;
-    const oneTapIgtfUsd = (isOneTapExact && isIgtfEnabled && igtfRatePct > 0 && totalUSD > 0)
-      ? round2(VortexMathEngine.multiply(totalUSD, VortexMathEngine.divide(igtfRatePct, 100)))
-      : 0;
-    const effectiveTotalDueUSD = isOneTapExact
-      ? round2(VortexMathEngine.add([totalUSD, oneTapIgtfUsd]))
-      : totalDueUSD;
-    const effectiveTotalDueBS = isOneTapExact
-      ? round2(VortexMathEngine.multiply(effectiveTotalDueUSD, effectiveRate))
-      : totalDueBS;
-    const effectiveIgtfUsd = isOneTapExact ? oneTapIgtfUsd : currentIgtfUSD;
-
-    const resolvedCustomerId = selectedCustomer?.id
-      || (customerName && customerName !== 'Consumidor Final' && Array.isArray(customers)
-        ? customers.find(c => c.name === customerName)?.id || null
-        : null);
-
-    // Bloqueo estricto de venta a crédito (fiado) sin cliente real registrado
-    const hasCreditPayment = effectiveMode === 'split'
-      ? (parseFloat(splitPayments.credito) || 0) > 0
-      : effectiveSelectedMethodNorm === 'fiado';
-    if (hasCreditPayment && !resolvedCustomerId) {
-      triggerHaptic(30);
-      playErrorSound();
-      showToast('⚠️ Debes seleccionar un cliente registrado para procesar una venta a crédito (Fiado)');
-      return;
-    }
-
-    if (effectiveMode === 'split') {
-      if (VortexMathEngine.subtract(effectiveTotalDueUSD, splitPaidUSD) > 0.01) {
-        triggerHaptic(30);
-        playErrorSound();
-        showToast(`⚠️ Pago incompleto: faltan $${Math.max(0, VortexMathEngine.subtract(effectiveTotalDueUSD, splitPaidUSD)).toFixed(2)}`);
+    isProcessingSaleRef.current = true;
+    try {
+      const isOneTapExact = Boolean(overrideOptions?.oneTapExactCash);
+      if (!isOneTapExact && documentType === 'cotizacion') {
+        await handleSaveQuotation();
         return;
       }
-    } else if (!isOneTapExact && effectiveSelectedMethodNorm !== 'fiado') {
-      const hasEnteredTender = String(amountPaidUSD || '').trim() !== '' || String(amountPaidBS || '').trim() !== '';
-      if (hasEnteredTender && VortexMathEngine.subtract(effectiveTotalDueUSD, totalPaidInUSD) > 0.01) {
+
+      const effectiveDocType = isOneTapExact ? 'factura' : documentType;
+      const effectiveMode = isOneTapExact ? 'express' : checkoutMode;
+      const effectiveSelectedMethodNorm = isOneTapExact ? 'cash_usd' : canonicalSelectedMethod;
+      const effectivePaidUsdVal = isOneTapExact ? 0 : paidUSD;
+      const effectivePaidBsVal = isOneTapExact ? 0 : paidBS;
+      const oneTapIgtfUsd = (isOneTapExact && isIgtfEnabled && igtfRatePct > 0 && totalUSD > 0)
+        ? round2(VortexMathEngine.multiply(totalUSD, VortexMathEngine.divide(igtfRatePct, 100)))
+        : 0;
+      const effectiveTotalDueUSD = isOneTapExact
+        ? round2(VortexMathEngine.add([totalUSD, oneTapIgtfUsd]))
+        : totalDueUSD;
+      const effectiveTotalDueBS = isOneTapExact
+        ? round2(VortexMathEngine.multiply(effectiveTotalDueUSD, effectiveRate))
+        : totalDueBS;
+      const effectiveIgtfUsd = isOneTapExact ? oneTapIgtfUsd : currentIgtfUSD;
+
+      const resolvedCustomerId = selectedCustomer?.id
+        || (customerName && customerName !== 'Consumidor Final' && Array.isArray(customers)
+          ? customers.find(c => c.name === customerName)?.id || null
+          : null);
+
+      // Bloqueo estricto de venta a crédito (fiado) sin cliente real registrado
+      const hasCreditPayment = effectiveMode === 'split'
+        ? (parseFloat(splitPayments.credito) || 0) > 0
+        : effectiveSelectedMethodNorm === 'fiado';
+      if (hasCreditPayment && !resolvedCustomerId) {
         triggerHaptic(30);
         playErrorSound();
-        showToast(`⚠️ Monto recibido insuficiente: faltan $${Math.max(0, VortexMathEngine.subtract(effectiveTotalDueUSD, totalPaidInUSD)).toFixed(2)}`);
+        showToast('⚠️ Debes seleccionar un cliente registrado para procesar una venta a crédito (Fiado)');
         return;
       }
-    }
 
-    const splitRefs = (splitPayments && typeof splitPayments.refs === 'object' && splitPayments.refs) ? splitPayments.refs : {};
-    const cleanRef = isOneTapExact ? '' : (paymentReference ? String(paymentReference).trim() : '');
-    const getSplitRef = (key) => String(splitRefs[key] || cleanRef || '').trim();
-
-    if (effectiveMode === 'express') {
-      const isExpressRefRequired = ['pago_movil', 'debit', 'zelle', 'transfer', 'biopago', 'binance_usdt'].includes(effectiveSelectedMethodNorm);
-      if (isExpressRefRequired && !cleanRef) {
-        triggerHaptic(30);
-        playErrorSound();
-        showToast('⚠️ Ingrese el número de referencia para liquidar este pago');
-        return;
+      if (effectiveMode === 'split') {
+        if (VortexMathEngine.subtract(effectiveTotalDueUSD, splitPaidUSD) > 0.01) {
+          triggerHaptic(30);
+          playErrorSound();
+          showToast(`⚠️ Pago incompleto: faltan $${Math.max(0, VortexMathEngine.subtract(effectiveTotalDueUSD, splitPaidUSD)).toFixed(2)}`);
+          return;
+        }
+      } else if (!isOneTapExact && effectiveSelectedMethodNorm !== 'fiado') {
+        const hasEnteredTender = String(amountPaidUSD || '').trim() !== '' || String(amountPaidBS || '').trim() !== '';
+        if (hasEnteredTender && VortexMathEngine.subtract(effectiveTotalDueUSD, totalPaidInUSD) > 0.01) {
+          triggerHaptic(30);
+          playErrorSound();
+          showToast(`⚠️ Monto recibido insuficiente: faltan $${Math.max(0, VortexMathEngine.subtract(effectiveTotalDueUSD, totalPaidInUSD)).toFixed(2)}`);
+          return;
+        }
       }
-    } else {
-      const requiredSplitElec = [
-        { key: 'pago_movil', label: 'Pago Móvil', amt: parseFloat(splitPayments.pago_movil) || 0 },
-        { key: 'tarjeta', label: 'Tarjeta', amt: parseFloat(splitPayments.tarjeta) || 0 },
-        { key: 'zelle', label: 'Zelle', amt: parseFloat(splitPayments.zelle) || 0 },
-        { key: 'binance', label: 'Binance', amt: parseFloat(splitPayments.binance) || 0 }
-      ].filter((e) => e.amt > 0);
-      const missingElec = requiredSplitElec.find((e) => !getSplitRef(e.key));
-      if (missingElec) {
-        triggerHaptic(30);
-        playErrorSound();
-        showToast(`⚠️ Ingrese el número de referencia para ${missingElec.label}`);
-        return;
+
+      const splitRefs = (splitPayments && typeof splitPayments.refs === 'object' && splitPayments.refs) ? splitPayments.refs : {};
+      const cleanRef = isOneTapExact ? '' : (paymentReference ? String(paymentReference).trim() : '');
+      const getSplitRef = (key) => String(splitRefs[key] || cleanRef || '').trim();
+
+      if (effectiveMode === 'express') {
+        const isExpressRefRequired = ['pago_movil', 'debit', 'zelle', 'transfer', 'biopago', 'binance_usdt'].includes(effectiveSelectedMethodNorm);
+        if (isExpressRefRequired && !cleanRef) {
+          triggerHaptic(30);
+          playErrorSound();
+          showToast('⚠️ Ingrese el número de referencia para liquidar este pago');
+          return;
+        }
+      } else {
+        const requiredSplitElec = [
+          { key: 'pago_movil', label: 'Pago Móvil', amt: parseFloat(splitPayments.pago_movil) || 0 },
+          { key: 'tarjeta', label: 'Tarjeta', amt: parseFloat(splitPayments.tarjeta) || 0 },
+          { key: 'zelle', label: 'Zelle', amt: parseFloat(splitPayments.zelle) || 0 },
+          { key: 'binance', label: 'Binance', amt: parseFloat(splitPayments.binance) || 0 }
+        ].filter((e) => e.amt > 0);
+        const missingElec = requiredSplitElec.find((e) => !getSplitRef(e.key));
+        if (missingElec) {
+          triggerHaptic(30);
+          playErrorSound();
+          showToast(`⚠️ Ingrese el número de referencia para ${missingElec.label}`);
+          return;
+        }
       }
-    }
 
-    setIsProcessingSale(true);
+      setIsProcessingSale(true);
 
-    const persistentTransactionId = (typeof crypto !== 'undefined' && crypto.randomUUID)
-      ? crypto.randomUUID()
-      : `tx_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+      const cartSignatureKey = [
+        enrichedCart.map(i => `${i.product?.productId || i.product?.id}:${i.quantity}:${i.finalSubtotal}`).join('|'),
+        effectiveTotalDueUSD.toFixed(2),
+        effectiveSelectedMethodNorm,
+        resolvedCustomerId || 'cf',
+        effectiveDocType
+      ].join('::');
+
+      if (pendingTxIdRef.current.cartKey !== cartSignatureKey || !pendingTxIdRef.current.txId) {
+        const generatedId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+          ? crypto.randomUUID()
+          : `tx_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+        pendingTxIdRef.current = { cartKey: cartSignatureKey, txId: generatedId };
+      }
+      const persistentTransactionId = pendingTxIdRef.current.txId;
 
     // Detectar si el cajero combinó manualmente USD + Bs en modo Express
     const isExpressDualTender = !isOneTapExact
@@ -988,7 +1008,8 @@ export function useMobileCheckoutFlow({
         date: nowIso,
         displayTime: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         created_at: createdSale.createdAt || nowIso,
-        items: [...enrichedCart],
+        items: Array.isArray(salePayload.items) ? [...salePayload.items] : [],
+        displayItems: [...enrichedCart],
         subtotalUSD,
         taxUSD,
         igtfUSD: effectiveIgtfUsd,
@@ -1009,12 +1030,6 @@ export function useMobileCheckoutFlow({
       }
 
       await deductLocalInventory();
-
-      try {
-        lanSyncService.broadcastSale(completedSaleRecord);
-      } catch (caughtErr) {
-        console.warn('[useMobileCheckoutFlow] Error propagando evento LAN:', caughtErr?.message || caughtErr);
-      }
 
       setSalesHistory(prev => [completedSaleRecord, ...prev]);
 
@@ -1051,11 +1066,23 @@ export function useMobileCheckoutFlow({
       const nowOfflineIso = getSynchronizedIsoNow();
       const nowOffline = new Date(nowOfflineIso);
       const activeServerFp = getActiveServerFingerprint();
+      const activeCompanyId = String(user?.companyId || (typeof localStorage !== 'undefined' ? localStorage.getItem('companyId') : '') || '');
+      const activeBranchId = user?.activeBranchId
+        ? String(user.activeBranchId)
+        : (user?.branchId ? String(user.branchId) : null);
+      const maybeReachedServer = Boolean(
+        err?.code === 'ECONNABORTED' ||
+        /timeout/i.test(String(err?.message || ''))
+      );
       const offlineSaleRecord = {
         ...salePayload,
         id: String(offlineId),
         clientTransactionId: String(offlineId),
         terminalId: getTerminalId(),
+        ...(activeCompanyId ? { companyId: activeCompanyId } : {}),
+        ...(activeBranchId ? { branchId: activeBranchId } : {}),
+        ...(user?.id ? { cashierId: String(user.id) } : {}),
+        ...(maybeReachedServer ? { maybeReachedServer: true } : {}),
         ...(activeServerFp ? { serverFingerprint: activeServerFp } : {}),
         invoiceNumber: offlineInvoiceNum,
         date: nowOfflineIso,
@@ -1108,6 +1135,9 @@ export function useMobileCheckoutFlow({
     } finally {
       setIsProcessingSale(false);
     }
+    } finally {
+      isProcessingSaleRef.current = false;
+    }
   }, [
     isProcessingSale, safeCart, documentType, handleSaveQuotation, checkoutMode,
     splitPaidUSD, totalDueUSD, canonicalSelectedMethod, amountPaidUSD, amountPaidBS,
@@ -1120,7 +1150,8 @@ export function useMobileCheckoutFlow({
     taxUSD, isIgtfEnabled, igtfRatePct, totalUSD, currentIgtfUSD, isDollarCountry, baseImponibleUSD, setProducts,
     getCleanProductId, getProductUnitsMultiplier, productsMap, setSalesHistory,
     autoPrint, businessInfo, activeCurrencyMode, setPrintedReceipt,
-    resetCheckoutTransientState, showToast, setPendingSalesCount
+    resetCheckoutTransientState, showToast, setPendingSalesCount,
+    user?.id, user?.companyId, user?.activeBranchId, user?.branchId
   ]);
 
   const generateEcoReceiptText = useCallback((sale) => {

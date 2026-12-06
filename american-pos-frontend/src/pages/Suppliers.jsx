@@ -37,13 +37,14 @@ import InvoiceViewerModal from '../components/InvoiceViewerModal';
 import OrderReceptionModal from '../components/OrderReceptionModal';
 import SupplierLogoSearchModal from '../components/SupplierLogoSearchModal';
 import SupplierLogoBox from '../components/SupplierLogoBox';
-import { isDollarOnlyCountry, isSingleCurrencyMode } from '../utils/format';
+import { isDollarOnlyCountry, isSingleCurrencyMode, getTaxIdLabel } from '../utils/format';
 
 export default function Suppliers({ defaultTab = null } = {}) {
     const location = useLocation();
     const [searchParams, setSearchParams] = useSearchParams();
 
     const effectiveCountry = localStorage.getItem('pos_country') || '';
+    const taxIdLabel = getTaxIdLabel(effectiveCountry);
     const isDollarCountry = isDollarOnlyCountry(effectiveCountry);
     const isUsdOnly = isDollarCountry || isSingleCurrencyMode();
 
@@ -734,7 +735,7 @@ export default function Suppliers({ defaultTab = null } = {}) {
                                                             <div className="flex items-center gap-2 mt-0.5">
                                                                 {supplier.rif && (
                                                                     <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono font-medium">
-                                                                        RIF: {supplier.rif}
+                                                                        {taxIdLabel}: {supplier.rif}
                                                                     </span>
                                                                 )}
                                                                 <span className="text-[10px] text-slate-400 font-mono">

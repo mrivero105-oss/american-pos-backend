@@ -579,10 +579,11 @@ export default function MobilePOSSimulator() {
           localStorage.setItem('isaac_pos_initial_sync_done', 'true');
           localStorage.setItem('initial_mobile_sync_completed', 'true');
         } catch { /* noop */ }
-        showToast(res.isOffline ? '⚡ Modo Autónomo Offline Activado' : '¡Bienvenido!');
-        syncDomain.loadProducts();
-        syncDomain.loadSettings();
-        syncDomain.loadCustomers();
+        showToast(
+          res.isCloudMode
+            ? '☁️ Conectado en Modo Nube 24/7'
+            : (res.isOffline ? '⚡ Modo Autónomo Offline Activado' : '¡Bienvenido!')
+        );
       }
     } catch (err) {
       setLoginUi((prev) => ({ ...prev, error: err.response?.data?.error || err.message || 'Error al iniciar sesión' }));
@@ -601,10 +602,11 @@ export default function MobilePOSSimulator() {
           localStorage.setItem('isaac_pos_initial_sync_done', 'true');
           localStorage.setItem('initial_mobile_sync_completed', 'true');
         } catch { /* noop */ }
-        showToast(res.isOffline ? '⚡ Modo Autónomo Offline Activado' : '¡Bienvenido!');
-        syncDomain.loadProducts();
-        syncDomain.loadSettings();
-        syncDomain.loadCustomers();
+        showToast(
+          res.isCloudMode
+            ? '☁️ Conectado en Modo Nube 24/7'
+            : (res.isOffline ? '⚡ Modo Autónomo Offline Activado' : '¡Bienvenido!')
+        );
       } else {
         setLoginUi((prev) => ({ ...prev, error: res?.message || 'No se pudo verificar la huella dactilar' }));
       }

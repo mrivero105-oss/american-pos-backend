@@ -216,12 +216,19 @@ router.post('/open', requirePermission('canManageCashShift'), idempotencyMiddlew
         res.status(201).json(newShift);
     } catch (error) {
         console.error('Error in POST /cash/open:', error);
+        if (error.code === 'SHIFT_ALREADY_OPEN') {
+            return res.status(409).json({
+                error: error.message,
+                code: error.code,
+                existingShift: error.existingShift || null
+            });
+        }
         res.status(400).json({ error: error.message });
     }
 });
 
 // POST /close - Close the current shift
-router.post('/close', requirePermission('canManageCashShift'), validate(closeShiftSchema), async (req, res) => {
+router.post('/close', requirePermission('canManageCashShift'), idempotencyMiddleware, validate(closeShiftSchema), async (req, res) => {
     try {
         const closedShift = await cashService.closeShift(req.user, req.body);
         
@@ -254,7 +261,7 @@ router.post('/close', requirePermission('canManageCashShift'), validate(closeShi
 });
 
 // POST /close-blind - Cierre Ciego de Turno (Auditoría Antifraude)
-router.post('/close-blind', requirePermission('canManageCashShift'), validate(closeShiftSchema), async (req, res) => {
+router.post('/close-blind', requirePermission('canManageCashShift'), idempotencyMiddleware, validate(closeShiftSchema), async (req, res) => {
     try {
         const result = await cashService.closeShiftBlind(req.user, req.body);
         

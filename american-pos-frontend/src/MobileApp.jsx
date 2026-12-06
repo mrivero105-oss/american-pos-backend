@@ -146,11 +146,11 @@ export default function MobileApp() {
     initFleetTelemetry().catch(() => {});
   }, []);
 
-  // FLAG_SECURE en pantallas sensibles (LockScreen / Activación) y liberar FLAG_KEEP_SCREEN_ON cuando la caja está bloqueada
+  // Liberar FLAG_SECURE para permitir capturas/grabación en toda la app móvil y ajustar FLAG_KEEP_SCREEN_ON
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     const isSensitiveScreen = Boolean(isLocked || !isActivated);
-    PosNativeHardware?.setScreenSecure?.({ secure: isSensitiveScreen, enabled: isSensitiveScreen }).catch(() => {});
+    PosNativeHardware?.setScreenSecure?.({ secure: false, enabled: false }).catch(() => {});
     PosNativeHardware?.setKeepScreenOn?.({ enabled: !isSensitiveScreen }).catch(() => {});
   }, [isLocked, isActivated]);
 
