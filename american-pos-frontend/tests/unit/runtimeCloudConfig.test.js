@@ -146,14 +146,14 @@ describe('Tailscale Funnel — Timeout 4G y Failover Automático Dual (LAN ↔ H
         localStorage.setItem('isaac_pos_node_role', 'client');
     });
 
-    it('exige HTTPS público en setRemoteServerUrl y adapta timeout de login (6000ms remoto vs 1800ms LAN)', () => {
+    it('exige HTTPS público en setRemoteServerUrl y adapta timeout de login (6000ms remoto vs 3500ms LAN)', () => {
         expect(() => setRemoteServerUrl('http://192.168.1.30:3005')).toThrow(/Tailscale Funnel/);
 
         const saved = setRemoteServerUrl('mi-tienda.tail1234.ts.net');
         expect(saved).toBe('https://mi-tienda.tail1234.ts.net');
         expect(getRemoteServerUrl()).toBe('https://mi-tienda.tail1234.ts.net');
 
-        expect(getLoginTimeoutMs('http://192.168.1.30:3005')).toBe(1800);
+        expect(getLoginTimeoutMs('http://192.168.1.30:3005')).toBe(3500);
         expect(getLoginTimeoutMs('https://mi-tienda.tail1234.ts.net')).toBe(6000);
     });
 

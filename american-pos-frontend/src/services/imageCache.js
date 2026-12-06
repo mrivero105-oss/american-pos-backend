@@ -19,6 +19,31 @@ const backgroundQueuedKeys = new Set();
 let backgroundActiveWorkers = 0;
 const MAX_BG_CONCURRENCY = 2;
 let networkBackoffUntil = 0;
+let lanFastCircuitOpenUntil = 0;
+const pendingBlobRevocations = [];
+
+const isPrivateLanImageUrl = (rawUrl) => {
+    try {
+        const host = new URL(String(rawUrl || '')).hostname.toLowerCase();
+        return host === 'localhost'
+            || host === '127.0.0.1'
+            || host.endsWith('.local')
+            || /^10\./.test(host)
+            || /^192\.168\./.test(host)
+            || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+    } catch {
+        return false;
+    }
+};
+
+const scheduleSafeBlobRevoke = (val) => {
+    if (typeof val !== 'string' || !val.startsWith('blob:')) return;
+    pendingBlobRevocations.push(val);
+    if (pendingBlobRevocations.length > 150) {
+        const oldest = pendingBlobRevocations.shift();
+        revokeBlobUrlSafe(oldest);
+    }
+};
 
 // Native Browser Cache Storage API Singleton
 const CACHE_NAME = 'isaac-pos-img-v1';
@@ -56,13 +81,13 @@ const setMemoryCache = (key, val) => {
     if (memoryCache.has(key)) {
         const prev = memoryCache.get(key);
         if (prev && prev !== val) {
-            revokeBlobUrlSafe(prev);
+            scheduleSafeBlobRevoke(prev);
         }
         memoryCache.delete(key);
     } else if (memoryCache.size >= MAX_MEMORY_CACHE_ITEMS) {
         const firstKey = memoryCache.keys().next().value;
         const evicted = memoryCache.get(firstKey);
-        revokeBlobUrlSafe(evicted);
+        scheduleSafeBlobRevoke(evicted);
         memoryCache.delete(firstKey);
     }
     memoryCache.set(key, val);
@@ -311,14 +336,12 @@ export const getCachedImage = async (uri) => {
                 if (!contentType.includes('text/html')) {
                     const blob = await cachedResponse.blob();
                     if (blob && blob.size > 0) {
-                        const dataUrl = await blobToCompactDataUrl(blob);
-                        const resolvedSrc = dataUrl || (typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(blob) : null);
+                        // CacheStorage es el almacén binario único de imágenes: no duplicar Base64 en SQLite
+                        const resolvedSrc = (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function')
+                            ? URL.createObjectURL(blob)
+                            : await blobToCompactDataUrl(blob);
                         if (resolvedSrc) {
                             setMemoryCache(canonicalKey, resolvedSrc);
-                            // Auto-migrar en segundo plano a clave canónica + SQLite permanente
-                            if (dataUrl) {
-                                persistDataUrlToDb(canonicalKey, dataUrl).catch(() => {});
-                            }
                             if (matchedFromLegacy) {
                                 cache.put(canonicalUrl, new Response(blob, { headers: { 'Content-Type': blob.type || 'image/jpeg' } })).catch(() => {});
                             }
@@ -361,6 +384,7 @@ export const cacheImage = async (uri) => {
         if (candidates.length === 0) return null;
 
         let hadNetworkError = false;
+        const hasCloudFallback = candidates.some((u) => u && !isPrivateLanImageUrl(u) && !u.startsWith('data:') && !u.startsWith('blob:'));
         for (const fullUrl of candidates) {
             if (!fullUrl) continue;
             if (fullUrl.startsWith('data:') || fullUrl.startsWith('blob:')) {
@@ -368,15 +392,25 @@ export const cacheImage = async (uri) => {
                 return fullUrl;
             }
 
+            const isLanCandidate = isPrivateLanImageUrl(fullUrl);
+            // Circuito rápido: si la LAN falló recientemente y existe CDN Supabase, saltar la IP privada sin esperar timeout
+            if (isLanCandidate && hasCloudFallback && Date.now() < lanFastCircuitOpenUntil) {
+                continue;
+            }
+
             let timeoutId = null;
             try {
                 const controller = new AbortController();
-                timeoutId = setTimeout(() => controller.abort(), 6500);
+                const timeoutMs = (isLanCandidate && hasCloudFallback) ? 1800 : 6500;
+                timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
                 const response = await fetch(fullUrl, { credentials: 'omit', signal: controller.signal });
                 clearTimeout(timeoutId);
                 timeoutId = null;
 
+                if (isLanCandidate && response.ok) {
+                    lanFastCircuitOpenUntil = 0;
+                }
                 if (!response.ok) continue;
 
                 const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
@@ -431,6 +465,9 @@ export const cacheImage = async (uri) => {
                 }
             } catch (_) {
                 hadNetworkError = true;
+                if (isLanCandidate && hasCloudFallback) {
+                    lanFastCircuitOpenUntil = Date.now() + 25000;
+                }
             } finally {
                 if (timeoutId) clearTimeout(timeoutId);
             }
@@ -625,6 +662,9 @@ export const resetImageCacheRuntimeForTests = () => {
     for (const val of memoryCache.values()) {
         revokeBlobUrlSafe(val);
     }
+    while (pendingBlobRevocations.length > 0) {
+        revokeBlobUrlSafe(pendingBlobRevocations.shift());
+    }
     memoryCache.clear();
     inFlightFetches.clear();
     failedFetchCooldown.clear();
@@ -632,6 +672,7 @@ export const resetImageCacheRuntimeForTests = () => {
     backgroundQueuedKeys.clear();
     backgroundActiveWorkers = 0;
     networkBackoffUntil = 0;
+    lanFastCircuitOpenUntil = 0;
     cacheInstance = null;
     legacyCacheIndexPromise = null;
 };

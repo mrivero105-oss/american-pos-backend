@@ -249,7 +249,7 @@ export const getSavedLanServerIp = () => {
 
 export const getLoginTimeoutMs = (targetUrl = null) => {
     const candidate = targetUrl || api.defaults.baseURL || getBaseUrl();
-    return isRemotePublicUrl(candidate) ? 6000 : 1800;
+    return isRemotePublicUrl(candidate) ? 6000 : 3500;
 };
 
 export const getPairedServerFingerprint = () => {
@@ -807,8 +807,9 @@ export const autoDiscoverServer = async () => {
             }
         }
 
-        // Localhost only if server role
-        if (currentRole === 'server' || (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'))) {
+        // Localhost solo en PC servidor (jamás en Android nativo, donde window.location.hostname es 'localhost')
+        const isNativeCap = typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
+        if (!isNativeCap && (currentRole === 'server' || (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')))) {
             hostCandidates.add('http://127.0.0.1');
             hostCandidates.add('http://localhost');
         }
@@ -1080,6 +1081,31 @@ if (typeof window !== 'undefined') {
                 }
             }).catch(() => {});
         }, 1500);
+    }
+
+    // Reacción instantánea a cambios Wi-Fi <-> 4G emitidos por ConnectivityManager.NetworkCallback en Android nativo
+    if (typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform() && typeof PosNativeHardware?.addListener === 'function') {
+        PosNativeHardware.addListener('nativeNetworkChanged', (netInfo) => {
+            try {
+                window.dispatchEvent(new CustomEvent('isaac-native-network-changed', { detail: netInfo || {} }));
+                if (!netInfo?.isConnected) return;
+                const savedLan = getSavedLanServerIp();
+                const remoteUrl = getRemoteServerUrl();
+                if (netInfo.isWifi && savedLan) {
+                    autoDiscoverServer().then((found) => {
+                        if (found) window.dispatchEvent(new CustomEvent('lan-sync-trigger'));
+                    }).catch(() => {});
+                } else if (netInfo.isCellular && remoteUrl) {
+                    const currentBase = api.defaults.baseURL || getBaseUrl();
+                    if (currentBase !== remoteUrl) {
+                        updateApiBaseUrl(remoteUrl);
+                    }
+                    window.dispatchEvent(new CustomEvent('lan-sync-trigger'));
+                }
+            } catch {
+                // Ignorar error procesando transición de red nativa
+            }
+        }).catch(() => {});
     }
 }
 

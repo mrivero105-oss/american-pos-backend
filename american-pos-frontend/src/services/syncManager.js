@@ -3,6 +3,7 @@ import { db as primaryDb } from './db';
 import db from '../db/localDb';
 import { recordDiagnosticEvent } from './mobileDiagnosticsService';
 import secureMobileStorage from '../utils/secureMobileStorage';
+import cloudAuthAndDataService from './cloudAuthAndDataService';
 
 const SYNC_ALERTS_STORAGE_KEY = 'pos_mobile_sync_alerts_v1';
 
@@ -915,12 +916,44 @@ class SyncManager {
       const isNetworkError = !error.response || error.code === 'ECONNABORTED';
       if (isNetworkError) {
         this.scheduleBackoffRetry();
+        // Si la PC está apagada/inalcanzable pero el teléfono tiene 4G + sesión Supabase Cloud,
+        // respaldar las ventas pendientes en cloud_ventas_moviles para que la PC las descargue al encenderse.
+        if (typeof navigator !== 'undefined' && navigator.onLine !== false && cloudAuthAndDataService.hasActiveCloudSession()) {
+          this.backupPendingSalesToCloud().catch(() => {});
+        }
       }
       return { syncedSales: salesSyncedCount, syncedQueue: queueSyncedCount, error: error.message };
     } finally {
       this.isSyncing = false;
       window.__posOfflineSalesSyncLock = false;
     }
+  }
+
+  /**
+   * Respaldo best-effort en `cloud_ventas_moviles` de ventas offline aún no respaldadas en nube.
+   * Mantiene `status: 'pending_sync'` localmente hasta que la PC confirme la conciliación final.
+   */
+  async backupPendingSalesToCloud() {
+    if (!cloudAuthAndDataService.hasActiveCloudSession()) return { backedUp: 0 };
+    const profile = secureMobileStorage.getUserProfile?.() || null;
+    let pending = [];
+    try {
+      pending = await primaryDb.getOfflineProtectedSales();
+    } catch {
+      pending = [];
+    }
+    const candidates = (Array.isArray(pending) ? pending : []).filter(
+      (s) => s && (s.status === 'pending_sync' || s.status === 'pending') && !s.cloudBackedUp
+    );
+    let backedUp = 0;
+    for (const sale of candidates.slice(0, 20)) {
+      const res = await cloudAuthAndDataService.pushMobileSaleToCloud(sale, profile).catch(() => ({ ok: false }));
+      if (res?.ok) {
+        backedUp += 1;
+        await primaryDb.put('sales', { ...sale, cloudBackedUp: true, cloudBackedUpAt: new Date().toISOString() }).catch(() => {});
+      }
+    }
+    return { backedUp };
   }
 }
 

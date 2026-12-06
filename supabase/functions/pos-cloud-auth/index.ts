@@ -11,10 +11,73 @@ const CORS_HEADERS: Record<string, string> = {
 // Hash dummy bcrypt para mantener tiempo de respuesta constante ante usuarios inexistentes
 const DUMMY_BCRYPT_HASH = '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
 
-// Rate limit en memoria por IP/identificador dentro del aislamiento de la instancia Edge
+// Rate limit distribuido respaldado en tabla SQL `cloud_auth_rate_limits` (con respaldo en RAM)
 const MAX_ATTEMPTS = 8;
 const LOCK_MS = 10 * 60 * 1000;
 const attemptStore = new Map<string, { count: number; lockUntil: number; lastAt: number }>();
+
+type AdminClient = ReturnType<typeof createClient>;
+
+async function checkRateLimitPersistent(supabaseAdmin: AdminClient, key: string): Promise<{ blocked: boolean; minutesLeft: number }> {
+  const mem = checkRateLimit(key);
+  if (mem.blocked) return mem;
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('cloud_auth_rate_limits')
+      .select('attempts, lock_until, updated_at')
+      .eq('rate_key', key)
+      .maybeSingle();
+    if (!error && data?.lock_until) {
+      const lockMs = Date.parse(String(data.lock_until));
+      const now = Date.now();
+      if (Number.isFinite(lockMs) && lockMs > now) {
+        return { blocked: true, minutesLeft: Math.max(1, Math.ceil((lockMs - now) / 60000)) };
+      }
+    }
+  } catch {
+    // Fallback limpio a memoria si la tabla aún no fue migrada
+  }
+  return { blocked: false, minutesLeft: 0 };
+}
+
+async function recordFailedAttemptPersistent(supabaseAdmin: AdminClient, key: string): Promise<{ locked: boolean; minutesLeft: number }> {
+  const memState = recordFailedAttempt(key);
+  try {
+    const now = Date.now();
+    const { data } = await supabaseAdmin
+      .from('cloud_auth_rate_limits')
+      .select('attempts, lock_until')
+      .eq('rate_key', key)
+      .maybeSingle();
+    const prevLockMs = data?.lock_until ? Date.parse(String(data.lock_until)) : 0;
+    const prevAttempts = prevLockMs > now ? Number(data?.attempts || 0) : Number(data?.attempts || 0);
+    const nextAttempts = (prevLockMs > 0 && prevLockMs <= now ? 0 : prevAttempts) + 1;
+    const lockUntilIso = nextAttempts >= MAX_ATTEMPTS ? new Date(now + LOCK_MS).toISOString() : null;
+    await supabaseAdmin
+      .from('cloud_auth_rate_limits')
+      .upsert(
+        {
+          rate_key: key,
+          attempts: nextAttempts,
+          lock_until: lockUntilIso,
+          updated_at: new Date(now).toISOString()
+        },
+        { onConflict: 'rate_key' }
+      );
+    return { locked: Boolean(lockUntilIso), minutesLeft: Math.ceil(LOCK_MS / 60000) };
+  } catch {
+    return memState;
+  }
+}
+
+async function clearRateLimitPersistent(supabaseAdmin: AdminClient, key: string): Promise<void> {
+  attemptStore.delete(key);
+  try {
+    await supabaseAdmin.from('cloud_auth_rate_limits').delete().eq('rate_key', key);
+  } catch {
+    // Best-effort
+  }
+}
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: CORS_HEADERS });
@@ -118,8 +181,17 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return jsonResponse({ success: false, error: 'Introduce usuario y contraseña válidos.' }, 400);
   }
 
-  const rateKey = getClientKey(req, rawIdentifier);
-  const rateCheck = checkRateLimit(rateKey);
+  // Rechazar caracteres de control o separadores sintácticos peligrosos antes de consultar PostgREST
+  if (/[\u0000-\u001F\u007F,()]/.test(rawIdentifier)) {
+    return jsonResponse({ success: false, error: 'Identificador de usuario inválido.' }, 400);
+  }
+
+  const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+
+  const rateKey = await sha256Hex(getClientKey(req, rawIdentifier));
+  const rateCheck = await checkRateLimitPersistent(supabaseAdmin, rateKey);
   if (rateCheck.blocked) {
     return jsonResponse(
       {
@@ -131,24 +203,26 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
 
-  const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false }
-  });
-
   try {
-    // 1. Buscar usuario en tabla privada cloud_usuarios (solo accesible por service_role)
-    const { data: candidates, error: lookupErr } = await supabaseAdmin
-      .from('cloud_usuarios')
-      .select('id, company_id, sucursal_id, active_branch_id, username, email, name, role, status, permissions, password_hash, supervisor_pin_hash, auth_user_id')
-      .or(`username.ilike.${rawIdentifier},email.ilike.${rawIdentifier}`)
-      .limit(5);
+    // 1. Buscar usuario en tabla privada cloud_usuarios mediante consultas parametrizadas separadas
+    //    (cero interpolación en `.or(...)`, elimina por completo inyección de filtros PostgREST).
+    const selectCols = 'id, company_id, sucursal_id, active_branch_id, username, email, name, role, status, permissions, password_hash, supervisor_pin_hash, auth_user_id';
+    const [byUsernameRes, byEmailRes] = await Promise.all([
+      supabaseAdmin.from('cloud_usuarios').select(selectCols).eq('username', rawIdentifier).limit(2),
+      supabaseAdmin.from('cloud_usuarios').select(selectCols).eq('email', rawIdentifier).limit(2)
+    ]);
 
-    if (lookupErr) {
-      console.error('[pos-cloud-auth] Error consultando cloud_usuarios:', lookupErr.message);
+    if (byUsernameRes.error && byEmailRes.error) {
+      console.error('[pos-cloud-auth] Error consultando cloud_usuarios:', byUsernameRes.error.message);
       return jsonResponse({ success: false, error: 'Servicio de autenticación nube no inicializado.' }, 503);
     }
 
-    const userRow = (Array.isArray(candidates) ? candidates : []).find(
+    const candidates = [
+      ...(Array.isArray(byUsernameRes.data) ? byUsernameRes.data : []),
+      ...(Array.isArray(byEmailRes.data) ? byEmailRes.data : [])
+    ];
+
+    const userRow = candidates.find(
       (u) =>
         String(u.username || '').trim().toLowerCase() === rawIdentifier ||
         String(u.email || '').trim().toLowerCase() === rawIdentifier
@@ -156,7 +230,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
     if (!userRow) {
       bcrypt.compareSync(rawPassword, DUMMY_BCRYPT_HASH);
-      recordFailedAttempt(rateKey);
+      await recordFailedAttemptPersistent(supabaseAdmin, rateKey);
       return jsonResponse({ success: false, error: 'Credenciales inválidas' }, 401);
     }
 
@@ -198,7 +272,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
 
     if (!isMatch) {
-      const failState = recordFailedAttempt(rateKey);
+      const failState = await recordFailedAttemptPersistent(supabaseAdmin, rateKey);
       if (failState.locked) {
         return jsonResponse(
           {
@@ -212,8 +286,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonResponse({ success: false, error: 'Credenciales inválidas' }, 401);
     }
 
-    // Credenciales válidas -> limpiar rate-limit
-    attemptStore.delete(rateKey);
+    // Credenciales válidas -> limpiar rate-limit distribuido
+    await clearRateLimitPersistent(supabaseAdmin, rateKey);
 
     // 3. Provisionar / sincronizar usuario en Supabase Auth con app_metadata autoritativo
     const authEmail = normalizeEmailForAuth(userRow.email, userRow.id);

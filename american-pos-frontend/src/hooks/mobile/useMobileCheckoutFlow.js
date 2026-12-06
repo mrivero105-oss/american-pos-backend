@@ -12,6 +12,7 @@ import { getSynchronizedIsoNow, getActiveServerFingerprint } from '../../utils/m
 import { normalizeMobileCartItems } from '../../store/useMobilePosStore';
 import VortexMathEngine from '../../utils/VortexMathEngine';
 import { canonicalizePaymentMethodCode } from '../../domain/paymentAccounting';
+import cloudAuthAndDataService from '../../services/cloudAuthAndDataService';
 
 const round2 = (v) => VortexMathEngine.round(v, 2);
 
@@ -1167,7 +1168,20 @@ export function useMobileCheckoutFlow({
 
       resetCheckoutTransientState();
       playSuccessSound();
-      showToast(`⚡ Venta #${offlineInvoiceNum} guardada offline. Se sincronizará al conectar con la PC.`);
+      const hasCloudSession = Boolean(
+        typeof navigator !== 'undefined' && navigator.onLine !== false && cloudAuthAndDataService.hasActiveCloudSession()
+      );
+      if (hasCloudSession) {
+        // Respaldar inmediatamente en cloud_ventas_moviles para descarga automática en la PC al encenderse
+        cloudAuthAndDataService.pushMobileSaleToCloud(offlineSaleRecord, user).then((cloudPush) => {
+          if (cloudPush?.ok) {
+            primaryDb.put('sales', { ...offlineSaleRecord, cloudBackedUp: true, cloudBackedUpAt: new Date().toISOString() }).catch(() => {});
+          }
+        }).catch(() => {});
+        showToast(`☁️ Venta #${offlineInvoiceNum} guardada offline y respaldada en la nube 4G.`);
+      } else {
+        showToast(`⚡ Venta #${offlineInvoiceNum} guardada offline. Se sincronizará al conectar con la PC.`);
+      }
     } finally {
       setIsProcessingSale(false);
     }
@@ -1187,7 +1201,7 @@ export function useMobileCheckoutFlow({
     getCleanProductId, getProductUnitsMultiplier, productsMap, setSalesHistory,
     autoPrint, businessInfo, activeCurrencyMode, setPrintedReceipt,
     resetCheckoutTransientState, showToast, setPendingSalesCount,
-    user?.id, user?.companyId, user?.activeBranchId, user?.branchId
+    user
   ]);
 
   const generateEcoReceiptText = useCallback((sale) => {

@@ -24,6 +24,7 @@ import { db as primaryDb } from '../../services/db';
 import localDb from '../../db/localDb';
 import otaUpdateService from '../../services/otaUpdateService';
 import cloudRateSyncService from '../../services/cloudRateSyncService';
+import { hasSupabaseConfig } from '../../config/supabaseConfig';
 import {
   getDiagnosticEvents,
   clearDiagnosticEvents,
@@ -68,6 +69,7 @@ export default function MobileSyncCenterView({
   const [otaUpdateReady, setOtaUpdateReady] = useState(false);
   const [currentRate, setCurrentRate] = useState(() => localStorage.getItem('pos_exchange_rate') || '1.0');
   const [isUpdatingRate, setIsUpdatingRate] = useState(false);
+  const [cloudRateWsConnected, setCloudRateWsConnected] = useState(() => Boolean(cloudRateSyncService.isConnected));
   const [rateUpdatedAt, setRateUpdatedAt] = useState(() => {
     const saved = localStorage.getItem('pos_rate_updated_at');
     return saved ? new Date(saved).toLocaleTimeString() : null;
@@ -238,6 +240,9 @@ export default function MobileSyncCenterView({
     // Iniciar y suscribirse al servicio de sincronización automática 24/7 en tiempo real
     cloudRateSyncService.init();
     const unsub = cloudRateSyncService.subscribe((data) => {
+      if (typeof data?.isConnected === 'boolean') {
+        setCloudRateWsConnected(data.isConnected);
+      }
       if (data?.rate) {
         setCurrentRate(String(data.rate));
       }
@@ -626,12 +631,32 @@ export default function MobileSyncCenterView({
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+            <div className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${
+              !hasSupabaseConfig()
+                ? 'bg-slate-500/10 text-slate-400 border-slate-500/20'
+                : cloudRateWsConnected
+                  ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20'
+                  : 'bg-amber-500/10 text-amber-500 border-amber-500/20'
+            }`}>
               <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                {cloudRateWsConnected && (
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                )}
+                <span className={`relative inline-flex rounded-full h-2 w-2 ${
+                  !hasSupabaseConfig()
+                    ? 'bg-slate-400'
+                    : cloudRateWsConnected
+                      ? 'bg-emerald-500'
+                      : 'bg-amber-500'
+                }`}></span>
               </span>
-              <span>En Vivo 24/7</span>
+              <span>
+                {!hasSupabaseConfig()
+                  ? 'Sin Nube'
+                  : cloudRateWsConnected
+                    ? 'Realtime WS'
+                    : 'Polling HTTP'}
+              </span>
             </div>
           </div>
 

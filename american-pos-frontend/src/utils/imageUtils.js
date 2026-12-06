@@ -1,5 +1,6 @@
 import api, { getBaseUrl, isRemotePublicUrl } from '../services/api';
 import { getSupabaseStoragePublicUrl } from '../config/supabaseConfig';
+import secureMobileStorage from './secureMobileStorage';
 
 export const getSupabaseProductStorageUrl = () => getSupabaseStoragePublicUrl('product-images');
 export const SUPABASE_STORAGE_URL = getSupabaseProductStorageUrl();
@@ -85,7 +86,7 @@ const isCloudOrOfflineWithoutPc = () => {
         if (typeof localStorage === 'undefined') return false;
         const isCloudFlag = localStorage.getItem('isaac_pos_is_cloud_mode') === 'true';
         const isOfflineFlag = localStorage.getItem('isaac_pos_is_offline_mode') === 'true';
-        const hasPcToken = typeof sessionStorage !== 'undefined' && Boolean(sessionStorage.getItem('auth_token'));
+        const hasPcToken = Boolean(secureMobileStorage.getToken());
         return isCloudFlag || (isOfflineFlag && !hasPcToken);
     } catch {
         return false;
@@ -119,7 +120,7 @@ export const getImageCandidateUrls = (uri) => {
             const encodedName = filename.split('/').map((seg) => encodeURIComponent(seg)).join('/');
             const lanUrl = origin ? `${origin}/product_images/${encodedName}` : '';
             const dynamicCloudStorage = getSupabaseProductStorageUrl();
-            const cloudUrl = dynamicCloudStorage ? `${dynamicCloudStorage}/${encodeURIComponent(filename)}` : '';
+            const cloudUrl = dynamicCloudStorage ? `${dynamicCloudStorage}/${encodedName}` : '';
             const isPrivateLanUrl = typeof isRemotePublicUrl === 'function' ? !isRemotePublicUrl(trimmed) : false;
             if (mobileNoPc && cloudUrl && isPrivateLanUrl) {
                 return [cloudUrl];
@@ -140,7 +141,7 @@ export const getImageCandidateUrls = (uri) => {
         const filename = cleanPath.replace(/^product_images\//, '');
         const encodedPath = filename.split('/').map((seg) => encodeURIComponent(seg)).join('/');
         const dynamicCloudStorage = getSupabaseProductStorageUrl();
-        const cloudUrl = dynamicCloudStorage ? `${dynamicCloudStorage}/${encodeURIComponent(filename)}` : '';
+        const cloudUrl = dynamicCloudStorage ? `${dynamicCloudStorage}/${encodedPath}` : '';
         const lanUrl = origin ? `${origin}/product_images/${encodedPath}` : '';
 
         const ordered = [];

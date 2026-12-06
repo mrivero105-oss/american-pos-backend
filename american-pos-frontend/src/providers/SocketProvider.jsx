@@ -72,6 +72,16 @@ export const SocketProvider = ({ children }) => {
 
         if (!socketUrl) return;
         const authToken = secureMobileStorage.getToken();
+        const isCloudOnlyWithoutPcToken =
+            typeof localStorage !== 'undefined' &&
+            localStorage.getItem('isaac_pos_is_cloud_mode') === 'true' &&
+            !authToken;
+        // Sin JWT válido del servidor PC (o en operación 4G nube pura), no abrir Socket.IO infinito (ahorro de batería y cero 401 en bucle)
+        if (!authToken || isCloudOnlyWithoutPcToken) {
+            setSocket(null);
+            setIsConnected(false);
+            return;
+        }
         const newSocket = io(socketUrl, {
             auth: { token: authToken },
             reconnection: true,

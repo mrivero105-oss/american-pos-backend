@@ -589,8 +589,11 @@ export const AuthProvider = ({ children }) => {
                     }
                     sessionExpiredRef.current = false;
                     markOnlineAuthSuccess();
+                    localStorage.removeItem('isaac_pos_is_offline_mode');
+                    localStorage.removeItem('isaac_pos_is_cloud_mode');
                     setIsLocked(false);
                     secureMobileStorage.setSessionActive(true);
+                    window.dispatchEvent(new CustomEvent('auth-token-updated'));
                     return { success: true };
                 } catch (bioErr) {
                     if (bioErr?.response) {
@@ -628,8 +631,11 @@ export const AuthProvider = ({ children }) => {
                             saveOfflinePasswordVerifier(user, password).catch(() => {});
                         }
                         markOnlineAuthSuccess();
+                        localStorage.removeItem('isaac_pos_is_offline_mode');
+                        localStorage.removeItem('isaac_pos_is_cloud_mode');
                         setIsLocked(false);
                         secureMobileStorage.setSessionActive(true);
+                        window.dispatchEvent(new CustomEvent('auth-token-updated'));
                         return { success: true };
                     }
                 } catch (quickErr) {
@@ -655,11 +661,14 @@ export const AuthProvider = ({ children }) => {
                     }
                     sessionExpiredRef.current = false;
                     markOnlineAuthSuccess();
+                    localStorage.removeItem('isaac_pos_is_offline_mode');
+                    localStorage.removeItem('isaac_pos_is_cloud_mode');
                     saveOfflinePasswordVerifier(response.data.user, password).catch(() => {});
                     secureMobileStorage.setSessionActive(true);
                     setUser(response.data.user);
                     secureMobileStorage.setUserProfile(response.data.user);
                     setIsLocked(false);
+                    window.dispatchEvent(new CustomEvent('auth-token-updated'));
                     return { success: true };
                 }
                 return { success: false, message: 'PIN o contraseña incorrectos' };
@@ -1045,8 +1054,10 @@ export const AuthProvider = ({ children }) => {
             const wasExplicitLogout = localStorage.getItem(EXPLICIT_LOGOUT_KEY) === 'true';
 
             if (isNativeCapacitor) {
-                secureMobileStorage.restoreSyncKeyFromNative().catch(() => {});
-                secureMobileStorage.restoreCloudSessionFromNative().catch(() => {});
+                await Promise.all([
+                    secureMobileStorage.restoreSyncKeyFromNative().catch(() => {}),
+                    secureMobileStorage.restoreCloudSessionFromNative().catch(() => {})
+                ]);
             }
 
             if (wasSessionRevoked || wasExplicitLogout) {
@@ -1436,7 +1447,8 @@ export const AuthProvider = ({ children }) => {
             localStorage.removeItem(EXPLICIT_LOGOUT_KEY);
             localStorage.setItem('isaac_pos_is_offline_mode', 'true');
 
-            // Si hay internet y Supabase Cloud configurado, autenticar (v2) y/o sincronizar catálogo/ventas 24/7 en segundo plano
+            // Si hay internet y Supabase Cloud configurado, autenticar (v2) y/o sincronizar catálogo/ventas 24/7 en segundo plano.
+            // Si la nube confirma que el usuario fue desactivado/revocado, expulsar inmediatamente.
             if (!isDeviceOffline && hasSupabaseConfig()) {
                 (async () => {
                     try {
@@ -1444,6 +1456,20 @@ export const AuthProvider = ({ children }) => {
                             const bgCloud = await cloudAuthAndDataService.loginWithSupabaseCloud(cleanUsername, password);
                             if (bgCloud?.success) {
                                 localStorage.setItem('isaac_pos_is_cloud_mode', 'true');
+                            } else if (bgCloud && !bgCloud.unavailable && (bgCloud.code === 'ACCOUNT_INACTIVE' || bgCloud.status === 401)) {
+                                try {
+                                    localStorage.setItem(SESSION_REVOKED_KEY, 'true');
+                                    localStorage.removeItem(OFFLINE_VERIFIERS_KEY);
+                                    localStorage.removeItem(LAST_ONLINE_AUTH_KEY);
+                                    localStorage.removeItem('isaac_pos_is_offline_mode');
+                                    localStorage.removeItem('isaac_pos_is_cloud_mode');
+                                } catch { /* noop */ }
+                                secureMobileStorage.clearSession();
+                                setUser(null);
+                                window.dispatchEvent(new CustomEvent('auth-unauthorized', {
+                                    detail: { forced: true, reason: bgCloud.message || 'Tu cuenta fue desactivada o tus credenciales cambiaron.' }
+                                }));
+                                return;
                             }
                         }
                         await syncService.syncFromSupabaseCloud({ force: true });
@@ -1633,13 +1659,13 @@ export const AuthProvider = ({ children }) => {
                 } catch { /* noop */ }
             }
             if (!offlineUser) {
-                const savedCompanyId = (typeof localStorage !== 'undefined' && localStorage.getItem('companyId')) || '2';
+                const savedCompanyId = String((typeof localStorage !== 'undefined' && localStorage.getItem('companyId')) || '').trim();
                 offlineUser = {
                     id: cred.userId || cred.username,
                     username: cred.username || cred.name,
                     name: cred.name || cred.username,
                     role: cred.role || 'cashier',
-                    companyId: savedCompanyId
+                    ...(savedCompanyId ? { companyId: savedCompanyId } : {})
                 };
             }
             if (offlineUser.status === 'inactive') {
@@ -1725,7 +1751,9 @@ export const AuthProvider = ({ children }) => {
             }
             secureMobileStorage.setSessionActive(true);
             localStorage.removeItem('isaac_pos_is_offline_mode');
+            localStorage.removeItem('isaac_pos_is_cloud_mode');
             setUser(userData);
+            window.dispatchEvent(new CustomEvent('auth-token-updated'));
             syncService.autoSyncOnLogin().catch((e) => console.warn('[Auth] Auto-sync biométrico falló:', e?.message || e));
             return { success: true, user: userData };
         } catch (err) {

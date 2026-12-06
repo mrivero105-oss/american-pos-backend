@@ -91,6 +91,7 @@ public class PosNativeHardwarePlugin extends Plugin {
         biometricKeystoreManager = new NativeBiometricKeystoreManager(getContext(), ioExecutor);
         sqliteManager = new NativeSqliteManager(getContext());
         networkManager = new NativeNetworkManager(getContext(), networkDiscoveryExecutor);
+        networkManager.startNetworkMonitoring(info -> notifyListeners("nativeNetworkChanged", info));
         shareAndVoiceManager = new NativeShareAndVoiceManager(getContext(), ioExecutor);
         crashTelemetryManager = new NativeCrashTelemetryManager(getContext(), ioExecutor);
     }
@@ -621,6 +622,7 @@ public class PosNativeHardwarePlugin extends Plugin {
         if (usbPrinterManager != null) usbPrinterManager.shutdown();
         if (visionManager != null) visionManager.shutdown();
         if (sqliteManager != null) sqliteManager.shutdown();
+        if (networkManager != null) networkManager.shutdown();
         try {
             ioExecutor.shutdownNow();
         } catch (Exception ignored) {}

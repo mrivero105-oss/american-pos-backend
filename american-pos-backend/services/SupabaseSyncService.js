@@ -13,7 +13,10 @@ const REQUIRED_CLOUD_TABLES = [
     'cloud_productos',
     'cloud_clientes',
     'cloud_ventas',
-    'cloud_cierres_caja'
+    'cloud_cierres_caja',
+    'cloud_usuarios',
+    'cloud_ventas_moviles',
+    'cloud_telemetria_movil'
 ];
 
 function isPrivateOrLocalHostname(rawHost) {
@@ -334,13 +337,52 @@ class SupabaseSyncService {
             }
         }
 
+        let extendedProductsSchemaOk = false;
+        let extendedProductsSchemaError = null;
+        try {
+            const colRes = await axios.get(`${normalizedUrl}/rest/v1/cloud_productos?select=id,company_id,imagen_url&limit=1`, {
+                headers: authHeaders,
+                timeout: 8000,
+                validateStatus: () => true
+            });
+            extendedProductsSchemaOk = colRes.status >= 200 && colRes.status < 300;
+            if (!extendedProductsSchemaOk) {
+                extendedProductsSchemaError = colRes.data?.message || `HTTP ${colRes.status}`;
+            }
+        } catch (err) {
+            extendedProductsSchemaError = err?.message || 'Error verificando columnas v2 en cloud_productos';
+        }
+
+        let authFunctionOk = false;
+        let authFunctionStatus = 0;
+        let authFunctionError = null;
+        try {
+            const fnRes = await axios.options(`${normalizedUrl}/functions/v1/pos-cloud-auth`, {
+                headers: targetAnonKey ? { apikey: targetAnonKey } : authHeaders,
+                timeout: 8000,
+                validateStatus: () => true
+            });
+            authFunctionStatus = fnRes.status;
+            // 200/204/400/405 confirman despliegue activo; 404 indica función no desplegada
+            authFunctionOk = fnRes.status !== 404 && fnRes.status >= 200 && fnRes.status < 500;
+            if (!authFunctionOk) {
+                authFunctionError = fnRes.data?.message || `HTTP ${fnRes.status}`;
+            }
+        } catch (err) {
+            authFunctionError = err?.message || 'Error consultando Edge Function pos-cloud-auth';
+        }
+
         const allTablesOk = tables.every((t) => t.ok);
-        const ok = allTablesOk && bucketOk && (!anonCheck.tested || anonCheck.ok);
+        const cloudV2Ready = allTablesOk && extendedProductsSchemaOk && authFunctionOk;
+        const ok = cloudV2Ready && bucketOk && (!anonCheck.tested || anonCheck.ok);
 
         return {
             ok,
+            cloudV2Ready,
             supabaseUrl: normalizedUrl,
             tables,
+            extendedProductsSchema: { ok: extendedProductsSchemaOk, error: extendedProductsSchemaError },
+            authFunction: { name: 'pos-cloud-auth', ok: authFunctionOk, status: authFunctionStatus, error: authFunctionError },
             bucket: { name: 'product-images', ok: bucketOk, error: bucketError },
             anonCheck,
             missingTables: tables.filter((t) => !t.ok).map((t) => t.name)
@@ -1030,6 +1072,7 @@ class SupabaseSyncService {
                 });
                 const custPayloads = (allCustomers || []).map((c) => ({
                     id: String(c.id),
+                    company_id: String(c.companyId || companyKey || '2'),
                     sucursal_id: this.branchId || 'principal',
                     nombre: String(c.name || ''),
                     identificacion: String(c.idDocument || '').substring(0, 50),
@@ -1041,7 +1084,7 @@ class SupabaseSyncService {
                 }));
                 const custRes = await this._upsertChunks('cloud_clientes', custPayloads, {
                     fallbackMapper: (row) => {
-                        const { sucursal_id: _s, ...base } = row;
+                        const { sucursal_id: _s, company_id: _c, ...base } = row;
                         return base;
                     },
                     chunkSize: 200
@@ -1094,6 +1137,7 @@ class SupabaseSyncService {
                     const rateVal = Number(s.exchangeRate || 1) || 1;
                     return {
                         ...buildSaleBase(s),
+                        company_id: String(s.companyId || companyKey || '2'),
                         total_bs: Number((Number(s.total || 0) * rateVal).toFixed(2)),
                         tasa_cambio: rateVal,
                         cajero_nombre: String(s.cashierName || ''),
@@ -1102,7 +1146,7 @@ class SupabaseSyncService {
                 });
                 const salesRes = await this._upsertChunks('cloud_ventas', salePayloads, {
                     fallbackMapper: (row) => {
-                        const { total_bs: _tb, tasa_cambio: _tc, cajero_nombre: _cn, estado: _st, ...base } = row;
+                        const { company_id: _cid, total_bs: _tb, tasa_cambio: _tc, cajero_nombre: _cn, estado: _st, ...base } = row;
                         return base;
                     },
                     chunkSize: 100
@@ -1122,6 +1166,7 @@ class SupabaseSyncService {
                 });
                 const shiftPayloads = (recentShifts || []).map((sh) => ({
                     id: String(sh.id),
+                    company_id: String(sh.companyId || companyKey || '2'),
                     sucursal_id: String(sh.branchId || this.branchId || 'principal'),
                     cajero_nombre: String(sh.userName || sh.cashierName || 'Cajero'),
                     monto_apertura: Number(Number(sh.initialAmount || sh.openingAmount || 0).toFixed(2)),
@@ -1132,7 +1177,13 @@ class SupabaseSyncService {
                     fecha_apertura: sh.openedAt || sh.createdAt || null,
                     fecha_cierre: sh.closedAt || sh.updatedAt || new Date().toISOString()
                 }));
-                const shiftsRes = await this._upsertChunks('cloud_cierres_caja', shiftPayloads, { chunkSize: 100 });
+                const shiftsRes = await this._upsertChunks('cloud_cierres_caja', shiftPayloads, {
+                    fallbackMapper: (row) => {
+                        const { company_id: _cid, ...base } = row;
+                        return base;
+                    },
+                    chunkSize: 100
+                });
                 summary.cashShifts = shiftsRes.synced;
             } catch (e) {
                 summary.warnings.push(`cashShifts: ${e?.response?.data?.message || e.message}`);
@@ -1215,6 +1266,113 @@ class SupabaseSyncService {
         });
     }
 
+    /**
+     * Descarga idempotente de ventas móviles creadas fuera del local en 4G (cloud_ventas_moviles)
+     * e ingesta en PostgreSQL local vía SaleService.processSale (idempotente por clientTransactionId).
+     */
+    async pullMobileSalesFromCloud(limit = 50) {
+        if (!this._isIsolatedEnv()) {
+            this.refreshCredentials();
+        }
+        if (this._isRealCloudTargetInIsolatedEnv()) {
+            return { success: false, skipped: true, imported: 0, errors: 0 };
+        }
+        if (!this.supabaseUrl || !this.serviceKey) {
+            return { success: false, skipped: true, imported: 0, errors: 0 };
+        }
+        if (this._isPullingMobileSales) {
+            return { success: false, skipped: true, reason: 'in_flight', imported: 0, errors: 0 };
+        }
+        this._isPullingMobileSales = true;
+
+        const headers = {
+            apikey: this.serviceKey,
+            Authorization: `Bearer ${this.serviceKey}`,
+            'Content-Type': 'application/json'
+        };
+
+        try {
+            const res = await axios.get(
+                `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?sync_status=eq.PENDING_PC&order=created_at.asc&limit=${Math.max(1, Math.min(100, Number(limit) || 50))}`,
+                { headers, timeout: 12000, validateStatus: () => true }
+            );
+            if (res.status === 404 || res.status === 400) {
+                return { success: true, skipped: true, reason: 'table_not_ready', imported: 0, errors: 0 };
+            }
+            if (res.status < 200 || res.status >= 300 || !Array.isArray(res.data)) {
+                return { success: false, imported: 0, errors: 0, status: res.status };
+            }
+            const rows = res.data;
+            if (rows.length === 0) {
+                return { success: true, imported: 0, errors: 0 };
+            }
+
+            const SaleService = require('./SaleService');
+            const companyKey = normalizeCompanyId(process.env.COMPANY_ID || '2');
+            let imported = 0;
+            let errors = 0;
+
+            for (const row of rows) {
+                const rawPayload = row?.payload && typeof row.payload === 'object' ? row.payload : null;
+                if (!rawPayload || !Array.isArray(rawPayload.items) || rawPayload.items.length === 0) {
+                    errors += 1;
+                    await axios.patch(
+                        `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?id=eq.${encodeURIComponent(String(row.id))}`,
+                        { sync_status: 'INVALID_PAYLOAD' },
+                        { headers, timeout: 8000, validateStatus: () => true }
+                    ).catch(() => {});
+                    continue;
+                }
+
+                const targetCompanyId = String(row.company_id || rawPayload.companyId || companyKey || '2');
+                const reqUser = {
+                    id: String(row.cashier_id || rawPayload.cashierId || rawPayload.userId || 'mobile-cloud'),
+                    name: String(row.cashier_name || rawPayload.cashierName || 'Cajero Móvil'),
+                    companyId: targetCompanyId,
+                    activeBranchId: String(rawPayload.branchId || row.sucursal_id || '1'),
+                    role: 'cashier'
+                };
+                const saleData = {
+                    ...rawPayload,
+                    id: String(rawPayload.clientTransactionId || rawPayload.id || row.id),
+                    clientTransactionId: String(rawPayload.clientTransactionId || rawPayload.id || row.id),
+                    companyId: targetCompanyId,
+                    isOfflineSync: true,
+                    origin: 'supabase_cloud_mobile'
+                };
+
+                try {
+                    await runWithTenantContext({ companyId: targetCompanyId, userId: reqUser.id, isSuperAdmin: true }, async () => {
+                        await SaleService.processSale(reqUser, saleData, { allowOfflineBackfill: true });
+                    });
+
+                    await axios.patch(
+                        `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?id=eq.${encodeURIComponent(String(row.id))}`,
+                        {
+                            sync_status: 'SYNCED_TO_PC',
+                            synced_to_pc_at: new Date().toISOString()
+                        },
+                        { headers, timeout: 8000, validateStatus: () => true }
+                    );
+                    imported += 1;
+                } catch (saleErr) {
+                    errors += 1;
+                    console.warn(`[SUPABASE PULL MOBILE SALES] Error importando venta móvil ${row.id}:`, saleErr?.message || saleErr);
+                }
+            }
+
+            if (imported > 0) {
+                console.log(`☁️ [SUPABASE PULL MOBILE SALES] ✅ ${imported} venta(s) móvil(es) 4G importadas a PostgreSQL local.`);
+            }
+            return { success: true, imported, errors };
+        } catch (err) {
+            console.warn('[SUPABASE PULL MOBILE SALES] Error consultando cloud_ventas_moviles:', err?.message || err);
+            return { success: false, imported: 0, errors: 1, error: err?.message };
+        } finally {
+            this._isPullingMobileSales = false;
+        }
+    }
+
     start(intervalMs = 15000) {
         if (this._isIsolatedEnv()) {
             console.log('🧪 [SUPABASE SYNC] Worker periódico omitido en entorno aislado/test.');
@@ -1224,7 +1382,8 @@ class SupabaseSyncService {
         console.log(`[SUPABASE SYNC] Worker iniciado (Intervalo: ${intervalMs / 1000}s)`);
         this.timer = setInterval(async () => { 
             await this.processBatch(); 
-            await this.syncConfig(); 
+            await this.syncConfig();
+            await this.pullMobileSalesFromCloud().catch(() => {});
         }, intervalMs);
         if (typeof this.timer.unref === 'function') this.timer.unref();
 

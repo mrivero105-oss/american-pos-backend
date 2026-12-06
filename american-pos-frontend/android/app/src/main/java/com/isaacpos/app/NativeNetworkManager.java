@@ -35,12 +35,74 @@ final class NativeNetworkManager {
     private static final int UDP_DISCOVERY_PORT = 41234;
     private static final int DEFAULT_UDP_TIMEOUT_MS = 2500;
 
+    interface NetworkChangeListener {
+        void onNetworkChanged(JSObject info);
+    }
+
     private final Context appContext;
     private final ExecutorService ioExecutor;
+    private ConnectivityManager.NetworkCallback activeNetworkCallback;
+    private String lastNotifiedSignature = "";
 
     NativeNetworkManager(Context context, ExecutorService ioExecutor) {
         this.appContext = context.getApplicationContext();
         this.ioExecutor = ioExecutor;
+    }
+
+    synchronized void startNetworkMonitoring(final NetworkChangeListener listener) {
+        if (listener == null || activeNetworkCallback != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return;
+        }
+        try {
+            final ConnectivityManager cm = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    dispatchNetworkSnapshot(listener);
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    dispatchNetworkSnapshot(listener);
+                }
+
+                @Override
+                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    dispatchNetworkSnapshot(listener);
+                }
+            };
+            cm.registerDefaultNetworkCallback(cb);
+            activeNetworkCallback = cb;
+        } catch (Exception ignored) {}
+    }
+
+    private void dispatchNetworkSnapshot(final NetworkChangeListener listener) {
+        ioExecutor.execute(() -> {
+            try {
+                JSObject snap = buildNetworkInfoSnapshot();
+                String sig = snap.optString("transportType", "none")
+                    + "|" + snap.optBoolean("isConnected", false)
+                    + "|" + snap.optString("ip", "");
+                if (sig.equals(lastNotifiedSignature)) {
+                    return;
+                }
+                lastNotifiedSignature = sig;
+                listener.onNetworkChanged(snap);
+            } catch (Exception ignored) {}
+        });
+    }
+
+    synchronized void shutdown() {
+        if (activeNetworkCallback != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    cm.unregisterNetworkCallback(activeNetworkCallback);
+                }
+            } catch (Exception ignored) {}
+            activeNetworkCallback = null;
+        }
     }
 
     private static String computeBroadcastAddress(String ipv4, int prefixLength) {
@@ -67,6 +129,11 @@ final class NativeNetworkManager {
 
     void getNetworkInfo(PluginCall call) {
         ioExecutor.execute(() -> {
+            call.resolve(buildNetworkInfoSnapshot());
+        });
+    }
+
+    private JSObject buildNetworkInfoSnapshot() {
             String ipAddress = "";
             String gateway = "";
             String subnet = "";
@@ -166,8 +233,7 @@ final class NativeNetworkManager {
             res.put("isEthernet", isEthernet);
             res.put("isCellular", isCellular);
             res.put("isConnected", isConnected);
-            call.resolve(res);
-        });
+            return res;
     }
 
     /**

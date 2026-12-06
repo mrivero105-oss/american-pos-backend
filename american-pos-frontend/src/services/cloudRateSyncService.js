@@ -148,10 +148,9 @@ class CloudRateSyncService {
       this.ws = new WebSocket(wsUrl);
 
       this.ws.onopen = () => {
-        this.isConnected = true;
-        this.stopPolling();
+        // Mantener polling activo hasta recibir phx_reply con status === 'ok' del phx_join
         clearTimeout(this.reconnectTimer);
-        // Enviar unión al topic del canal de postgres_changes para cloud_configuracion
+        this._joinRef = 'rate_join_' + Date.now();
         const joinMsg = {
           topic: 'realtime:public:cloud_configuracion',
           event: 'phx_join',
@@ -162,7 +161,7 @@ class CloudRateSyncService {
               postgres_changes: [{ event: '*', schema: 'public', table: 'cloud_configuracion' }]
             }
           },
-          ref: 'rate_join_' + Date.now()
+          ref: this._joinRef
         };
         this.ws.send(JSON.stringify(joinMsg));
 
@@ -178,13 +177,24 @@ class CloudRateSyncService {
             }));
           }
         }, 25000);
-
-        this.notifyStatus(true);
       };
 
       this.ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
+          // Confirmar suscripción real de Phoenix Realtime antes de detener el polling HTTP
+          if (msg.event === 'phx_reply' && msg.topic === 'realtime:public:cloud_configuracion') {
+            if (msg.payload?.status === 'ok') {
+              this.isConnected = true;
+              this.stopPolling();
+              this.notifyStatus(true);
+            } else {
+              this.isConnected = false;
+              this.notifyStatus(false);
+              this.startPolling();
+            }
+            return;
+          }
           // Si el mensaje es de postgres_changes sobre cloud_configuracion
           if (msg.event === 'postgres_changes' || (msg.topic && msg.topic.includes('cloud_configuracion') && msg.payload?.data)) {
             const record = msg.payload?.data?.record || msg.payload?.record || msg.payload?.new;

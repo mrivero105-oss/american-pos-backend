@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS public.cloud_clientes (
     saldo_pendiente NUMERIC(14, 2) NOT NULL DEFAULT 0,
     actualizado_el TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE public.cloud_clientes ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT '2';
 ALTER TABLE public.cloud_clientes ADD COLUMN IF NOT EXISTS sucursal_id TEXT NOT NULL DEFAULT 'principal';
 CREATE INDEX IF NOT EXISTS idx_cloud_clientes_nombre ON public.cloud_clientes (nombre);
 
@@ -88,6 +89,7 @@ CREATE TABLE IF NOT EXISTS public.cloud_ventas (
     items_detalle JSONB NOT NULL DEFAULT '[]'::jsonb,
     fecha_hora TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE public.cloud_ventas ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT '2';
 ALTER TABLE public.cloud_ventas ADD COLUMN IF NOT EXISTS sucursal_id TEXT NOT NULL DEFAULT 'principal';
 ALTER TABLE public.cloud_ventas ADD COLUMN IF NOT EXISTS total_bs NUMERIC(14, 2) NOT NULL DEFAULT 0;
 ALTER TABLE public.cloud_ventas ADD COLUMN IF NOT EXISTS tasa_cambio NUMERIC(14, 4) NOT NULL DEFAULT 1;
@@ -108,6 +110,7 @@ CREATE TABLE IF NOT EXISTS public.cloud_cierres_caja (
     fecha_apertura TIMESTAMPTZ,
     fecha_cierre TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE public.cloud_cierres_caja ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT '2';
 ALTER TABLE public.cloud_cierres_caja ADD COLUMN IF NOT EXISTS sucursal_id TEXT NOT NULL DEFAULT 'principal';
 CREATE INDEX IF NOT EXISTS idx_cloud_cierres_fecha ON public.cloud_cierres_caja (fecha_cierre DESC);
 
@@ -155,14 +158,45 @@ CREATE TABLE IF NOT EXISTS public.cloud_ventas_moviles (
 CREATE INDEX IF NOT EXISTS idx_cloud_ventas_moviles_status_created
     ON public.cloud_ventas_moviles (sync_status, created_at DESC);
 
--- 8. Seguridad RLS (Row Level Security) + Grants explícitos:
+-- 7B. Rate-limit persistente en PostgreSQL para Edge Function `pos-cloud-auth`
+--     (inmune a reinicios fríos y múltiples instancias Edge; solo accesible vía service_role)
+CREATE TABLE IF NOT EXISTS public.cloud_auth_rate_limits (
+    rate_key TEXT PRIMARY KEY,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    lock_until TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 7C. Telemetría propia 24/7 de crashes/errores móviles Android (respaldo 4G sin terceros)
+CREATE TABLE IF NOT EXISTS public.cloud_telemetria_movil (
+    id TEXT PRIMARY KEY,
+    company_id TEXT NOT NULL DEFAULT '2',
+    terminal_id TEXT DEFAULT '',
+    user_id TEXT DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'error',
+    severity TEXT NOT NULL DEFAULT 'error',
+    app_version TEXT DEFAULT '',
+    apk_version_code INTEGER DEFAULT 0,
+    distribution TEXT DEFAULT '',
+    device_model TEXT DEFAULT '',
+    sdk_int INTEGER DEFAULT 0,
+    message TEXT NOT NULL DEFAULT '',
+    stack TEXT DEFAULT '',
+    meta JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_cloud_telemetria_movil_company_created
+    ON public.cloud_telemetria_movil (company_id, created_at DESC);
+
+-- 8. Seguridad RLS (Row Level Security) + Grants explícitos multi-tenant:
 --    - cloud_configuracion: lectura anónima/autenticada solo fila 'general' (tasa 24/7).
 --    - cloud_productos, cloud_clientes, cloud_ventas, cloud_cierres_caja:
---      lectura exclusiva para usuarios autenticados con claim server-side
---      `app_metadata.pos_active = true` emitido por `pos-cloud-auth`.
---    - cloud_ventas_moviles: inserción/lectura solo para usuarios autenticados activos
---      atados a su `app_metadata.pos_user_id`.
---    - cloud_usuarios: ZERO acceso desde Data API (`anon` y `authenticated` revocados).
+--      lectura exclusiva para usuarios autenticados con `app_metadata.pos_active = true`
+--      y coincidencia de tenant `company_id = app_metadata.pos_company_id`.
+--    - cloud_ventas_moviles: inserción/lectura multi-tenant atada a `pos_company_id` y
+--      (para lectura) propio cajero o rol supervisor/admin.
+--    - cloud_telemetria_movil: inserción autenticada multi-tenant; lectura solo service_role/admin.
+--    - cloud_usuarios y cloud_auth_rate_limits: ZERO acceso desde Data API (`anon` y `authenticated`).
 ALTER TABLE public.cloud_configuracion ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cloud_productos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cloud_clientes ENABLE ROW LEVEL SECURITY;
@@ -170,14 +204,18 @@ ALTER TABLE public.cloud_ventas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cloud_cierres_caja ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cloud_usuarios ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cloud_ventas_moviles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cloud_auth_rate_limits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cloud_telemetria_movil ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON public.cloud_usuarios FROM anon, authenticated;
+REVOKE ALL ON public.cloud_auth_rate_limits FROM anon, authenticated;
 GRANT SELECT ON public.cloud_configuracion TO anon, authenticated;
 GRANT SELECT ON public.cloud_productos TO authenticated;
 GRANT SELECT ON public.cloud_clientes TO authenticated;
 GRANT SELECT ON public.cloud_ventas TO authenticated;
 GRANT SELECT ON public.cloud_cierres_caja TO authenticated;
 GRANT SELECT, INSERT ON public.cloud_ventas_moviles TO authenticated;
+GRANT INSERT ON public.cloud_telemetria_movil TO authenticated;
 
 DROP POLICY IF EXISTS "allow_anon_read_cloud_config" ON public.cloud_configuracion;
 CREATE POLICY "allow_anon_read_cloud_config"
@@ -193,6 +231,7 @@ CREATE POLICY "pos_auth_read_cloud_productos"
     TO authenticated
     USING (
         COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_active')::boolean, false) = true
+        AND company_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_company_id'), '')
     );
 
 DROP POLICY IF EXISTS "pos_auth_read_cloud_clientes" ON public.cloud_clientes;
@@ -202,6 +241,7 @@ CREATE POLICY "pos_auth_read_cloud_clientes"
     TO authenticated
     USING (
         COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_active')::boolean, false) = true
+        AND company_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_company_id'), '')
     );
 
 DROP POLICY IF EXISTS "pos_auth_read_cloud_ventas" ON public.cloud_ventas;
@@ -211,6 +251,7 @@ CREATE POLICY "pos_auth_read_cloud_ventas"
     TO authenticated
     USING (
         COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_active')::boolean, false) = true
+        AND company_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_company_id'), '')
     );
 
 DROP POLICY IF EXISTS "pos_auth_read_cloud_cierres" ON public.cloud_cierres_caja;
@@ -220,6 +261,7 @@ CREATE POLICY "pos_auth_read_cloud_cierres"
     TO authenticated
     USING (
         COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_active')::boolean, false) = true
+        AND company_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_company_id'), '')
     );
 
 DROP POLICY IF EXISTS "pos_auth_read_cloud_ventas_moviles" ON public.cloud_ventas_moviles;
@@ -229,6 +271,11 @@ CREATE POLICY "pos_auth_read_cloud_ventas_moviles"
     TO authenticated
     USING (
         COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_active')::boolean, false) = true
+        AND company_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_company_id'), '')
+        AND (
+            cashier_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_user_id'), '')
+            OR LOWER(COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_role'), '')) IN ('admin', 'owner', 'superadmin', 'manager', 'supervisor', 'gerente', 'administrador')
+        )
     );
 
 DROP POLICY IF EXISTS "pos_auth_insert_cloud_ventas_moviles" ON public.cloud_ventas_moviles;
@@ -238,7 +285,18 @@ CREATE POLICY "pos_auth_insert_cloud_ventas_moviles"
     TO authenticated
     WITH CHECK (
         COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_active')::boolean, false) = true
+        AND company_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_company_id'), '')
         AND cashier_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_user_id'), '')
+    );
+
+DROP POLICY IF EXISTS "pos_auth_insert_cloud_telemetria_movil" ON public.cloud_telemetria_movil;
+CREATE POLICY "pos_auth_insert_cloud_telemetria_movil"
+    ON public.cloud_telemetria_movil
+    FOR INSERT
+    TO authenticated
+    WITH CHECK (
+        COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_active')::boolean, false) = true
+        AND company_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_company_id'), '')
     );
 
 -- 9. Habilitar Realtime en cloud_configuracion para actualización instantánea de tasa en móviles
