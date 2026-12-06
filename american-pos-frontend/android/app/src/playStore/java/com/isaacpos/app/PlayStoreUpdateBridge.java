@@ -7,15 +7,21 @@ import com.google.android.play.core.appupdate.AppUpdateInfo;
 import com.google.android.play.core.appupdate.AppUpdateManager;
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory;
 import com.google.android.play.core.appupdate.AppUpdateOptions;
+import com.google.android.play.core.install.InstallStateUpdatedListener;
 import com.google.android.play.core.install.model.AppUpdateType;
+import com.google.android.play.core.install.model.InstallStatus;
 import com.google.android.play.core.install.model.UpdateAvailability;
 
 /**
  * Puente nativo de Google Play In-App Updates (solo compilado en flavor playStore).
+ * Soporta ciclo completo FLEXIBLE (InstallStateUpdatedListener -> completeUpdate)
+ * e IMMEDIATE (reanudación automática en onResume).
  */
 final class PlayStoreUpdateBridge {
 
     private static final int PLAY_UPDATE_REQUEST_CODE = 24091;
+    private static volatile AppUpdateManager activeManager;
+    private static volatile InstallStateUpdatedListener activeListener;
 
     private PlayStoreUpdateBridge() {}
 
@@ -27,13 +33,20 @@ final class PlayStoreUpdateBridge {
         final boolean immediate = Boolean.TRUE.equals(call.getBoolean("immediate", false));
         try {
             AppUpdateManager manager = AppUpdateManagerFactory.create(activity.getApplicationContext());
+            activeManager = manager;
             manager.getAppUpdateInfo().addOnSuccessListener((AppUpdateInfo info) -> {
+                if (info.installStatus() == InstallStatus.DOWNLOADED) {
+                    try { manager.completeUpdate(); } catch (Exception ignored) {}
+                }
                 boolean available = info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE;
                 int updateType = immediate ? AppUpdateType.IMMEDIATE : AppUpdateType.FLEXIBLE;
                 boolean typeAllowed = available && info.isUpdateTypeAllowed(updateType);
                 boolean started = false;
 
                 if (typeAllowed) {
+                    if (!immediate) {
+                        registerFlexibleListener(manager);
+                    }
                     try {
                         started = manager.startUpdateFlowForResult(
                             info,
@@ -72,5 +85,50 @@ final class PlayStoreUpdateBridge {
             res.put("error", e.getMessage());
             call.resolve(res);
         }
+    }
+
+    private static synchronized void registerFlexibleListener(AppUpdateManager manager) {
+        if (activeListener != null) {
+            try { manager.unregisterListener(activeListener); } catch (Exception ignored) {}
+        }
+        activeListener = state -> {
+            if (state != null && state.installStatus() == InstallStatus.DOWNLOADED) {
+                try {
+                    manager.unregisterListener(activeListener);
+                } catch (Exception ignored) {}
+                activeListener = null;
+                try {
+                    manager.completeUpdate();
+                } catch (Exception ignored) {}
+            }
+        };
+        try {
+            manager.registerListener(activeListener);
+        } catch (Exception ignored) {}
+    }
+
+    static void resumePendingUpdate(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        try {
+            AppUpdateManager manager = activeManager != null
+                ? activeManager
+                : AppUpdateManagerFactory.create(activity.getApplicationContext());
+            manager.getAppUpdateInfo().addOnSuccessListener((AppUpdateInfo info) -> {
+                if (info.installStatus() == InstallStatus.DOWNLOADED) {
+                    try { manager.completeUpdate(); } catch (Exception ignored) {}
+                    return;
+                }
+                if (info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
+                    try {
+                        manager.startUpdateFlowForResult(
+                            info,
+                            activity,
+                            AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build(),
+                            PLAY_UPDATE_REQUEST_CODE
+                        );
+                    } catch (Exception ignored) {}
+                }
+            });
+        } catch (Exception ignored) {}
     }
 }

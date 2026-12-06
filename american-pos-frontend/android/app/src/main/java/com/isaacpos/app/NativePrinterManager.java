@@ -579,20 +579,22 @@ final class NativePrinterManager {
 
     @SuppressLint("MissingPermission")
     private int printViaBleGattWithRetry(BluetoothDevice device, byte[] payload) throws Exception {
+        final AtomicInteger bytesWritten = new AtomicInteger(0);
         try {
-            return printViaBleGatt(device, payload);
+            return printViaBleGatt(device, payload, bytesWritten);
         } catch (Exception firstErr) {
+            // Solo reintentar si falló el handshake/conexión ANTES de enviar bytes al papel (evita tickets duplicados)
             String msg = String.valueOf(firstErr.getMessage());
-            if (msg.contains("status=133") || msg.contains("status=8") || msg.contains("GATT")) {
+            if (bytesWritten.get() == 0 && (msg.contains("status=133") || msg.contains("status=8") || msg.contains("GATT"))) {
                 try { Thread.sleep(380L); } catch (InterruptedException ignored) {}
-                return printViaBleGatt(device, payload);
+                return printViaBleGatt(device, payload, new AtomicInteger(0));
             }
             throw firstErr;
         }
     }
 
     @SuppressLint("MissingPermission")
-    private int printViaBleGatt(BluetoothDevice device, byte[] payload) throws Exception {
+    private int printViaBleGatt(BluetoothDevice device, byte[] payload, AtomicInteger bytesWrittenCounter) throws Exception {
         final CountDownLatch connectedLatch = new CountDownLatch(1);
         final CountDownLatch disconnectedLatch = new CountDownLatch(1);
         final CountDownLatch mtuLatch = new CountDownLatch(1);
@@ -709,8 +711,9 @@ final class NativePrinterManager {
                 }
 
                 offset += len;
+                bytesWrittenCounter.set(offset);
                 if (offset < payload.length) {
-                    Thread.sleep(BLE_CHUNK_PACING_MS);
+                    Thread.sleep(Math.max(18L, BLE_CHUNK_PACING_MS));
                 }
             }
 
@@ -808,10 +811,18 @@ final class NativePrinterManager {
 
         ioExecutor.execute(() -> {
             try {
-                // Validación post-DNS anti DNS-rebinding / anti-SSRF
-                InetAddress resolvedAddress = InetAddress.getByName(host);
-                String resolvedIp = resolvedAddress != null ? resolvedAddress.getHostAddress() : null;
-                if (!NativeHardwareUtils.isAllowedResolvedPrinterIp(resolvedIp)) {
+                // Validación post-DNS anti DNS-rebinding / anti-SSRF priorizando IPv4 RFC1918 (soporta .local dual-stack)
+                InetAddress[] resolvedAll = InetAddress.getAllByName(host);
+                InetAddress resolvedAddress = null;
+                if (resolvedAll != null) {
+                    for (InetAddress candidate : resolvedAll) {
+                        if (candidate != null && NativeHardwareUtils.isAllowedResolvedPrinterIp(candidate.getHostAddress())) {
+                            resolvedAddress = candidate;
+                            break;
+                        }
+                    }
+                }
+                if (resolvedAddress == null) {
                     call.reject("Destino de impresora bloqueado post-DNS: solo se permiten direcciones IPv4 RFC1918 privadas.");
                     return;
                 }

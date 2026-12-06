@@ -49,6 +49,7 @@ export default function MobileSettingsView({
   onOpenSyncCenter,
   onOpenQuickCashierSwitch,
   onLogout,
+  canManageSettings = true,
   showToast = () => {}
 }) {
   const [autoPrint, setAutoPrint] = useState(() => {
@@ -60,9 +61,16 @@ export default function MobileSettingsView({
   });
   const [paperWidth, setPaperWidth] = useState(() => {
     try {
-      return localStorage.getItem('pos_printer_paper_width') || '58';
+      const unified = localStorage.getItem('pos_mobile_paper_width');
+      if (unified === '80mm' || unified === '58mm') return unified;
+      const legacy = localStorage.getItem('pos_printer_paper_width');
+      if (legacy === '80' || legacy === '80mm') {
+        localStorage.setItem('pos_mobile_paper_width', '80mm');
+        return '80mm';
+      }
+      return '58mm';
     } catch {
-      return '58';
+      return '58mm';
     }
   });
   const [printerSummary, setPrinterSummary] = useState(() => mobilePrinterService.getActivePrinterSummary());
@@ -71,9 +79,8 @@ export default function MobileSettingsView({
   const [otaChannel, setOtaChannelState] = useState(() => otaUpdateService.getChannel());
   const [distInfo, setDistInfo] = useState({ distribution: 'enterpriseDirect', httpsOnly: false, allowDirectApkDownload: true });
   const [deviceSecurity, setDeviceSecurity] = useState(() => getLastDeviceSecuritySnapshot());
-
-  const lanIp = getSavedLanServerIp();
-  const funnelUrl = getRemoteServerUrl();
+  const [lanIp, setLanIp] = useState(() => getSavedLanServerIp());
+  const [funnelUrl, setFunnelUrl] = useState(() => getRemoteServerUrl());
   const appVersion = String(import.meta.env.VITE_MOBILE_BUILD_VERSION || '24.4.2');
 
   useEffect(() => {
@@ -82,12 +89,21 @@ export default function MobileSettingsView({
       setSpoolerStatus(st);
       setPrinterSummary(mobilePrinterService.getActivePrinterSummary());
     });
+    const refreshNetworkEndpoints = () => {
+      setLanIp(getSavedLanServerIp());
+      setFunnelUrl(getRemoteServerUrl());
+      setPrinterSummary(mobilePrinterService.getActivePrinterSummary());
+    };
+    window.addEventListener('api-base-url-changed', refreshNetworkEndpoints);
+    window.addEventListener('server-discovered', refreshNetworkEndpoints);
     if (Capacitor.isNativePlatform()) {
       getNativeDistributionInfo().then(setDistInfo).catch(() => {});
       runDeviceSecurityCheck().then(setDeviceSecurity).catch(() => {});
     }
     return () => {
       unsub();
+      window.removeEventListener('api-base-url-changed', refreshNetworkEndpoints);
+      window.removeEventListener('server-discovered', refreshNetworkEndpoints);
     };
   }, []);
 
@@ -101,11 +117,13 @@ export default function MobileSettingsView({
   };
 
   const handlePaperWidthChange = (width) => {
-    setPaperWidth(width);
+    const normalized = width === '80' || width === '80mm' ? '80mm' : '58mm';
+    setPaperWidth(normalized);
     try {
-      localStorage.setItem('pos_printer_paper_width', width);
+      localStorage.setItem('pos_mobile_paper_width', normalized);
+      localStorage.removeItem('pos_printer_paper_width');
     } catch { /* noop */ }
-    showToast(`📏 Ancho de papel ajustado a ${width}mm`);
+    showToast(`📏 Ancho de papel ajustado a ${normalized}`);
   };
 
   const handleCheckOtaNow = async () => {
@@ -262,18 +280,18 @@ export default function MobileSettingsView({
           <div className="flex items-center justify-between gap-2">
             <span className={`text-xs font-bold ${T.textPrimary}`}>Ancho de papel térmico</span>
             <div className="flex gap-1.5">
-              {['58', '80'].map((w) => (
+              {['58mm', '80mm'].map((w) => (
                 <button
                   key={w}
                   type="button"
                   onClick={() => handlePaperWidthChange(w)}
-                  className={`min-h-[36px] px-3 rounded-xl text-xs font-black cursor-pointer ${
+                  className={`min-h-[44px] px-3 rounded-xl text-xs font-black cursor-pointer ${
                     paperWidth === w
                       ? 'bg-blue-600 text-white'
                       : `border ${T.border} ${T.btnGhost}`
                   }`}
                 >
-                  {w}mm
+                  {w}
                 </button>
               ))}
             </div>
@@ -301,14 +319,30 @@ export default function MobileSettingsView({
           <div className="grid grid-cols-1 gap-2">
             <button
               type="button"
-              onClick={() => onOpenExchangeRate?.()}
-              className={`min-h-[44px] px-3 rounded-xl border ${T.border} ${T.btnGhost} flex items-center justify-between text-xs font-bold cursor-pointer active:scale-[0.99]`}
+              disabled={!canManageSettings}
+              onClick={() => {
+                if (!canManageSettings) {
+                  showToast('🔒 Solo un supervisor o administrador puede modificar la tasa de cambio');
+                  return;
+                }
+                onOpenExchangeRate?.();
+              }}
+              className={`min-h-[44px] px-3 rounded-xl border ${T.border} ${T.btnGhost} flex items-center justify-between text-xs font-bold ${
+                canManageSettings ? 'cursor-pointer active:scale-[0.99]' : 'opacity-70 cursor-not-allowed'
+              }`}
             >
               <span className="flex items-center gap-2">
                 <DollarSign size={15} className="text-emerald-500" />
                 <span>Tasa de Cambio Activa</span>
               </span>
-              <span className="font-mono font-black text-emerald-500">Bs. {Number(exchangeRate || 1).toFixed(2)}</span>
+              <span className="flex items-center gap-1.5">
+                {!canManageSettings && (
+                  <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${T.textMuted} border ${T.border}`}>
+                    Solo lectura
+                  </span>
+                )}
+                <span className="font-mono font-black text-emerald-500">Bs. {Number(exchangeRate || 1).toFixed(2)}</span>
+              </span>
             </button>
 
             {onOpenQuickCashierSwitch && (

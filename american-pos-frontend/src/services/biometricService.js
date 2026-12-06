@@ -13,10 +13,93 @@ import api, { getLoginTimeoutMs } from './api';
 const BIOMETRIC_CREDENTIAL_KEY = 'isaac_pos_biometric_credential';
 const BIOMETRIC_VERSION = 2;
 
-const buildBiometricKeyAlias = (userObj) => {
+const buildBiometricKeyAlias = (userObj, suffix = '') => {
     const rawId = String(userObj?.id || userObj?.username || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
-    return `isaac_pos_bio_v2_${rawId || 'default'}`;
+    const cleanSuffix = String(suffix || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    return cleanSuffix ? `isaac_pos_bio_v2_${rawId || 'default'}_${cleanSuffix}` : `isaac_pos_bio_v2_${rawId || 'default'}`;
 };
+
+function decodeBase64ToBytes(b64) {
+    const clean = String(b64 || '')
+        .replace(/-----BEGIN [^-]+-----/g, '')
+        .replace(/-----END [^-]+-----/g, '')
+        .replace(/\s+/g, '')
+        .replace(/-/g, '+')
+        .replace(/_/g, '/');
+    const pad = clean.length % 4 === 0 ? '' : '='.repeat(4 - (clean.length % 4));
+    const bin = atob(clean + pad);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+}
+
+/**
+ * Convierte firma ASN.1 DER ECDSA P-256 (generada por Android Keystore SHA256withECDSA)
+ * al formato IEEE P1363 raw (r||s de 64 bytes) exigido por WebCrypto subtle.verify.
+ */
+function derEcdsaToP1363(derBytes, componentSize = 32) {
+    if (!(derBytes instanceof Uint8Array) || derBytes.length === componentSize * 2) {
+        return derBytes;
+    }
+    if (derBytes.length < 8 || derBytes[0] !== 0x30) {
+        return null;
+    }
+    let offset = 2;
+    if ((derBytes[1] & 0x80) !== 0) {
+        offset = 2 + (derBytes[1] & 0x7f);
+    }
+    if (derBytes[offset] !== 0x02) return null;
+    const rLen = derBytes[offset + 1];
+    const rStart = offset + 2;
+    const rBytes = derBytes.slice(rStart, rStart + rLen);
+    offset = rStart + rLen;
+    if (derBytes[offset] !== 0x02) return null;
+    const sLen = derBytes[offset + 1];
+    const sStart = offset + 2;
+    const sBytes = derBytes.slice(sStart, sStart + sLen);
+
+    const out = new Uint8Array(componentSize * 2);
+    const copyPadded = (src, destOffset) => {
+        let start = 0;
+        while (start < src.length - 1 && src[start] === 0x00) start += 1;
+        const trimmed = src.slice(start);
+        if (trimmed.length > componentSize) return false;
+        out.set(trimmed, destOffset + (componentSize - trimmed.length));
+        return true;
+    };
+    if (!copyPadded(rBytes, 0) || !copyPadded(sBytes, componentSize)) return null;
+    return out;
+}
+
+async function verifyLocalEcdsaP256Signature(publicKeySpki, challengeStr, signatureBase64) {
+    const subtle = typeof globalThis !== 'undefined' ? globalThis.crypto?.subtle : null;
+    if (!subtle || !publicKeySpki || !challengeStr || !signatureBase64) {
+        return { verified: false, skipped: true };
+    }
+    try {
+        const spkiBytes = decodeBase64ToBytes(publicKeySpki);
+        const sigRaw = decodeBase64ToBytes(signatureBase64);
+        const p1363 = derEcdsaToP1363(sigRaw, 32);
+        if (!p1363) return { verified: false, skipped: false };
+        const cryptoKey = await subtle.importKey(
+            'spki',
+            spkiBytes,
+            { name: 'ECDSA', namedCurve: 'P-256' },
+            false,
+            ['verify']
+        );
+        const dataBytes = new TextEncoder().encode(String(challengeStr));
+        const ok = await subtle.verify(
+            { name: 'ECDSA', hash: 'SHA-256' },
+            cryptoKey,
+            p1363,
+            dataBytes
+        );
+        return { verified: Boolean(ok), skipped: false };
+    } catch {
+        return { verified: false, skipped: false };
+    }
+}
 
 class BiometricService {
     constructor() {
@@ -143,7 +226,11 @@ class BiometricService {
             throw new Error('La biometría criptográfica v2 requiere la aplicación Android nativa con sensor biométrico fuerte (Clase 3).');
         }
 
-        const keyAlias = buildBiometricKeyAlias(currentUser);
+        const previousCred = this.getEnrolledCredential();
+        const previousAlias = previousCred?.keyAlias || null;
+        // Alias versionado único: solo borramos el alias anterior tras 200 OK del servidor
+        // para no dejar al usuario sin huella si falla la red durante el re-enrolamiento.
+        const keyAlias = buildBiometricKeyAlias(currentUser, String(Date.now()));
         const resolvedDevice = (deviceName || 'Terminal Móvil Android').trim();
 
         // 1. Generar par ECDSA P-256 en AndroidKeyStore y exigir huella física vía CryptoObject
@@ -160,16 +247,27 @@ class BiometricService {
         }
 
         // 2. Registrar únicamente la clave pública SPKI en el backend
-        const { data } = await api.post('/auth/biometrics/register', {
-            publicKeySpki,
-            deviceName: resolvedDevice
-        });
-
-        // 3. Guardar solo metadatos no secretos en localStorage (sin llaves ni tokens)
         const effectiveAlias = keyResult?.alias || keyAlias;
+        let data;
+        try {
+            const response = await api.post('/auth/biometrics/register', {
+                publicKeySpki,
+                deviceName: resolvedDevice
+            });
+            data = response.data;
+        } catch (regErr) {
+            // Si el backend falló, limpiar la nueva clave huérfana y conservar la credencial anterior intacta
+            if (effectiveAlias && effectiveAlias !== previousAlias && window.Capacitor?.Plugins?.PosNativeHardware?.deleteBiometricKey) {
+                window.Capacitor.Plugins.PosNativeHardware.deleteBiometricKey({ alias: effectiveAlias }).catch(() => {});
+            }
+            throw regErr;
+        }
+
+        // 3. Guardar solo metadatos públicos (nunca llaves privadas ni tokens)
         const credential = {
             version: BIOMETRIC_VERSION,
             keyAlias: effectiveAlias,
+            publicKeySpki,
             userId: currentUser.id,
             username: currentUser.username || currentUser.email,
             name: currentUser.name || currentUser.username,
@@ -178,6 +276,11 @@ class BiometricService {
             deviceName: resolvedDevice
         };
         localStorage.setItem(BIOMETRIC_CREDENTIAL_KEY, JSON.stringify(credential));
+
+        // 4. Solo tras confirmar 200 OK en el backend, eliminar el alias biométrico anterior del Keystore
+        if (previousAlias && previousAlias !== effectiveAlias && window.Capacitor?.Plugins?.PosNativeHardware?.deleteBiometricKey) {
+            window.Capacitor.Plugins.PosNativeHardware.deleteBiometricKey({ alias: previousAlias }).catch(() => {});
+        }
         this.triggerHaptic('success');
 
         return {
@@ -319,6 +422,16 @@ class BiometricService {
         if (!signature) {
             this.triggerHaptic('error');
             throw new Error('El hardware biométrico no devolvió una firma válida.');
+        }
+
+        // Verificación criptográfica local contra la clave pública SPKI almacenada (cuando WebCrypto está disponible)
+        const pubKeyForVerify = cred.publicKeySpki || signRes?.publicKeySpki || null;
+        if (pubKeyForVerify) {
+            const localCheck = await verifyLocalEcdsaP256Signature(pubKeyForVerify, localChallenge, signature);
+            if (!localCheck.skipped && !localCheck.verified) {
+                this.triggerHaptic('error');
+                throw new Error('La firma criptográfica ECDSA biométrica no coincide con la clave registrada. Ingresa tu PIN o contraseña.');
+            }
         }
 
         this.triggerHaptic('success');

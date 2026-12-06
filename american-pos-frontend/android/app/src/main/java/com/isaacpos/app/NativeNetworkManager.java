@@ -236,8 +236,8 @@ final class NativeNetworkManager {
                         int serverPort = json.optInt("port", 3005);
                         if (serverPort < 1 || serverPort > 65535) serverPort = 3005;
                         String protocol = "https".equalsIgnoreCase(json.optString("protocol", "http")) ? "https" : "http";
-                        String reportedIp = json.optString("ip", senderIp).trim();
-                        String finalIp = NativeHardwareUtils.isAllowedResolvedPrinterIp(reportedIp) ? reportedIp : senderIp;
+                        // Exigir siempre la IP real del socket UDP emisor (impide IP spoofing dentro de la LAN)
+                        String finalIp = senderIp;
 
                         String key = finalIp + ":" + serverPort;
                         JSObject item = new JSObject();

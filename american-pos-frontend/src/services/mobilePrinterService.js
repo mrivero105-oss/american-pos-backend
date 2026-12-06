@@ -579,20 +579,24 @@ class MobilePrinterService {
             paymentMethods
         );
 
-        // 2.5. Si hay impresora USB-OTG o de red TCP configurada en móvil, despachar por su transporte
+        // 2.5. Si hay impresora USB-OTG o de red TCP configurada explícitamente, despachar por su transporte
+        // y propagar errores reales (nunca ocultarlos cayendo en silencio a Bluetooth/return false).
+        let configuredPrinterCfg = {};
         try {
-            const printerCfg = JSON.parse(localStorage.getItem('pos_printer_config') || '{}');
-            if (printerCfg.type === 'usb' && this.isNativePlatform()) {
-                return await this.printUsb(escPosContent, {
-                    deviceName: printerCfg.usbDeviceName || '',
-                    vendorId: Number(printerCfg.usbVendorId) || 0,
-                    productId: Number(printerCfg.usbProductId) || 0
-                });
-            }
-            if (printerCfg.type === 'network' && printerCfg.ip) {
-                return await this.printNetwork(printerCfg.ip, printerCfg.port || 9100, escPosContent);
-            }
-        } catch { /* Continuar a Bluetooth/Fallback */ }
+            configuredPrinterCfg = JSON.parse(localStorage.getItem('pos_printer_config') || '{}') || {};
+        } catch {
+            configuredPrinterCfg = {};
+        }
+        if (configuredPrinterCfg.type === 'usb' && this.isNativePlatform()) {
+            return await this.printUsb(escPosContent, {
+                deviceName: configuredPrinterCfg.usbDeviceName || '',
+                vendorId: Number(configuredPrinterCfg.usbVendorId) || 0,
+                productId: Number(configuredPrinterCfg.usbProductId) || 0
+            });
+        }
+        if (configuredPrinterCfg.type === 'network' && configuredPrinterCfg.ip) {
+            return await this.printNetwork(configuredPrinterCfg.ip, configuredPrinterCfg.port || 9100, escPosContent);
+        }
 
         // 3. Direct Native Capacitor Android Hardware Plugin (RFCOMM SPP + BLE GATT auto)
         if (this.isNativePlatform()) {

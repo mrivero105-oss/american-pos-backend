@@ -65,9 +65,10 @@ import java.util.concurrent.Executors;
 )
 public class PosNativeHardwarePlugin extends Plugin {
 
-    // Pools separados para evitar que una impresora TCP/BT lenta bloquee Keystore, red o WhatsApp
+    // Pools separados para evitar que una impresora TCP/BT lenta bloquee Keystore, red, descubrimiento LAN o WhatsApp
     private final ExecutorService ioExecutor = Executors.newFixedThreadPool(2);
     private final ExecutorService printerNetworkExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService networkDiscoveryExecutor = Executors.newFixedThreadPool(2);
     private final ExecutorService visionExecutor = Executors.newSingleThreadExecutor();
 
     private NativePrinterManager printerManager;
@@ -89,7 +90,7 @@ public class PosNativeHardwarePlugin extends Plugin {
         visionManager = new NativeVisionManager(visionExecutor);
         biometricKeystoreManager = new NativeBiometricKeystoreManager(getContext(), ioExecutor);
         sqliteManager = new NativeSqliteManager(getContext());
-        networkManager = new NativeNetworkManager(getContext(), printerNetworkExecutor);
+        networkManager = new NativeNetworkManager(getContext(), networkDiscoveryExecutor);
         shareAndVoiceManager = new NativeShareAndVoiceManager(getContext(), ioExecutor);
         crashTelemetryManager = new NativeCrashTelemetryManager(getContext(), ioExecutor);
     }
@@ -625,6 +626,9 @@ public class PosNativeHardwarePlugin extends Plugin {
         } catch (Exception ignored) {}
         try {
             printerNetworkExecutor.shutdownNow();
+        } catch (Exception ignored) {}
+        try {
+            networkDiscoveryExecutor.shutdownNow();
         } catch (Exception ignored) {}
         try {
             visionExecutor.shutdownNow();

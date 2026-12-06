@@ -9,6 +9,8 @@ import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 import android.webkit.RenderProcessGoneDetail;
@@ -34,7 +36,9 @@ public class MainActivity extends BridgeActivity {
     private long hidLastKeyTimeMs = 0L;
     private long hidBurstStartMs = 0L;
     private static final long HID_MAX_INTER_KEY_MS = 95L;
+    private static final long HID_MAX_AVG_CHAR_MS = 45L;
     private static final long HID_MAX_BURST_TOTAL_MS = 1800L;
+    private static final int HID_MIN_BARCODE_LEN = 4;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -55,6 +59,14 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        try {
+            PlayStoreUpdateBridge.resumePendingUpdate(this);
+        } catch (Exception ignored) {}
+    }
+
+    @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
             int deviceId = event.getDeviceId();
@@ -68,14 +80,23 @@ public class MainActivity extends BridgeActivity {
 
                 if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER || keyCode == KeyEvent.KEYCODE_TAB) {
                     long burstSpan = now - hidBurstStartMs;
+                    long timeSinceLastChar = hidLastKeyTimeMs > 0L ? (now - hidLastKeyTimeMs) : Long.MAX_VALUE;
                     String candidate = NativeHardwareUtils.normalizeHidBarcode(hidBuffer.toString());
                     hidBuffer.setLength(0);
                     hidLastKeyTimeMs = 0L;
                     hidBurstStartMs = 0L;
 
-                    if (candidate != null && burstSpan <= HID_MAX_BURST_TOTAL_MS) {
-                        emitHidBarcodeToWebView(candidate);
-                        return true;
+                    // Exigir ráfaga real de escáner HID (>=4 chars, ritmo promedio <=45ms/char y fin inmediato)
+                    // para jamás interceptar la tecla Enter de un teclado físico Bluetooth/USB usado en formularios.
+                    if (candidate != null
+                            && candidate.length() >= HID_MIN_BARCODE_LEN
+                            && burstSpan <= HID_MAX_BURST_TOTAL_MS
+                            && timeSinceLastChar <= HID_MAX_INTER_KEY_MS) {
+                        long avgMsPerChar = burstSpan / Math.max(1, candidate.length() - 1);
+                        if (avgMsPerChar <= HID_MAX_AVG_CHAR_MS) {
+                            emitHidBarcodeToWebView(candidate);
+                            return true;
+                        }
                     }
                 } else {
                     int unicode = event.getUnicodeChar();
@@ -266,7 +287,33 @@ public class MainActivity extends BridgeActivity {
                 webView.setWebViewClient(new BridgeWebViewClient(getBridge()) {
                     @Override
                     public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                        boolean didCrash = false;
+                        int rendererPriority = -1;
+                        try {
+                            if (detail != null) {
+                                didCrash = detail.didCrash();
+                                rendererPriority = detail.rendererPriorityAtExit();
+                            }
+                        } catch (Exception ignored) {}
+
+                        NativeCrashTelemetryManager.recordNonFatalEventSync(
+                            MainActivity.this,
+                            didCrash ? "WEBVIEW_RENDER_CRASH" : "WEBVIEW_RENDER_OOM",
+                            "WebView render process gone (didCrash=" + didCrash + ", priority=" + rendererPriority + ")",
+                            "MainActivity.onRenderProcessGone"
+                        );
+
                         runOnUiThread(() -> {
+                            try {
+                                if (view != null) {
+                                    ViewParent parent = view.getParent();
+                                    if (parent instanceof ViewGroup) {
+                                        ((ViewGroup) parent).removeView(view);
+                                    }
+                                    view.destroy();
+                                }
+                            } catch (Exception ignored) {}
+
                             if (isFinishing() || isDestroyed()) {
                                 return;
                             }

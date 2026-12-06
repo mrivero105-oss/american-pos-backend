@@ -9,6 +9,8 @@
  *   credenciales de un negocio en el APK/instalador comercial.
  */
 
+import { secureMobileStorage } from '../utils/secureMobileStorage';
+
 const RUNTIME_CLOUD_STORAGE_KEY = 'isaac_pos_runtime_cloud_config';
 const PAIRED_SERVER_FP_STORAGE_KEY = 'isaac_pos_paired_server_fingerprint';
 
@@ -199,10 +201,7 @@ export async function syncRuntimeCloudConfigFromServer(serverBaseUrl, options = 
         }
         const headers = {};
         try {
-            let token = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('auth_token') : null;
-            if (!token && typeof window !== 'undefined' && typeof window.__ISAAC_ACTIVE_JWT__ === 'string') {
-                token = window.__ISAAC_ACTIVE_JWT__;
-            }
+            const token = secureMobileStorage.getToken();
             if (token) {
                 headers.Authorization = `Bearer ${token}`;
             }

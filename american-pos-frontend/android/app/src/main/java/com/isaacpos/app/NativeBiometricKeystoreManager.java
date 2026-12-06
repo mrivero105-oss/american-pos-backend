@@ -506,19 +506,26 @@ final class NativeBiometricKeystoreManager {
             call.reject("Parámetros key y value son obligatorios en saveSecureSecret");
             return;
         }
+        final String trimmedKey = key.trim();
         ioExecutor.execute(() -> {
             try {
                 SecretKey secretKey = getOrCreateVaultSecretKey();
                 Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
                 cipher.init(Cipher.ENCRYPT_MODE, secretKey);
+                cipher.updateAAD(trimmedKey.getBytes(StandardCharsets.UTF_8));
                 byte[] iv = cipher.getIV();
                 byte[] cipherBytes = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
-                String payload = Base64.encodeToString(iv, Base64.NO_WRAP)
+                String payload = "aad2:"
+                    + Base64.encodeToString(iv, Base64.NO_WRAP)
                     + ":"
                     + Base64.encodeToString(cipherBytes, Base64.NO_WRAP);
 
                 SharedPreferences prefs = appContext.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE);
-                prefs.edit().putString(key.trim(), payload).apply();
+                boolean saved = prefs.edit().putString(trimmedKey, payload).commit();
+                if (!saved) {
+                    call.reject("No se pudo persistir el secreto cifrado en almacenamiento seguro");
+                    return;
+                }
 
                 JSObject res = new JSObject();
                 res.put("success", true);
@@ -535,29 +542,40 @@ final class NativeBiometricKeystoreManager {
             call.reject("Parámetro key requerido en getSecureSecret");
             return;
         }
+        final String trimmedKey = key.trim();
         ioExecutor.execute(() -> {
             SharedPreferences prefs = appContext.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE);
             try {
-                String payload = prefs.getString(key.trim(), null);
+                String payload = prefs.getString(trimmedKey, null);
                 JSObject res = new JSObject();
                 if (payload == null || !payload.contains(":")) {
                     res.put("value", JSObject.NULL);
                     call.resolve(res);
                     return;
                 }
-                String[] parts = payload.split(":", 2);
+                boolean hasAad = payload.startsWith("aad2:");
+                String body = hasAad ? payload.substring(5) : payload;
+                String[] parts = body.split(":", 2);
+                if (parts.length < 2) {
+                    res.put("value", JSObject.NULL);
+                    call.resolve(res);
+                    return;
+                }
                 byte[] iv = Base64.decode(parts[0], Base64.NO_WRAP);
                 byte[] cipherBytes = Base64.decode(parts[1], Base64.NO_WRAP);
 
                 SecretKey secretKey = getOrCreateVaultSecretKey();
                 Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
                 cipher.init(Cipher.DECRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_BITS, iv));
+                if (hasAad) {
+                    cipher.updateAAD(trimmedKey.getBytes(StandardCharsets.UTF_8));
+                }
                 byte[] plainBytes = cipher.doFinal(cipherBytes);
 
                 res.put("value", new String(plainBytes, StandardCharsets.UTF_8));
                 call.resolve(res);
             } catch (KeyPermanentlyInvalidatedException | AEADBadTagException invErr) {
-                prefs.edit().remove(key.trim()).apply();
+                prefs.edit().remove(trimmedKey).commit();
                 JSObject res = new JSObject();
                 res.put("value", JSObject.NULL);
                 res.put("invalidated", true);
@@ -574,10 +592,11 @@ final class NativeBiometricKeystoreManager {
             call.reject("Parámetro key requerido en removeSecureSecret");
             return;
         }
+        final String trimmedKey = key.trim();
         ioExecutor.execute(() -> {
             try {
                 SharedPreferences prefs = appContext.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE);
-                prefs.edit().remove(key.trim()).apply();
+                prefs.edit().remove(trimmedKey).commit();
                 JSObject res = new JSObject();
                 res.put("success", true);
                 call.resolve(res);

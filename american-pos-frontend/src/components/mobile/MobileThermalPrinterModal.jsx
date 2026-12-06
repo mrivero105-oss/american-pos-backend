@@ -69,7 +69,14 @@ export default function MobileThermalPrinterModal({
     return initialCfg.btTransport || localStorage.getItem('pos_mobile_bt_transport') || 'auto';
   });
   const [paperWidth, setPaperWidth] = useState(() => {
-    return localStorage.getItem('pos_mobile_paper_width') || '58mm';
+    const unified = localStorage.getItem('pos_mobile_paper_width');
+    if (unified === '80mm' || unified === '58mm') return unified;
+    const legacy = localStorage.getItem('pos_printer_paper_width');
+    if (legacy === '80' || legacy === '80mm') {
+      localStorage.setItem('pos_mobile_paper_width', '80mm');
+      return '80mm';
+    }
+    return '58mm';
   });
   const [autoPrint, setAutoPrint] = useState(() => {
     return localStorage.getItem('pos_mobile_auto_print') === 'true';
@@ -275,11 +282,20 @@ export default function MobileThermalPrinterModal({
     ticket += formatCenter('--------------------------------', cols, cp858Opt) + '\n';
     ticket += formatLine('Fecha:', dateStr, cols, cp858Opt) + '\n';
     ticket += formatLine('Hora:', timeStr, cols, cp858Opt) + '\n';
-    ticket += formatLine('Modo:', printerMode === 'network' ? 'Wi-Fi / LAN TCP' : 'Bluetooth SPP', cols, cp858Opt) + '\n';
+    ticket += formatLine(
+      'Modo:',
+      printerMode === 'network' ? 'Wi-Fi / LAN TCP' : (printerMode === 'usb' ? 'Cable USB-OTG' : 'Bluetooth SPP'),
+      cols,
+      cp858Opt
+    ) + '\n';
     ticket += formatLine('Papel:', `${paperWidth} (${cols} col.)`, cols, cp858Opt) + '\n';
     ticket += formatLine(
       printerMode === 'network' ? 'IP:Puerto:' : 'Equipo:',
-      printerMode === 'network' ? `${cleanIp}:${cleanPort}` : (selectedName || 'Genérica').substring(0, 16),
+      printerMode === 'network'
+        ? `${cleanIp}:${cleanPort}`
+        : printerMode === 'usb'
+          ? (selectedUsbDevice?.name || selectedUsbDevice?.deviceName || 'USB-OTG').substring(0, 16)
+          : (selectedName || 'Genérica').substring(0, 16),
       cols,
       cp858Opt
     ) + '\n';
@@ -443,22 +459,31 @@ export default function MobileThermalPrinterModal({
           <div className={`p-3.5 rounded-xl border ${isConfigured ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-amber-500/30 bg-amber-500/10'} flex items-center justify-between gap-3`}>
             <div className="flex items-center gap-2.5 min-w-0">
               <div className={`p-2 rounded-lg ${isConfigured ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'} shrink-0`}>
-                {printerMode === 'network' ? <Wifi size={18} /> : <Bluetooth size={18} />}
+                {printerMode === 'network' ? <Wifi size={18} /> : printerMode === 'usb' ? <Usb size={18} /> : <Bluetooth size={18} />}
               </div>
               <div className="min-w-0">
                 <p className={`text-[10px] uppercase font-bold tracking-wider ${isConfigured ? 'text-emerald-400' : 'text-amber-400'}`}>
                   {printerMode === 'network'
                     ? (isConfigured ? 'Impresora Wi-Fi / LAN Lista' : 'Sin IP Configurada')
-                    : (isConfigured ? 'Impresora Bluetooth Vinculada' : 'Sin Impresora Seleccionada')}
+                    : printerMode === 'usb'
+                      ? (isConfigured ? 'Impresora USB-OTG Lista' : 'Sin Impresora USB-OTG')
+                      : (isConfigured ? 'Impresora Bluetooth Vinculada' : 'Sin Impresora Seleccionada')}
                 </p>
                 <p className={`font-bold text-xs truncate ${T?.textPrimary || 'text-white'}`}>
                   {printerMode === 'network'
                     ? (networkIp ? `${networkIp}:${networkPort || 9100}` : 'Ingresa la IP de la impresora')
-                    : (selectedName || 'Ningún dispositivo asignado')}
+                    : printerMode === 'usb'
+                      ? (selectedUsbDevice?.name || selectedUsbDevice?.deviceName || 'Conecta el cable USB-OTG')
+                      : (selectedName || 'Ningún dispositivo asignado')}
                 </p>
                 {printerMode === 'bluetooth' && selectedAddress && (
                   <p className="text-[10px] font-mono text-slate-400 truncate">
                     MAC: {selectedAddress}
+                  </p>
+                )}
+                {printerMode === 'usb' && selectedUsbDevice && (selectedUsbDevice.vendorId || selectedUsbDevice.deviceName) && (
+                  <p className="text-[10px] font-mono text-slate-400 truncate">
+                    VID:{selectedUsbDevice.vendorId || 0} • PID:{selectedUsbDevice.productId || 0}
                   </p>
                 )}
               </div>
@@ -471,6 +496,17 @@ export default function MobileThermalPrinterModal({
                 disabled={isLoadingDevices}
                 className={`p-2 rounded-lg ${T?.btnGhost || 'text-slate-400'} shrink-0 hover:text-blue-400 cursor-pointer`}
                 title="Actualizar lista de dispositivos"
+              >
+                <RefreshCw size={15} className={isLoadingDevices ? 'animate-spin' : ''} />
+              </button>
+            )}
+            {printerMode === 'usb' && (
+              <button
+                type="button"
+                onClick={loadUsbDevices}
+                disabled={isLoadingDevices}
+                className={`p-2 rounded-lg ${T?.btnGhost || 'text-slate-400'} shrink-0 hover:text-purple-400 cursor-pointer`}
+                title="Actualizar dispositivos USB-OTG"
               >
                 <RefreshCw size={15} className={isLoadingDevices ? 'animate-spin' : ''} />
               </button>
@@ -773,7 +809,7 @@ export default function MobileThermalPrinterModal({
             type="button"
             onClick={handlePrintTestTicket}
             disabled={isPrintingTest || !isConfigured}
-            title={!isConfigured ? 'Selecciona una impresora Bluetooth o ingresa la IP de red primero' : undefined}
+            title={!isConfigured ? 'Selecciona una impresora Bluetooth, conecta una USB-OTG o ingresa la IP de red primero' : undefined}
             className="w-full min-h-[44px] py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-semibold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isPrintingTest ? (
@@ -786,7 +822,9 @@ export default function MobileThermalPrinterModal({
                 ? 'Enviando Datos a la Impresora...'
                 : printerMode === 'network'
                   ? 'Imprimir Ticket de Prueba (Wi-Fi / CP858)'
-                  : 'Imprimir Ticket de Prueba (Bluetooth / CP858)'}
+                  : printerMode === 'usb'
+                    ? 'Imprimir Ticket de Prueba (USB-OTG / CP858)'
+                    : 'Imprimir Ticket de Prueba (Bluetooth / CP858)'}
             </span>
           </button>
 

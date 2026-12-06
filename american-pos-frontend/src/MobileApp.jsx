@@ -1,4 +1,4 @@
-import { useState, useEffect, Suspense, lazy } from 'react';
+import { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { Routes, Route } from 'react-router-dom';
 import { LazyMotion, domAnimation } from 'framer-motion';
@@ -84,6 +84,7 @@ export default function MobileApp() {
   const [otaBannerDismissed, setOtaBannerDismissed] = useState(false);
   const [isApplyingOta, setIsApplyingOta] = useState(false);
   const [upgradeRequiredNotice, setUpgradeRequiredNotice] = useState(null);
+  const otaInitDoneRef = useRef(false);
 
   useEffect(() => {
     const unsubOta = otaUpdateService.subscribeUpdateReady(({ ready, version }) => {
@@ -162,18 +163,21 @@ export default function MobileApp() {
     };
   }, []);
 
-  // Confirmar notifyAppReady() ante CapacitorUpdater apenas el árbol React montó saludablemente,
-  // desacoplado de red (/auth/me y /license/status) para eliminar falsos rollbacks OTA cuando la PC está apagada.
+  // Confirmar notifyAppReady() ante CapacitorUpdater únicamente cuando licencia y sesión ya hidrataron
+  // sin caer en ErrorBoundary, preservando el rollback automático real de Capgo ante bundles defectuosos.
   useEffect(() => {
+    if (otaInitDoneRef.current) return;
+    if (licenseLoading || authLoading) return;
+    otaInitDoneRef.current = true;
     otaUpdateService.init().catch(() => {});
     initFleetTelemetry().catch(() => {});
-  }, []);
+  }, [licenseLoading, authLoading]);
 
-  // Liberar FLAG_SECURE para permitir capturas/grabación en toda la app móvil y ajustar FLAG_KEEP_SCREEN_ON
+  // Activar FLAG_SECURE en pantallas sensibles (LockScreen / ActivationPortal) y ajustar FLAG_KEEP_SCREEN_ON
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     const isSensitiveScreen = Boolean(isLocked || !isActivated);
-    PosNativeHardware?.setScreenSecure?.({ secure: false, enabled: false }).catch(() => {});
+    PosNativeHardware?.setScreenSecure?.({ secure: isSensitiveScreen, enabled: isSensitiveScreen }).catch(() => {});
     PosNativeHardware?.setKeepScreenOn?.({ enabled: !isSensitiveScreen }).catch(() => {});
   }, [isLocked, isActivated]);
 
@@ -249,80 +253,84 @@ export default function MobileApp() {
 
       {showSplash && <SplashScreen onFinished={() => setShowSplash(false)} minDuration={200} />}
 
-      {/* Banner de actualización nativa requerida (426 Upgrade Required o minApkVersionCode) */}
-      {upgradeRequiredNotice && !showSplash && (
+      {/* Contenedor apilado sin solapamiento para banners OTA y Upgrade nativo */}
+      {!showSplash && (upgradeRequiredNotice || (otaReadyVersion && !otaBannerDismissed)) && (
         <div
-          className="fixed left-3 right-3 z-[2147483641] flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-amber-600 text-white shadow-2xl border border-amber-300/60 max-w-md mx-auto"
+          className="fixed left-3 right-3 z-[2147483641] flex flex-col gap-2 max-w-md mx-auto pointer-events-none"
           style={{ top: 'calc(env(safe-area-inset-top, 0px) + 8px)' }}
-          role="alert"
         >
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-black leading-tight">
-              Actualización de aplicación requerida
-            </p>
-            <p className="text-[10px] text-amber-50 leading-tight mt-0.5">
-              {upgradeRequiredNotice.message}
-            </p>
-          </div>
-          {upgradeRequiredNotice.distribution === 'playStore' && (
-            <button
-              type="button"
-              onClick={() => otaUpdateService.checkPlayStoreUpdate({ immediate: true }).catch(() => {})}
-              className="px-2.5 py-1.5 rounded-lg bg-white text-amber-900 font-black text-[10px] uppercase tracking-wider shrink-0 cursor-pointer"
+          {upgradeRequiredNotice && (
+            <div
+              className="pointer-events-auto flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-amber-600 text-white shadow-2xl border border-amber-300/60"
+              role="alert"
             >
-              Google Play
-            </button>
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-black leading-tight">
+                  Actualización de aplicación requerida
+                </p>
+                <p className="text-[10px] text-amber-50 leading-tight mt-0.5">
+                  {upgradeRequiredNotice.message}
+                </p>
+              </div>
+              {upgradeRequiredNotice.distribution === 'playStore' && (
+                <button
+                  type="button"
+                  onClick={() => otaUpdateService.checkPlayStoreUpdate({ immediate: true }).catch(() => {})}
+                  className="px-2.5 py-1.5 rounded-lg bg-white text-amber-900 font-black text-[10px] uppercase tracking-wider shrink-0 cursor-pointer"
+                >
+                  Google Play
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setUpgradeRequiredNotice(null)}
+                aria-label="Cerrar aviso de actualización"
+                className="p-1 rounded-lg text-amber-100 hover:text-white hover:bg-white/15 cursor-pointer shrink-0"
+              >
+                <X size={15} />
+              </button>
+            </div>
           )}
-          <button
-            type="button"
-            onClick={() => setUpgradeRequiredNotice(null)}
-            aria-label="Cerrar aviso de actualización"
-            className="p-1 rounded-lg text-amber-100 hover:text-white hover:bg-white/15 cursor-pointer shrink-0"
-          >
-            <X size={15} />
-          </button>
-        </div>
-      )}
 
-      {/* Banner persistente de Actualización OTA verificada lista para aplicar */}
-      {otaReadyVersion && !otaBannerDismissed && !showSplash && (
-        <div
-          className="fixed left-3 right-3 z-[2147483640] flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-600 text-white shadow-2xl border border-emerald-400/50 max-w-md mx-auto"
-          style={{ top: 'calc(env(safe-area-inset-top, 0px) + 8px)' }}
-          role="status"
-        >
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-black leading-tight truncate">
-              🚀 Actualización lista (v{String(otaReadyVersion).split('.').slice(-1)[0] || otaReadyVersion})
-            </p>
-            <p className="text-[10px] text-emerald-100 leading-tight truncate">
-              Firma verificada • Aplica al instante
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={isApplyingOta}
-            onClick={async () => {
-              setIsApplyingOta(true);
-              try {
-                await otaUpdateService.applyAndReload();
-              } catch {
-                setIsApplyingOta(false);
-              }
-            }}
-            className="px-3 py-1.5 rounded-lg bg-white text-emerald-900 hover:bg-emerald-50 font-black text-[11px] uppercase tracking-wider shrink-0 cursor-pointer active:scale-95 transition-transform disabled:opacity-60 flex items-center gap-1"
-          >
-            {isApplyingOta && <RefreshCw size={12} className="animate-spin" />}
-            <span>Reiniciar y aplicar</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setOtaBannerDismissed(true)}
-            aria-label="Posponer actualización"
-            className="p-1 rounded-lg text-emerald-100 hover:text-white hover:bg-white/15 cursor-pointer shrink-0"
-          >
-            <X size={15} />
-          </button>
+          {otaReadyVersion && !otaBannerDismissed && (
+            <div
+              className="pointer-events-auto flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-600 text-white shadow-2xl border border-emerald-400/50"
+              role="status"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-black leading-tight truncate">
+                  🚀 Actualización lista (v{String(otaReadyVersion).split('.').slice(-1)[0] || otaReadyVersion})
+                </p>
+                <p className="text-[10px] text-emerald-100 leading-tight truncate">
+                  Firma verificada • Aplica al instante
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isApplyingOta}
+                onClick={async () => {
+                  setIsApplyingOta(true);
+                  try {
+                    await otaUpdateService.applyAndReload();
+                  } catch {
+                    setIsApplyingOta(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-white text-emerald-900 hover:bg-emerald-50 font-black text-[11px] uppercase tracking-wider shrink-0 cursor-pointer active:scale-95 transition-transform disabled:opacity-60 flex items-center gap-1"
+              >
+                {isApplyingOta && <RefreshCw size={12} className="animate-spin" />}
+                <span>Reiniciar y aplicar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOtaBannerDismissed(true)}
+                aria-label="Posponer actualización"
+                className="p-1 rounded-lg text-emerald-100 hover:text-white hover:bg-white/15 cursor-pointer shrink-0"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          )}
         </div>
       )}
 

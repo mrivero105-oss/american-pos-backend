@@ -15,6 +15,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.TextView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.OptIn;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.camera.core.Camera;
@@ -39,6 +40,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Escáner nativo CameraX + Play Services ML Kit en tiempo real:
@@ -94,7 +96,7 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
     private boolean burstMode = false;
     private boolean torchOn = false;
     private String targetMode = "CART";
-    private int consecutiveMlKitErrors = 0;
+    private final AtomicInteger consecutiveMlKitErrors = new AtomicInteger(0);
 
     @SuppressLint("ClickableViewAccessibility")
     @Override
@@ -105,6 +107,18 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
         } catch (Exception ignored) {}
 
         setContentView(R.layout.activity_native_vision_scanner);
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (!scannedCodes.isEmpty()) {
+                    finishWithResult(false, null);
+                } else {
+                    setResult(RESULT_CANCELED);
+                    finish();
+                }
+            }
+        });
 
         previewView = findViewById(R.id.scanner_preview);
         titleView = findViewById(R.id.scanner_title);
@@ -215,10 +229,15 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
             return;
         }
 
+        BarcodeScanner activeScanner = barcodeScanner;
+        if (activeScanner == null) {
+            imageProxy.close();
+            return;
+        }
         InputImage inputImage = InputImage.fromMediaImage(mediaImage, imageProxy.getImageInfo().getRotationDegrees());
-        barcodeScanner.process(inputImage)
+        activeScanner.process(inputImage)
                 .addOnSuccessListener(barcodes -> {
-                    consecutiveMlKitErrors = 0;
+                    consecutiveMlKitErrors.set(0);
                     if (closing.get() || scanLocked.get() || barcodes == null || barcodes.isEmpty()) return;
                     for (Barcode barcode : barcodes) {
                         String rawValue = barcode.getRawValue();
@@ -231,9 +250,9 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
                     }
                 })
                 .addOnFailureListener(e -> {
-                    consecutiveMlKitErrors++;
+                    int errCount = consecutiveMlKitErrors.incrementAndGet();
                     String msg = e.getMessage() != null ? e.getMessage() : "";
-                    if (consecutiveMlKitErrors >= 3
+                    if (errCount >= 3
                             || msg.toLowerCase(java.util.Locale.ROOT).contains("unavailable")
                             || msg.toLowerCase(java.util.Locale.ROOT).contains("play services")
                             || msg.toLowerCase(java.util.Locale.ROOT).contains("module")) {
@@ -334,6 +353,14 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
         closing.set(true);
         mainHandler.removeCallbacksAndMessages(null);
         try {
+            if (cameraExecutor != null) {
+                cameraExecutor.shutdown();
+                if (!cameraExecutor.awaitTermination(500L, TimeUnit.MILLISECONDS)) {
+                    cameraExecutor.shutdownNow();
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
             if (barcodeScanner != null) {
                 barcodeScanner.close();
                 barcodeScanner = null;
@@ -343,11 +370,6 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
             if (toneGenerator != null) {
                 toneGenerator.release();
                 toneGenerator = null;
-            }
-        } catch (Exception ignored) {}
-        try {
-            if (cameraExecutor != null) {
-                cameraExecutor.shutdownNow();
             }
         } catch (Exception ignored) {}
         super.onDestroy();

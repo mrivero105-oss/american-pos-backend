@@ -84,6 +84,7 @@ export default function MobileBarcodeScannerModal({
     const [visionMatches, setVisionMatches] = useState([]);
     const [lastDetectedVisionText, setLastDetectedVisionText] = useState('');
     const lastVisionOcrAttemptRef = useRef(0);
+    const lastOcrAttemptRef = useRef(0);
     const [detectedOcr, setDetectedOcr] = useState({ batchNumber: '', expirationDate: '' });
 
     const [availableCameras, setAvailableCameras] = useState([]);
@@ -479,67 +480,77 @@ export default function MobileBarcodeScannerModal({
                                 }
                             } else if (activeModeRef.current === 'OCR') {
                                 // Escáner de Lotes y Vencimiento (Texto nativo + Códigos GS1 / DataMatrix)
-                                const vWidth = video.videoWidth;
-                                const vHeight = video.videoHeight;
-                                if (vWidth > 0 && vHeight > 0 && canvas && ctx) {
-                                    const cropW = Math.round(vWidth * 0.85);
-                                    const cropH = Math.round(vHeight * 0.4);
-                                    const cropX = Math.round((vWidth - cropW) / 2);
-                                    const cropY = Math.round((vHeight - cropH) / 2);
-                                    canvas.width = cropW;
-                                    canvas.height = cropH;
-                                    ctx.drawImage(video, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+                                // Throttle de 320 ms para evitar saturar CPU/batería codificando JPEGs a 16 FPS
+                                const ocrNow = Date.now();
+                                if (ocrNow - lastOcrAttemptRef.current < 320) {
+                                    // Saltar hasta cumplir cadencia OCR
+                                } else {
+                                    lastOcrAttemptRef.current = ocrNow;
+                                    const vWidth = video.videoWidth;
+                                    const vHeight = video.videoHeight;
+                                    if (vWidth > 0 && vHeight > 0 && canvas && ctx) {
+                                        const rawCropW = Math.round(vWidth * 0.85);
+                                        const rawCropH = Math.round(vHeight * 0.4);
+                                        const cropX = Math.round((vWidth - rawCropW) / 2);
+                                        const cropY = Math.round((vHeight - rawCropH) / 2);
+                                        const ocrScale = Math.min(1, 720 / Math.max(rawCropW, rawCropH));
+                                        const cropW = Math.max(1, Math.round(rawCropW * ocrScale));
+                                        const cropH = Math.max(1, Math.round(rawCropH * ocrScale));
+                                        canvas.width = cropW;
+                                        canvas.height = cropH;
+                                        ctx.drawImage(video, cropX, cropY, rawCropW, rawCropH, 0, 0, cropW, cropH);
 
-                                    // Vía A: Reconocimiento OCR Nativo por Hardware con Google ML Kit (Android)
-                                    let textRecognized = false;
-                                    if (window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.PosNativeHardware?.recognizeText && ocrWorkerRef.current) {
-                                        try {
-                                            const frameJpeg = canvas.toDataURL('image/jpeg', 0.65);
-                                            const ocrRes = await window.Capacitor.Plugins.PosNativeHardware.recognizeText({ imageBase64: frameJpeg });
-                                            if (ocrRes && ocrRes.success && ocrRes.text) {
+                                        // Vía A: Reconocimiento OCR Nativo por Hardware con Google ML Kit (Android)
+                                        let textRecognized = false;
+                                        if (window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.PosNativeHardware?.recognizeText && ocrWorkerRef.current) {
+                                            try {
+                                                const frameJpeg = canvas.toDataURL('image/jpeg', 0.65);
+                                                const ocrRes = await window.Capacitor.Plugins.PosNativeHardware.recognizeText({ imageBase64: frameJpeg });
+                                                if (ocrRes && ocrRes.success && ocrRes.text) {
+                                                    textRecognized = true;
+                                                    ocrWorkerRef.current.postMessage({ type: 'PARSE_TEXT', text: ocrRes.text });
+                                                }
+                                            } catch (caughtErr) { console.warn('[MobileBarcodeScannerModal] Error en módulo auxiliar de visión/OCR:', caughtErr?.message || caughtErr); }
+                                        }
+
+                                        // Vía B: TextDetector nativo si está disponible en Chromium desktop
+                                        if (!textRecognized && nativeTextDetectorRef.current && ocrWorkerRef.current) {
+                                            const textBlocks = await nativeTextDetectorRef.current.detect(canvas).catch(() => []);
+                                            if (textBlocks && textBlocks.length > 0) {
                                                 textRecognized = true;
-                                                ocrWorkerRef.current.postMessage({ type: 'PARSE_TEXT', text: ocrRes.text });
-                                            }
-                                        } catch (caughtErr) { console.warn('[MobileBarcodeScannerModal] Error en módulo auxiliar de visión/OCR:', caughtErr?.message || caughtErr); }
-                                    }
-
-                                    // Vía B: TextDetector nativo si está disponible en Chromium desktop
-                                    if (!textRecognized && nativeTextDetectorRef.current && ocrWorkerRef.current) {
-                                        const textBlocks = await nativeTextDetectorRef.current.detect(canvas).catch(() => []);
-                                        if (textBlocks && textBlocks.length > 0) {
-                                            textRecognized = true;
-                                            const combined = textBlocks.map(t => t.rawValue).join(' ');
-                                            ocrWorkerRef.current.postMessage({ type: 'PARSE_TEXT', text: combined });
-                                        }
-                                    }
-
-                                    // Vía B: Lectura de códigos GS1 / DataMatrix que contienen Lote (AI 10) y Vencimiento (AI 17)
-                                    let codeFound = false;
-                                    if (nativeDetectorRef.current && ocrWorkerRef.current) {
-                                        const detectedBarcodes = await nativeDetectorRef.current.detect(canvas).catch(() => []);
-                                        if (detectedBarcodes && detectedBarcodes.length > 0) {
-                                            const rawVal = detectedBarcodes[0].rawValue || detectedBarcodes[0].displayValue;
-                                            if (rawVal) {
-                                                codeFound = true;
-                                                ocrWorkerRef.current.postMessage({ type: 'PARSE_TEXT', text: rawVal });
+                                                const combined = textBlocks.map(t => t.rawValue).join(' ');
+                                                ocrWorkerRef.current.postMessage({ type: 'PARSE_TEXT', text: combined });
                                             }
                                         }
-                                    }
 
-                                    // Vía C: ZXing Software Fallback si no hay detector nativo o no detectó
-                                    const activeOcrReader = readerRef.current;
-                                    const activeZxingMod = zxingModRef.current;
-                                    if (!codeFound && activeOcrReader && activeZxingMod && ocrWorkerRef.current) {
-                                        try {
-                                            const imgData = ctx.getImageData(0, 0, cropW, cropH);
-                                            const luminanceSource = new activeZxingMod.RGBLuminanceSource(imgData.data, cropW, cropH);
-                                            const binaryBitmap = new activeZxingMod.BinaryBitmap(new activeZxingMod.HybridBinarizer(luminanceSource));
-                                            const result = activeOcrReader.decode(binaryBitmap);
-                                            if (result && result.getText()) {
-                                                ocrWorkerRef.current.postMessage({ type: 'PARSE_TEXT', text: result.getText() });
+                                        // Vía B: Lectura de códigos GS1 / DataMatrix que contienen Lote (AI 10) y Vencimiento (AI 17)
+                                        let codeFound = false;
+                                        if (nativeDetectorRef.current && ocrWorkerRef.current) {
+                                            const detectedBarcodes = await nativeDetectorRef.current.detect(canvas).catch(() => []);
+                                            if (detectedBarcodes && detectedBarcodes.length > 0) {
+                                                const rawVal = detectedBarcodes[0].rawValue || detectedBarcodes[0].displayValue;
+                                                if (rawVal) {
+                                                    codeFound = true;
+                                                    ocrWorkerRef.current.postMessage({ type: 'PARSE_TEXT', text: rawVal });
+                                                }
                                             }
-                                        } catch (_e) {
-                                            activeOcrReader.reset();
+                                        }
+
+                                        // Vía C: ZXing Software Fallback si no hay detector nativo o no detectó
+                                        const activeOcrReader = readerRef.current;
+                                        const activeZxingMod = zxingModRef.current;
+                                        if (!codeFound && activeOcrReader && activeZxingMod && !activeZxingMod.IS_ZXING_MOBILE_STUB && ocrWorkerRef.current) {
+                                            try {
+                                                const imgData = ctx.getImageData(0, 0, cropW, cropH);
+                                                const luminanceSource = new activeZxingMod.RGBLuminanceSource(imgData.data, cropW, cropH);
+                                                const binaryBitmap = new activeZxingMod.BinaryBitmap(new activeZxingMod.HybridBinarizer(luminanceSource));
+                                                const result = activeOcrReader.decode(binaryBitmap);
+                                                if (result && result.getText()) {
+                                                    ocrWorkerRef.current.postMessage({ type: 'PARSE_TEXT', text: result.getText() });
+                                                }
+                                            } catch (_e) {
+                                                activeOcrReader.reset();
+                                            }
                                         }
                                     }
                                 }
@@ -745,8 +756,12 @@ export default function MobileBarcodeScannerModal({
             hapticSuccess();
         }
 
-        // Transmitir en tiempo real al servidor (para que la PC Principal reciba el código instantáneamente)
-        api.post('/remote-scan', { barcode: cleanCode, source: fromNativeScanner ? 'native_camerax_scanner' : 'scanner_modal' }).catch(() => {});
+        // Transmitir en tiempo real al servidor PC solo si hay red LAN activa (nunca spamear en offline/4G nube)
+        const isOfflineOrCloudOnly = (typeof navigator !== 'undefined' && navigator.onLine === false)
+            || (typeof localStorage !== 'undefined' && localStorage.getItem('isaac_pos_is_cloud_mode') === 'true');
+        if (!isOfflineOrCloudOnly) {
+            api.post('/remote-scan', { barcode: cleanCode, source: fromNativeScanner ? 'native_camerax_scanner' : 'scanner_modal' }).catch(() => {});
+        }
 
         if (typeof onBarcodeScanned === 'function') {
             onBarcodeScanned(cleanCode);
@@ -907,6 +922,12 @@ export default function MobileBarcodeScannerModal({
             if (!hasNativeMlKit && !nativeDetectorRef.current) {
                 loadZxingLibrary().then((zxing) => {
                     zxingModRef.current = zxing;
+                    if (zxing?.IS_ZXING_MOBILE_STUB) {
+                        readerRef.current = null;
+                        setErrorType('generic');
+                        setErrorMsg('Este dispositivo no cuenta con Google Play Services (ML Kit) ni BarcodeDetector web. Usa un lector USB/Bluetooth o ingresa el código manualmente abajo.');
+                        return;
+                    }
                     const hints = new Map();
                     const formats = [
                         zxing.BarcodeFormat.EAN_13,

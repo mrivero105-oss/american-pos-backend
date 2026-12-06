@@ -204,9 +204,11 @@ function hasValidManifestSignatureShape(manifest) {
     if (!manifest || !manifest.version || !manifest.bundleUrl) return false;
     const hasSig = Boolean(String(manifest.otaSignature || '').trim());
     const hasManifestSig = Boolean(String(manifest.otaManifestSignature || '').trim());
+    const hasManifestSigV2 = Boolean(String(manifest.otaManifestSignatureV2 || '').trim());
+    const isV2 = Number(manifest.otaManifestVersion || 0) >= 2;
     const hasBuildTime = Boolean(String(manifest.buildTime || '').trim());
     const hasSha = /^[a-f0-9]{64}$/i.test(String(manifest.checksum || '').trim());
-    return hasSig && hasManifestSig && hasBuildTime && hasSha;
+    return hasSig && hasManifestSig && hasManifestSigV2 && isV2 && hasBuildTime && hasSha;
 }
 
 /**
@@ -319,36 +321,27 @@ export async function verifyOtaPackageIntegrity(bundleBytes, remoteManifest, opt
         throw new Error('Firma criptográfica del manifiesto OTA inválida. Actualización rechazada.');
     }
 
-    // Contrato v2 firmado: si el manifiesto declara otaManifestVersion >= 2 o campos de compatibilidad,
-    // exigir firma otaManifestSignatureV2 para prevenir manipulación MITM de minApkVersionCode/apiMajor/channel.
-    const hasV2Contract =
-        Number(remoteManifest?.otaManifestVersion || 0) >= 2 ||
-        remoteManifest?.minApkVersionCode !== undefined ||
-        remoteManifest?.apiMajor !== undefined ||
-        remoteManifest?.channel !== undefined ||
-        Boolean(remoteManifest?.otaManifestSignatureV2);
-
-    if (hasV2Contract) {
-        const sigV2 = String(remoteManifest?.otaManifestSignatureV2 || '').trim();
-        if (!sigV2) {
-            throw new Error('Manifiesto OTA v2 sin firma criptográfica otaManifestSignatureV2 obligatoria. Actualización rechazada.');
-        }
-        const minApk = Number(remoteManifest?.minApkVersionCode || 0) || 0;
-        const apiMajor = Number(remoteManifest?.apiMajor || 0) || 0;
-        const channel = String(remoteManifest?.channel || 'stable').trim().toLowerCase();
-        const canonicalV2 = `${manifestVersion}|${expectedChecksum}|${manifestBuildTime}|${minApk}|${apiMajor}|${channel}`;
-        const isV2Valid = await verifyRsaSha256Bytes(
-            new TextEncoder().encode(canonicalV2),
-            sigV2,
-            publicKeyPem
-        );
-        if (!isV2Valid) {
-            throw new Error('Firma criptográfica v2 del contrato OTA (minApkVersionCode/apiMajor/channel) inválida. Actualización rechazada.');
-        }
-        return { verified: true, mode: 'rsa-sha256-v2', checksum: actualChecksum, minApkVersionCode: minApk, apiMajor, channel };
+    // Contrato v2 obligatorio (fail-closed): previene ataque de downgrade MITM v2 -> v1
+    // donde un atacante elimina minApkVersionCode/apiMajor/channel/otaManifestSignatureV2.
+    const manifestVersionNum = Number(remoteManifest?.otaManifestVersion || 0);
+    const sigV2 = String(remoteManifest?.otaManifestSignatureV2 || '').trim();
+    if (manifestVersionNum < 2 || !sigV2) {
+        throw new Error('Manifiesto OTA rechazado: se exige contrato firmado v2 (otaManifestVersion >= 2 y otaManifestSignatureV2) para prevenir ataques de downgrade.');
     }
 
-    return { verified: true, mode: 'rsa-sha256', checksum: actualChecksum };
+    const minApk = Number(remoteManifest?.minApkVersionCode || 0) || 0;
+    const apiMajor = Number(remoteManifest?.apiMajor || 0) || 0;
+    const channel = String(remoteManifest?.channel || 'stable').trim().toLowerCase();
+    const canonicalV2 = `${manifestVersion}|${expectedChecksum}|${manifestBuildTime}|${minApk}|${apiMajor}|${channel}`;
+    const isV2Valid = await verifyRsaSha256Bytes(
+        new TextEncoder().encode(canonicalV2),
+        sigV2,
+        publicKeyPem
+    );
+    if (!isV2Valid) {
+        throw new Error('Firma criptográfica v2 del contrato OTA (minApkVersionCode/apiMajor/channel) inválida. Actualización rechazada.');
+    }
+    return { verified: true, mode: 'rsa-sha256-v2', checksum: actualChecksum, minApkVersionCode: minApk, apiMajor, channel };
 }
 
 export const otaUpdateService = {
@@ -703,12 +696,15 @@ export const otaUpdateService = {
                 return { updateAvailable: true, alreadyStaged: true, newVersion: remote.version, source: selected.source };
             }
 
-            // Fail-closed antes de descargar: exigir firma RSA-SHA256 del paquete, firma del manifiesto y checksum SHA-256
+            // Fail-closed antes de descargar: exigir firma RSA-SHA256 del paquete, firma del manifiesto v2 y checksum SHA-256
             if (!String(remote.otaSignature || '').trim()) {
                 throw new Error('Paquete OTA sin firma digital RSA-SHA256 obligatoria. Actualización rechazada.');
             }
             if (!String(remote.otaManifestSignature || '').trim() || !String(remote.buildTime || '').trim()) {
                 throw new Error('Manifiesto OTA sin firma criptográfica otaManifestSignature/buildTime obligatoria. Actualización rechazada.');
+            }
+            if (Number(remote.otaManifestVersion || 0) < 2 || !String(remote.otaManifestSignatureV2 || '').trim()) {
+                throw new Error('Manifiesto OTA sin contrato firmado v2 (otaManifestVersion >= 2 y otaManifestSignatureV2). Actualización rechazada.');
             }
             if (!/^[a-f0-9]{64}$/i.test(String(remote.checksum || '').trim())) {
                 throw new Error('Manifiesto OTA sin checksum SHA-256 válido. Actualización rechazada.');

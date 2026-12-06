@@ -19,4 +19,8 @@ final class PlayStoreUpdateBridge {
         res.put("started", false);
         call.resolve(res);
     }
+
+    static void resumePendingUpdate(Activity activity) {
+        // Sin operación en flavor enterpriseDirect
+    }
 }

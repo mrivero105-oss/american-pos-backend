@@ -138,6 +138,7 @@ export default function MobileEmbeddedModuleHost({
           onOpenSyncCenter={() => setActiveModule('sync')}
           onOpenQuickCashierSwitch={onOpenQuickCashierSwitch}
           onLogout={onLogout}
+          canManageSettings={canManageSettingsMobile}
           showToast={showToast}
         />
       </NativeViewContainer>

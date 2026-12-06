@@ -20,6 +20,10 @@ let memoryCloudToken = null;
 let memoryCloudRefreshToken = null;
 let memoryCloudExpiresAt = 0;
 
+function isNativeCapacitorRuntime() {
+  return Boolean(typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.());
+}
+
 function sanitizeProfileForCache(profile) {
   if (!profile || typeof profile !== 'object') return null;
   const {
@@ -38,10 +42,14 @@ export const secureMobileStorage = {
   getToken: () => {
     if (memoryToken) return memoryToken;
     try {
+      const native = isNativeCapacitorRuntime();
       if (typeof sessionStorage !== 'undefined') {
         const sTok = sessionStorage.getItem(TOKEN_KEY);
         if (sTok) {
           memoryToken = sTok;
+          if (native) {
+            try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* noop */ }
+          }
           return sTok;
         }
       }
@@ -50,12 +58,14 @@ export const secureMobileStorage = {
         if (legacyTok) {
           memoryToken = legacyTok;
           try {
-            if (typeof sessionStorage !== 'undefined') {
+            if (!native && typeof sessionStorage !== 'undefined') {
               sessionStorage.setItem(TOKEN_KEY, legacyTok);
+            } else if (native && window.Capacitor?.Plugins?.PosNativeHardware?.saveSecureSecret) {
+              window.Capacitor.Plugins.PosNativeHardware.saveSecureSecret({ key: TOKEN_KEY, value: legacyTok }).catch(() => {});
             }
             localStorage.removeItem(TOKEN_KEY);
           } catch (err) {
-            console.warn('[SecureStorage] Error migrando token a sessionStorage:', err?.message);
+            console.warn('[SecureStorage] Error migrando token:', err?.message);
           }
           return legacyTok;
         }
@@ -73,8 +83,9 @@ export const secureMobileStorage = {
         const res = await window.Capacitor.Plugins.PosNativeHardware.getSecureSecret({ key: TOKEN_KEY });
         if (res?.value) {
           memoryToken = String(res.value);
+          // En Android nativo el JWT solo reside en RAM encapsulada + Keystore (nunca en sessionStorage en claro)
           if (typeof sessionStorage !== 'undefined') {
-            sessionStorage.setItem(TOKEN_KEY, memoryToken);
+            try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* noop */ }
           }
           return memoryToken;
         }
@@ -88,19 +99,25 @@ export const secureMobileStorage = {
   setToken: (token) => {
     const normalized = token ? String(token) : null;
     memoryToken = normalized;
+    const native = isNativeCapacitorRuntime();
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem(TOKEN_KEY);
       }
       if (typeof sessionStorage !== 'undefined') {
-        if (!normalized) {
+        if (!normalized || native) {
           sessionStorage.removeItem(TOKEN_KEY);
         } else {
           sessionStorage.setItem(TOKEN_KEY, normalized);
         }
       }
-      if (normalized && typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.PosNativeHardware?.saveSecureSecret) {
-        window.Capacitor.Plugins.PosNativeHardware.saveSecureSecret({ key: TOKEN_KEY, value: normalized }).catch(() => {});
+      if (native && window.Capacitor?.Plugins?.PosNativeHardware) {
+        const hw = window.Capacitor.Plugins.PosNativeHardware;
+        if (normalized && hw.saveSecureSecret) {
+          hw.saveSecureSecret({ key: TOKEN_KEY, value: normalized }).catch(() => {});
+        } else if (!normalized && hw.removeSecureSecret) {
+          hw.removeSecureSecret({ key: TOKEN_KEY }).catch(() => {});
+        }
       }
     } catch (e) {
       console.warn('[SecureStorage] Error guardando token:', e);
@@ -127,10 +144,14 @@ export const secureMobileStorage = {
   getSyncKey: () => {
     if (memorySyncKey) return memorySyncKey;
     try {
+      const native = isNativeCapacitorRuntime();
       if (typeof sessionStorage !== 'undefined') {
         const sKey = sessionStorage.getItem(SYNC_KEY_STORAGE);
         if (sKey) {
           memorySyncKey = sKey;
+          if (native) {
+            try { sessionStorage.removeItem(SYNC_KEY_STORAGE); } catch { /* noop */ }
+          }
           return sKey;
         }
       }
@@ -139,10 +160,10 @@ export const secureMobileStorage = {
         if (legacyKey) {
           memorySyncKey = legacyKey;
           try {
-            if (typeof sessionStorage !== 'undefined') {
+            if (!native && typeof sessionStorage !== 'undefined') {
               sessionStorage.setItem(SYNC_KEY_STORAGE, legacyKey);
             }
-            if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.PosNativeHardware?.saveSecureSecret) {
+            if (native && window.Capacitor?.Plugins?.PosNativeHardware?.saveSecureSecret) {
               window.Capacitor.Plugins.PosNativeHardware.saveSecureSecret({ key: SYNC_KEY_STORAGE, value: legacyKey }).catch(() => {});
             }
             localStorage.removeItem(SYNC_KEY_STORAGE);
@@ -166,7 +187,7 @@ export const secureMobileStorage = {
         if (res?.value) {
           memorySyncKey = String(res.value);
           if (typeof sessionStorage !== 'undefined') {
-            sessionStorage.setItem(SYNC_KEY_STORAGE, memorySyncKey);
+            try { sessionStorage.removeItem(SYNC_KEY_STORAGE); } catch { /* noop */ }
           }
           return memorySyncKey;
         }
@@ -180,15 +201,16 @@ export const secureMobileStorage = {
   setSyncKey: (keyVal) => {
     const normalized = keyVal ? String(keyVal).trim() : null;
     memorySyncKey = normalized;
+    const native = isNativeCapacitorRuntime();
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem(SYNC_KEY_STORAGE);
       }
       if (typeof sessionStorage !== 'undefined') {
-        if (!normalized) sessionStorage.removeItem(SYNC_KEY_STORAGE);
+        if (!normalized || native) sessionStorage.removeItem(SYNC_KEY_STORAGE);
         else sessionStorage.setItem(SYNC_KEY_STORAGE, normalized);
       }
-      if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.()) {
+      if (native) {
         if (normalized && window.Capacitor?.Plugins?.PosNativeHardware?.saveSecureSecret) {
           window.Capacitor.Plugins.PosNativeHardware.saveSecureSecret({ key: SYNC_KEY_STORAGE, value: normalized }).catch(() => {});
         } else if (!normalized && window.Capacitor?.Plugins?.PosNativeHardware?.removeSecureSecret) {
@@ -315,19 +337,20 @@ export const secureMobileStorage = {
     const cleanRefresh = refreshToken ? String(refreshToken).trim() : null;
     const parsedExp = Number(expiresAt || 0);
     const expMs = parsedExp > 0 && parsedExp < 1e12 ? parsedExp * 1000 : parsedExp;
+    const native = isNativeCapacitorRuntime();
     memoryCloudToken = cleanAccess;
     memoryCloudRefreshToken = cleanRefresh;
     memoryCloudExpiresAt = Number.isFinite(expMs) ? expMs : 0;
     try {
       if (typeof sessionStorage !== 'undefined') {
-        if (cleanAccess) sessionStorage.setItem(CLOUD_TOKEN_KEY, cleanAccess);
+        if (cleanAccess && !native) sessionStorage.setItem(CLOUD_TOKEN_KEY, cleanAccess);
         else sessionStorage.removeItem(CLOUD_TOKEN_KEY);
-        if (cleanRefresh) sessionStorage.setItem(CLOUD_REFRESH_KEY, cleanRefresh);
+        if (cleanRefresh && !native) sessionStorage.setItem(CLOUD_REFRESH_KEY, cleanRefresh);
         else sessionStorage.removeItem(CLOUD_REFRESH_KEY);
         if (memoryCloudExpiresAt > 0) sessionStorage.setItem(CLOUD_EXPIRES_KEY, String(memoryCloudExpiresAt));
         else sessionStorage.removeItem(CLOUD_EXPIRES_KEY);
       }
-      if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.PosNativeHardware) {
+      if (native && window.Capacitor?.Plugins?.PosNativeHardware) {
         const hw = window.Capacitor.Plugins.PosNativeHardware;
         if (cleanAccess && hw.saveSecureSecret) {
           hw.saveSecureSecret({ key: CLOUD_TOKEN_KEY, value: cleanAccess }).catch(() => {});
@@ -358,11 +381,15 @@ export const secureMobileStorage = {
         ]);
         if (accRes?.value) {
           memoryCloudToken = String(accRes.value);
-          if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(CLOUD_TOKEN_KEY, memoryCloudToken);
+          if (typeof sessionStorage !== 'undefined') {
+            try { sessionStorage.removeItem(CLOUD_TOKEN_KEY); } catch { /* noop */ }
+          }
         }
         if (refRes?.value) {
           memoryCloudRefreshToken = String(refRes.value);
-          if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(CLOUD_REFRESH_KEY, memoryCloudRefreshToken);
+          if (typeof sessionStorage !== 'undefined') {
+            try { sessionStorage.removeItem(CLOUD_REFRESH_KEY); } catch { /* noop */ }
+          }
         }
         return { accessToken: memoryCloudToken, refreshToken: memoryCloudRefreshToken };
       }

@@ -86,6 +86,27 @@ final class NativeCrashTelemetryManager {
         } catch (Exception ignored) {}
     }
 
+    static void recordNonFatalEventSync(Context ctx, String type, String message, String stack) {
+        if (ctx == null) return;
+        try {
+            Context appCtx = ctx.getApplicationContext();
+            JSONArray reports = readReportsArray(appCtx);
+            JSONObject entry = new JSONObject();
+            entry.put("type", type != null && !type.isEmpty() ? type : "NON_FATAL");
+            entry.put("thread", Thread.currentThread().getName());
+            entry.put("message", truncate(message != null ? message : "Non-fatal native event", 400));
+            entry.put("stack", truncate(stack != null ? stack : "", MAX_STACK_CHARS));
+            entry.put("model", Build.MANUFACTURER + " " + Build.MODEL);
+            entry.put("sdkInt", Build.VERSION.SDK_INT);
+            entry.put("apkVersionCode", readVersionCode(appCtx));
+            entry.put("distribution", BuildConfig.DISTRIBUTION_CHANNEL);
+            entry.put("timestamp", System.currentTimeMillis());
+
+            reports.put(entry);
+            writeReportsArray(appCtx, trimReports(reports));
+        } catch (Exception ignored) {}
+    }
+
     void consumeNativeCrashReports(PluginCall call) {
         ioExecutor.execute(() -> {
             try {

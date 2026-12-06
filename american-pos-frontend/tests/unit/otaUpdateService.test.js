@@ -86,9 +86,23 @@ describe('Fase M2 — OTA Update Service (Firma RSA-SHA256 Obligatoria y Anti-Do
   const validSha256 = crypto.createHash('sha256').update(sampleZipBytes).digest('hex');
   const validSignature = crypto.sign('sha256', Buffer.from(sampleZipBytes), privateKey).toString('base64');
   const defaultBuildTime = '2026-11-24T05:00:00.000Z';
-  const signManifest = (version, checksum = validSha256, buildTime = defaultBuildTime) => ({
+  const signManifest = (
+    version,
+    checksum = validSha256,
+    buildTime = defaultBuildTime,
+    { minApkVersionCode = 240408, apiMajor = 2, channel = 'stable' } = {}
+  ) => ({
     buildTime,
-    otaManifestSignature: crypto.sign('sha256', Buffer.from(`${version}|${checksum}|${buildTime}`, 'utf8'), privateKey).toString('base64')
+    minApkVersionCode,
+    apiMajor,
+    channel,
+    otaManifestVersion: 2,
+    otaManifestSignature: crypto.sign('sha256', Buffer.from(`${version}|${checksum}|${buildTime}`, 'utf8'), privateKey).toString('base64'),
+    otaManifestSignatureV2: crypto.sign(
+      'sha256',
+      Buffer.from(`${version}|${checksum}|${buildTime}|${minApkVersionCode}|${apiMajor}|${channel}`, 'utf8'),
+      privateKey
+    ).toString('base64')
   });
 
   beforeEach(() => {
@@ -107,21 +121,16 @@ describe('Fase M2 — OTA Update Service (Firma RSA-SHA256 Obligatoria y Anti-Do
     expect(compareOtaVersions('24.3.9.999', '24.4.0.1')).toBeLessThan(0);
   });
 
-  it('acepta paquete OTA firmado con RSA-SHA256 válida, firma de manifiesto y checksum SHA-256 correcto', async () => {
-    const buildTime = '2026-11-24T05:00:00.000Z';
-    const manifestCanonical = `24.4.0.200|${validSha256}|${buildTime}`;
-    const otaManifestSignature = crypto.sign('sha256', Buffer.from(manifestCanonical, 'utf8'), privateKey).toString('base64');
-
+  it('acepta paquete OTA firmado con RSA-SHA256 válida, firma de manifiesto v2 y checksum SHA-256 correcto', async () => {
     mockAxiosGet.mockImplementation(async (url) => {
       if (String(url).includes('/version.json')) {
         return {
           data: {
             version: '24.4.0.200',
-            buildTime,
             bundleUrl: '/dist.zip',
             checksum: validSha256,
             otaSignature: validSignature,
-            otaManifestSignature
+            ...signManifest('24.4.0.200')
           }
         };
       }
@@ -137,13 +146,32 @@ describe('Fase M2 — OTA Update Service (Firma RSA-SHA256 Obligatoria y Anti-Do
     });
 
     expect(result.updateAvailable).toBe(true);
-    expect(result.verificationMode).toBe('rsa-sha256');
+    expect(result.verificationMode).toBe('rsa-sha256-v2');
     expect(mockUpdater.download).toHaveBeenCalledWith(expect.objectContaining({
       version: '24.4.0.200',
       checksum: validSha256
     }));
     expect(mockUpdater.next).toHaveBeenCalledWith({ id: 'bundle-new-200' });
     expect(mockUpdater.set).not.toHaveBeenCalled();
+  });
+
+  it('rechaza downgrade MITM v2 -> v1 cuando se omiten otaManifestVersion y otaManifestSignatureV2', async () => {
+    const buildTime = defaultBuildTime;
+    const v1Sig = crypto.sign('sha256', Buffer.from(`24.4.0.205|${validSha256}|${buildTime}`, 'utf8'), privateKey).toString('base64');
+
+    await expect(
+      verifyOtaPackageIntegrity(
+        sampleZipBytes,
+        {
+          version: '24.4.0.205',
+          buildTime,
+          checksum: validSha256,
+          otaSignature: validSignature,
+          otaManifestSignature: v1Sig
+        },
+        { publicKeyPem: publicKey }
+      )
+    ).rejects.toThrow(/contrato firmado v2/i);
   });
 
   it('rechaza paquete OTA si la firma RSA-SHA256 está adulterada y bloquea CapacitorUpdater', async () => {

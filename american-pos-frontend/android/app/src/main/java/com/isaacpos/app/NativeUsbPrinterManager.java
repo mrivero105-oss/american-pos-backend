@@ -249,11 +249,16 @@ final class NativeUsbPrinterManager {
                         int len = Math.min(maxPacket, payload.length - offset);
                         byte[] chunk = new byte[len];
                         System.arraycopy(payload, offset, chunk, 0, len);
-                        int transferred = connection.bulkTransfer(target.bulkOutEndpoint, chunk, len, USB_TRANSFER_TIMEOUT_MS);
-                        if (transferred < 0) {
-                            throw new Exception("Fallo en transferencia USB bulkTransfer (byte " + offset + ")");
+                        int transferred = 0;
+                        for (int attempt = 0; attempt < 3; attempt++) {
+                            transferred = connection.bulkTransfer(target.bulkOutEndpoint, chunk, len, USB_TRANSFER_TIMEOUT_MS);
+                            if (transferred != 0) break;
+                            try { Thread.sleep(30L); } catch (InterruptedException ignored) {}
                         }
-                        offset += transferred > 0 ? transferred : len;
+                        if (transferred <= 0) {
+                            throw new Exception("Fallo en transferencia USB bulkTransfer (byte " + offset + ", resultado=" + transferred + ")");
+                        }
+                        offset += transferred;
                     }
 
                     JSObject res = new JSObject();
