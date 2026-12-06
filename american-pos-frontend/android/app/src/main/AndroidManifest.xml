@@ -51,7 +51,9 @@
         </intent>
     </queries>
 
+    <!-- android:largeHeap="true" se mantiene documentado por CameraX + MLKit OCR + escaneo de facturas 600 DPI -->
     <application
+        android:name=".IsaacPosApplication"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

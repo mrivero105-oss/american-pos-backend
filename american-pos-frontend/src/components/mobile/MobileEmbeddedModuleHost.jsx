@@ -15,10 +15,10 @@ const MobileSyncCenterView = lazy(() => import('./MobileSyncCenterView'));
 const MobileOwnerDashboardView = lazy(() => import('./MobileOwnerDashboardView'));
 const MobileSettingsView = lazy(() => import('./MobileSettingsView'));
 
-function NativeViewContainer({ loadingLabel, children }) {
+function NativeViewContainer({ loadingLabel, moduleKey, children }) {
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden w-full">
-      <ErrorBoundary>
+      <ErrorBoundary inline resetKey={moduleKey} moduleName={moduleKey || 'mobile-module'}>
         <Suspense fallback={
           <div className="flex-1 flex flex-col items-center justify-center p-8 gap-3">
             <RefreshCw className="animate-spin text-blue-500" size={32} />
@@ -96,7 +96,7 @@ export default function MobileEmbeddedModuleHost({
 }) {
   if (activeModule === 'owner-dashboard' || activeModule === 'bi' || activeModule === 'reports' || activeModule === 'cash-monitoring') {
     return (
-      <NativeViewContainer loadingLabel="Cargando panel ejecutivo...">
+      <NativeViewContainer moduleKey={activeModule} loadingLabel="Cargando panel ejecutivo...">
         <MobileOwnerDashboardView
           salesHistory={salesHistory}
           products={products}
@@ -116,7 +116,7 @@ export default function MobileEmbeddedModuleHost({
 
   if (activeModule === 'settings') {
     return (
-      <NativeViewContainer loadingLabel="Cargando ajustes del terminal...">
+      <NativeViewContainer moduleKey={activeModule} loadingLabel="Cargando ajustes del terminal...">
         <MobileSettingsView
           T={T}
           isLight={isLight}
@@ -147,7 +147,7 @@ export default function MobileEmbeddedModuleHost({
 
   if (activeModule === 'importer') {
     return (
-      <NativeViewContainer loadingLabel="Cargando importador de facturas...">
+      <NativeViewContainer moduleKey={activeModule} loadingLabel="Cargando importador de facturas...">
         <div className={`flex-1 min-h-0 flex flex-col overflow-hidden ${T.appBg}`}>
           <div className={`px-3 py-2 border-b ${T.headerBg} flex items-center gap-2 shrink-0`}>
             <button
@@ -172,7 +172,7 @@ export default function MobileEmbeddedModuleHost({
 
   if (activeModule === 'inventory') {
     return (
-      <NativeViewContainer loadingLabel="Cargando inventario...">
+      <NativeViewContainer moduleKey={activeModule} loadingLabel="Cargando inventario...">
         <MobileInventoryView
           products={products}
           categories={normalizedCategories}
@@ -199,7 +199,7 @@ export default function MobileEmbeddedModuleHost({
 
   if (activeModule === 'sales') {
     return (
-      <NativeViewContainer loadingLabel="Cargando ventas...">
+      <NativeViewContainer moduleKey={activeModule} loadingLabel="Cargando ventas...">
         <MobileSalesView
           sales={salesHistory}
           pendingSalesCount={pendingSalesCount}
@@ -247,7 +247,7 @@ export default function MobileEmbeddedModuleHost({
 
   if (activeModule === 'customers') {
     return (
-      <NativeViewContainer loadingLabel="Cargando clientes...">
+      <NativeViewContainer moduleKey={activeModule} loadingLabel="Cargando clientes...">
         <MobileCustomersView
           onSelectCustomerForSale={(c) => {
             setSelectedCustomer(c || null);
@@ -269,7 +269,7 @@ export default function MobileEmbeddedModuleHost({
 
   if (activeModule === 'cash') {
     return (
-      <NativeViewContainer loadingLabel="Cargando control de caja...">
+      <NativeViewContainer moduleKey={activeModule} loadingLabel="Cargando control de caja...">
         <MobileCashView
           sales={salesHistory}
           user={user}
@@ -287,7 +287,7 @@ export default function MobileEmbeddedModuleHost({
 
   if (activeModule === 'expenses') {
     return (
-      <NativeViewContainer loadingLabel="Cargando gastos...">
+      <NativeViewContainer moduleKey={activeModule} loadingLabel="Cargando gastos...">
         <MobileExpensesView
           exchangeRate={exchangeRate}
           user={user}
@@ -303,7 +303,7 @@ export default function MobileEmbeddedModuleHost({
 
   if (activeModule === 'sync') {
     return (
-      <NativeViewContainer loadingLabel="Cargando centro de sincronización...">
+      <NativeViewContainer moduleKey={activeModule} loadingLabel="Cargando centro de sincronización...">
         <MobileSyncCenterView
           isOnline={isOnline}
           socketConnected={socketConnected}

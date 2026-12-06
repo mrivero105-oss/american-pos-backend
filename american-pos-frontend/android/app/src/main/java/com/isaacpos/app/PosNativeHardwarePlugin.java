@@ -581,6 +581,16 @@ public class PosNativeHardwarePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void peekNativeCrashReports(PluginCall call) {
+        crashTelemetryManager.peekNativeCrashReports(call);
+    }
+
+    @PluginMethod
+    public void ackNativeCrashReports(PluginCall call) {
+        crashTelemetryManager.ackNativeCrashReports(call);
+    }
+
+    @PluginMethod
     public void consumeNativeCrashReports(PluginCall call) {
         crashTelemetryManager.consumeNativeCrashReports(call);
     }

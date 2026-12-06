@@ -51,16 +51,35 @@ public class IsaacPosInstrumentedTest {
     @Test
     public void assetsCapacitorConfig_enforcesLanOtaSettingsInInstalledApk() throws Exception {
         Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        assertEquals("com.isaacpos.app", appContext.getPackageName());
+        assertEquals(BuildConfig.APPLICATION_ID, appContext.getPackageName());
 
         try (InputStream is = appContext.getAssets().open("capacitor.config.json")) {
             byte[] buf = is.readAllBytes();
             JSONObject cfg = new JSONObject(new String(buf, StandardCharsets.UTF_8));
             JSONObject updater = cfg.getJSONObject("plugins").getJSONObject("CapacitorUpdater");
-            assertFalse("httpsOnly debe estar desactivado para OTA LAN RFC1918", updater.getBoolean("httpsOnly"));
+            assertEquals("httpsOnly debe coincidir con el flavor compilado", BuildConfig.HTTPS_ONLY, updater.getBoolean("httpsOnly"));
             assertEquals("", updater.getString("statsUrl"));
             assertTrue("resetWhenUpdate debe ser true", updater.getBoolean("resetWhenUpdate"));
         }
+    }
+
+    @Test
+    public void nativeCrashTelemetry_recordsNonFatalEventsSafelyInFilesDir() throws Exception {
+        Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NativeCrashTelemetryManager.recordNonFatalEventSync(
+            appContext,
+            "INSTRUMENTED_TEST",
+            "Evento de prueba peek/ack",
+            "at com.isaacpos.app.IsaacPosInstrumentedTest"
+        );
+        java.io.File file = new java.io.File(appContext.getFilesDir(), "isaac_native_crash_reports.json");
+        assertTrue("Debe existir el archivo privado de reportes de crash", file.exists());
+        byte[] raw = java.nio.file.Files.readAllBytes(file.toPath());
+        String content = new String(raw, StandardCharsets.UTF_8);
+        assertTrue("El reporte persistido debe contener un id único y el tipo grabado",
+            content.contains("INSTRUMENTED_TEST") && content.contains("\"id\""));
+        // Limpiar archivo temporal de la prueba
+        file.delete();
     }
 
     @Test

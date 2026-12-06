@@ -534,6 +534,68 @@ export async function pushMobileSaleToCloud(saleRecord, currentUser = null) {
   }
 }
 
+/**
+ * Envía un lote sanitizado de eventos/crashes móviles a la tabla propia `cloud_telemetria_movil`
+ * en Supabase cuando el terminal opera en 4G fuera del local (sin PC accesible, cero terceros).
+ */
+export async function pushMobileTelemetryToCloud(events = []) {
+  if (!Array.isArray(events) || events.length === 0) return { ok: false, skipped: true };
+  const token = await ensureValidCloudAccessToken();
+  if (!token) return { ok: false, skipped: true };
+  try {
+    let companyId = '';
+    let userId = '';
+    try {
+      const storedUser = JSON.parse(localStorage.getItem('user') || 'null');
+      companyId = String(storedUser?.companyId || localStorage.getItem('companyId') || '').trim();
+      userId = String(storedUser?.id || '').trim();
+    } catch {
+      companyId = String(localStorage.getItem('companyId') || '').trim();
+    }
+    if (!companyId) companyId = '2';
+
+    const rows = events.slice(0, 30).map((evt, idx) => {
+      const payload = evt?.payload && typeof evt.payload === 'object' ? evt.payload : {};
+      const fallbackId = `${evt?.terminalId || getTerminalId() || 'term'}-${Date.now()}-${idx}`;
+      const createdMs = Number(payload.timestamp || evt?.timestamp || 0);
+      return {
+        id: String(evt?.id || payload.nativeReportId || fallbackId).slice(0, 120),
+        company_id: companyId,
+        terminal_id: String(evt?.terminalId || getTerminalId() || '').slice(0, 120),
+        user_id: userId.slice(0, 64),
+        kind: String(evt?.eventType || 'js_error').slice(0, 48),
+        severity: String(evt?.severity || 'error').slice(0, 24),
+        app_version: String(evt?.otaVersion || '').slice(0, 64),
+        apk_version_code: Number(evt?.apkVersionCode || 0) || 0,
+        distribution: String(evt?.distribution || 'enterpriseDirect').slice(0, 32),
+        device_model: String(payload.model || '').slice(0, 120),
+        sdk_int: Number(payload.sdkInt || 0) || 0,
+        message: String(payload.message || evt?.eventType || 'Mobile telemetry event').slice(0, 600),
+        stack: String(payload.stack || payload.componentStack || '').slice(0, 3500),
+        meta: payload,
+        created_at: createdMs > 0 ? new Date(createdMs).toISOString() : new Date().toISOString()
+      };
+    });
+
+    const url = getSupabaseRestUrl('cloud_telemetria_movil');
+    const res = await buildTimeoutFetch(
+      url,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(token, {
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates'
+        }),
+        body: JSON.stringify(rows)
+      },
+      7000
+    );
+    return { ok: res.ok, status: res.status };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Error enviando telemetría móvil a Supabase' };
+  }
+}
+
 const cloudAuthAndDataService = {
   hasActiveCloudSession,
   canReadFromSupabaseCloud,
@@ -547,7 +609,8 @@ const cloudAuthAndDataService = {
   fetchCloudSales,
   fetchCloudCashShifts,
   fetchCloudBusinessConfig,
-  pushMobileSaleToCloud
+  pushMobileSaleToCloud,
+  pushMobileTelemetryToCloud
 };
 
 export default cloudAuthAndDataService;

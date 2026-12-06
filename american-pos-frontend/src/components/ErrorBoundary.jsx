@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, Home, RotateCcw } from 'lucide-react';
+import { reportMobileTelemetryEvents } from '../services/fleetTelemetryService';
 
 class ErrorBoundary extends React.Component {
     constructor(props) {
@@ -30,14 +31,30 @@ class ErrorBoundary extends React.Component {
 
     componentDidCatch(error, errorInfo) {
         console.error(`UI Error captured by ErrorBoundary${this.props.moduleName ? ` [${this.props.moduleName}]` : ''}:`, error, errorInfo);
+        let shortStack = '';
         if (errorInfo?.componentStack) {
-            const shortStack = String(errorInfo.componentStack)
+            shortStack = String(errorInfo.componentStack)
                 .split('\n')
                 .map((l) => l.trim())
                 .filter(Boolean)
-                .slice(0, 4)
+                .slice(0, 6)
                 .join('\n');
             this.setState({ componentStack: shortStack });
+        }
+
+        try {
+            reportMobileTelemetryEvents([{
+                eventType: 'react_error_boundary',
+                severity: this.props.inline ? 'error' : 'fatal',
+                payload: {
+                    moduleName: this.props.moduleName || 'root',
+                    message: error?.message || String(error || 'React ErrorBoundary'),
+                    stack: error?.stack || '',
+                    componentStack: shortStack
+                }
+            }]).catch(() => {});
+        } catch {
+            // Nunca romper el fallback visual del ErrorBoundary
         }
 
         const errMsg = error?.message || '';
