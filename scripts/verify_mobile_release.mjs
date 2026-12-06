@@ -417,7 +417,7 @@ async function main() {
     pass('Gate 9/10 Play Store AAB (--skip-aab)', 'Omitido explícitamente por bandera --skip-aab');
   }
 
-  // Gate 10: Higiene de artefactos (sin APK pre-flavors residual, sin .map/.apk en dist.zip)
+  // Gate 10: Higiene de artefactos (sin APK pre-flavors residual, sin .map/.apk/sw.js en dist.zip, 0 color-mix primary sin parchear)
   try {
     if (fs.existsSync(LEGACY_PRE_FLAVOR_APK)) {
       throw new Error(`Existe APK residual pre-flavors obsoleto en ${LEGACY_PRE_FLAVOR_APK}; elimínalo para impedir sobrescrituras accidentales`);
@@ -426,13 +426,23 @@ async function main() {
     const badZipEntries = otaZip
       .getEntries()
       .map((e) => e.entryName)
-      .filter((name) => /\.(map|apk)$/i.test(name) || /(^|\/)(version|version-canary)\.json$/i.test(name));
+      .filter((name) => /\.(map|apk)$/i.test(name) || /(^|\/)(sw\.js|version\.json|version-canary\.json)$/i.test(name));
     if (badZipEntries.length > 0) {
       throw new Error(`dist.zip contiene archivos prohibidos: ${badZipEntries.join(', ')}`);
     }
-    pass('Gate 10/10 Higiene OTA & Pre-Flavors', 'Sin APK pre-flavors residual; dist.zip libre de .map/.apk/version.json');
+    const cssEntries = otaZip.getEntries().filter((e) => e.entryName.endsWith('.css'));
+    let unpatchedPrimaryColorMix = 0;
+    for (const cssEntry of cssEntries) {
+      const cssText = cssEntry.getData().toString('utf8');
+      const matches = cssText.match(/@supports\s*\(color:\s*color-mix\(in lab,\s*red,\s*red\)\)\{[^{}]*\{[^{}]*--color-primary-[^{}]*\}\}/g);
+      if (matches) unpatchedPrimaryColorMix += matches.length;
+    }
+    if (unpatchedPrimaryColorMix > 0) {
+      throw new Error(`CSS móvil aún contiene ${unpatchedPrimaryColorMix} regla(s) color-mix(--color-primary-*) sin parchear para Chromium 108`);
+    }
+    pass('Gate 10/10 Higiene OTA, CSS Chromium 108 & Pre-Flavors', 'Sin APK pre-flavors residual; dist.zip limpio; 0 reglas color-mix(--color-primary-*) sin parchear');
   } catch (err) {
-    fail('Gate 10/10 Higiene OTA & Pre-Flavors', err.message);
+    fail('Gate 10/10 Higiene OTA, CSS Chromium 108 & Pre-Flavors', err.message);
   }
 
   const failed = results.filter((r) => r.status === 'FAIL');

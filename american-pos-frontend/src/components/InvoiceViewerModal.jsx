@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import useAuthenticatedInvoiceUrl from '../hooks/useAuthenticatedInvoiceUrl';
 import { printBlobUrl } from '../utils/printHtmlDocument';
+import BaseModal from './BaseModal';
 
 export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title = 'Factura Real Digitalizada', details = {} }) {
     const [zoom, setZoom] = useState(1);
@@ -14,10 +15,14 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
     const [mediaRenderError, setMediaRenderError] = useState(false);
     const [fitMode, setFitMode] = useState('width'); // 'width' (Ajustar a ancho de lectura) | 'page' (Página completa)
     
-    // Pan / Dragging state
+    // Pan / Dragging + Touch Pinch-to-Zoom state
     const [panPosition, setPanPosition] = useState({ x: 0, y: 0 });
     const [isDragging, setIsDragging] = useState(false);
     const dragStartRef = useRef({ x: 0, y: 0 });
+    const pinchStartDistRef = useRef(null);
+    const pinchStartZoomRef = useRef(1);
+    const touchPanStartRef = useRef(null);
+    const isNativeAndroidWebView = typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.());
     
     const containerRef = useRef(null);
 
@@ -109,6 +114,43 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
 
     const handleMouseUp = () => setIsDragging(false);
 
+    const handleTouchStart = (e) => {
+        if (isPdf) return;
+        if (e.touches.length === 2) {
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            pinchStartDistRef.current = Math.hypot(dx, dy);
+            pinchStartZoomRef.current = zoom;
+            touchPanStartRef.current = null;
+        } else if (e.touches.length === 1 && (zoom > 1 || fitMode === 'page')) {
+            touchPanStartRef.current = {
+                x: e.touches[0].clientX - panPosition.x,
+                y: e.touches[0].clientY - panPosition.y
+            };
+        }
+    };
+
+    const handleTouchMove = (e) => {
+        if (isPdf) return;
+        if (e.touches.length === 2 && pinchStartDistRef.current) {
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            const dist = Math.hypot(dx, dy);
+            const scaleFactor = dist / Math.max(10, pinchStartDistRef.current);
+            setZoom(Math.min(4, Math.max(0.5, Number((pinchStartZoomRef.current * scaleFactor).toFixed(2)))));
+        } else if (e.touches.length === 1 && touchPanStartRef.current && zoom > 1) {
+            setPanPosition({
+                x: e.touches[0].clientX - touchPanStartRef.current.x,
+                y: e.touches[0].clientY - touchPanStartRef.current.y
+            });
+        }
+    };
+
+    const handleTouchEnd = () => {
+        pinchStartDistRef.current = null;
+        touchPanStartRef.current = null;
+    };
+
     const handlePrint = () => {
         if (!resolvedUrl) return;
         printBlobUrl(resolvedUrl, { isPdf, title: 'Imprimir Factura - Isaac POS' });
@@ -126,12 +168,18 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
     };
 
     return (
-        <div className="fixed inset-0 z-[99999] bg-black/90 backdrop-blur-xl flex items-center justify-center p-2 sm:p-5 animate-in fade-in duration-200">
-            <div 
-                className={`bg-slate-900 border border-slate-800 rounded-xl shadow-2xl flex flex-col overflow-hidden transition-all duration-200 pb-safe ${
-                    isFullscreen ? 'w-full h-full rounded-none' : 'w-full max-w-5xl h-[92dvh] max-h-[92dvh]'
-                }`}
-            >
+        <BaseModal
+            isOpen={Boolean(isOpen && invoiceUrl)}
+            onClose={onClose}
+            maxWidth={isFullscreen ? 'max-w-none' : 'max-w-5xl'}
+            zIndex="z-[100030]"
+            backdropStyle="bg-black/90 backdrop-blur-xl"
+            padding={isFullscreen ? 'p-0' : 'p-2 sm:p-5 pt-[max(0.5rem,env(safe-area-inset-top,0px))] pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]'}
+            ariaLabel={title}
+            className={`!bg-slate-900 !border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-all duration-200 ${
+                isFullscreen ? 'w-full h-[100dvh] max-h-[100dvh] rounded-none' : 'w-full h-[92dvh] max-h-[92dvh] rounded-xl'
+            }`}
+        >
                 {/* Header with Title & Action Controls */}
                 <div className="px-4 sm:px-5 py-3 border-b border-slate-800 bg-slate-950 flex flex-col md:flex-row justify-between items-start md:items-center gap-3 shrink-0">
                     <div className="flex items-center gap-3 min-w-0">
@@ -257,8 +305,11 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
                             {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                         </button>
                         <button
+                            type="button"
+                            data-modal-close="true"
+                            aria-label="Cerrar"
                             onClick={onClose}
-                            className="w-8 h-8 flex items-center justify-center text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-md transition-colors cursor-pointer ml-0.5 shrink-0"
+                            className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-md transition-colors cursor-pointer ml-0.5 shrink-0"
                             title="Cerrar (Esc)"
                         >
                             <X size={16} />
@@ -273,7 +324,10 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
                     onMouseMove={handleMouseMove}
                     onMouseUp={handleMouseUp}
                     onMouseLeave={handleMouseUp}
-                    className="flex-1 bg-slate-950 overflow-y-auto overflow-x-auto flex justify-center p-4 sm:p-6 relative custom-scrollbar select-none"
+                    onTouchStart={handleTouchStart}
+                    onTouchMove={handleTouchMove}
+                    onTouchEnd={handleTouchEnd}
+                    className="flex-1 bg-slate-950 overflow-y-auto overflow-x-auto flex justify-center p-4 sm:p-6 relative custom-scrollbar select-none touch-pan-y"
                 >
                     {isLoading && (
                         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-slate-950 z-10">
@@ -299,12 +353,45 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
                             </button>
                         </div>
                     ) : !resolvedUrl ? null : isPdf ? (
-                        <iframe 
-                            src={`${resolvedUrl}#toolbar=1&navpanes=0`} 
-                            className="w-full h-full border-none rounded-xl bg-white"
-                            title="Factura PDF"
-                            onError={() => setMediaRenderError(true)}
-                        />
+                        isNativeAndroidWebView ? (
+                            <div className="my-auto max-w-md w-full p-6 rounded-2xl bg-slate-900 border border-slate-700 text-center space-y-4">
+                                <div className="w-14 h-14 mx-auto rounded-2xl bg-primary-600/20 text-primary-400 border border-primary-500/30 flex items-center justify-center">
+                                    <FileText size={28} />
+                                </div>
+                                <div className="space-y-1">
+                                    <h4 className="text-sm font-black text-white">Documento PDF listo para visualizar</h4>
+                                    <p className="text-xs text-slate-400 leading-relaxed">
+                                        Android WebView no renderiza PDFs embebidos dentro de un iframe. Ábrelo con tu visor PDF nativo o descárgalo directamente.
+                                    </p>
+                                </div>
+                                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2 pt-1">
+                                    <button
+                                        type="button"
+                                        onClick={handleDownload}
+                                        className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center justify-center gap-2 cursor-pointer"
+                                    >
+                                        <Download size={15} />
+                                        <span>Descargar / Abrir PDF</span>
+                                    </button>
+                                    <a
+                                        href={resolvedUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs flex items-center justify-center gap-2"
+                                    >
+                                        <ExternalLink size={15} />
+                                        <span>Abrir externo</span>
+                                    </a>
+                                </div>
+                            </div>
+                        ) : (
+                            <iframe 
+                                src={`${resolvedUrl}#toolbar=1&navpanes=0`} 
+                                className="w-full h-full border-none rounded-xl bg-white"
+                                title="Factura PDF"
+                                onError={() => setMediaRenderError(true)}
+                            />
+                        )
                     ) : (
                         <div 
                             className="transition-transform duration-100 ease-out flex items-start justify-center"
@@ -342,7 +429,6 @@ export default function InvoiceViewerModal({ isOpen, onClose, invoiceUrl, title 
                         <span>• <strong>Ancho Óptimo:</strong> Letras grandes</span>
                     </div>
                 </div>
-            </div>
-        </div>
+        </BaseModal>
     );
 }

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
     X, 
     Search, 
@@ -94,8 +95,11 @@ export default function ImportedInvoicesDrawer({
 
     if (!isOpen) return null;
 
-    return (
-        <div className="fixed inset-0 z-50 overflow-hidden">
+    const drawerNode = (
+        <div
+            className="fixed inset-0 z-[100010] overflow-hidden"
+            style={{ zIndex: 100010 }}
+        >
             {/* Backdrop con blur */}
             <div 
                 className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm transition-opacity duration-300"
@@ -103,8 +107,17 @@ export default function ImportedInvoicesDrawer({
             />
 
             {/* Panel deslizable desde la derecha */}
-            <div className="fixed inset-y-0 right-0 max-w-full flex pl-10">
-                <div className="w-screen max-w-2xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-white/10 shadow-2xl flex flex-col transform transition-transform duration-300 ease-in-out">
+            <div className="fixed inset-y-0 right-0 max-w-full flex pl-2 sm:pl-10">
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Historial de Facturas Cargadas"
+                    className="modal-solid w-screen max-w-2xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-white/10 shadow-2xl flex flex-col transform transition-transform duration-300 ease-in-out"
+                    style={{
+                        paddingTop: 'env(safe-area-inset-top, 0px)',
+                        paddingBottom: 'env(safe-area-inset-bottom, 0px)'
+                    }}
+                >
                     
                     {/* Header */}
                     <div className="p-6 border-b border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-slate-800/40">
@@ -138,8 +151,11 @@ export default function ImportedInvoicesDrawer({
                                     <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
                                 </button>
                                 <button
+                                    type="button"
+                                    data-modal-close="true"
+                                    aria-label="Cerrar"
                                     onClick={onClose}
-                                    className="p-2 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
+                                    className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition-colors cursor-pointer"
                                     title="Cerrar (Esc)"
                                 >
                                     <X className="w-5 h-5" />
@@ -350,4 +366,6 @@ export default function ImportedInvoicesDrawer({
             </div>
         </div>
     );
+
+    return typeof document !== 'undefined' ? createPortal(drawerNode, document.body) : drawerNode;
 }

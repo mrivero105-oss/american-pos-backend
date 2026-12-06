@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { Routes, Route } from 'react-router-dom';
-import { LazyMotion, domAnimation } from 'framer-motion';
 import toast, { Toaster, ToastBar } from 'react-hot-toast';
 import SplashScreen from './components/SplashScreen';
 import { syncManager } from './services/syncManager';
@@ -219,7 +218,7 @@ export default function MobileApp() {
   }, [isLocked]);
 
   return (
-    <LazyMotion features={domAnimation}>
+    <>
       <Toaster
         position="top-center"
         containerStyle={{
@@ -373,6 +372,6 @@ export default function MobileApp() {
           )}
         </Suspense>
       )}
-    </LazyMotion>
+    </>
   );
 }

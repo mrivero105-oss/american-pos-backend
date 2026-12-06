@@ -18,6 +18,7 @@ export default function VirtualMobileList({
   getItemKey,
   footer = null
 }) {
+  'use no memo';
   const scrollParentRef = useRef(null);
   const [cols, setCols] = useState(1);
 

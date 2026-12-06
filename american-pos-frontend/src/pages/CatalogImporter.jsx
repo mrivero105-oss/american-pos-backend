@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import {
     Upload,
@@ -35,6 +36,7 @@ import CameraScanModal from '../components/CameraScanModal';
 import InvoiceViewerModal from '../components/InvoiceViewerModal';
 import InvoiceSettlementModal from '../components/InvoiceSettlementModal';
 import ImportedInvoicesDrawer from '../components/ImportedInvoicesDrawer';
+import BaseModal from '../components/BaseModal';
 import toast from 'react-hot-toast';
 import { normalizeProductImage } from '../utils/imageProcess';
 import { prepareInvoiceFilesForUpload } from '../utils/invoiceImagePreprocess';
@@ -122,17 +124,50 @@ const ProductSearcher = ({ onSelect, currentProduct }) => {
     const [isSearching, setIsSearching] = useState(false);
     const [isOpen, setIsOpen] = useState(false);
     const [searchError, setSearchError] = useState('');
+    const [dropdownRect, setDropdownRect] = useState(null);
     const wrapperRef = useRef(null);
+    const dropdownRef = useRef(null);
+
+    const updateDropdownRect = () => {
+        if (!wrapperRef.current || typeof window === 'undefined') return;
+        const rect = wrapperRef.current.getBoundingClientRect();
+        const maxH = 210;
+        const spaceBelow = window.innerHeight - rect.bottom - 12;
+        const openAbove = spaceBelow < 150 && rect.top > maxH;
+        setDropdownRect({
+            left: Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 220) - 8)),
+            width: Math.max(rect.width, 220),
+            top: openAbove ? Math.max(8, rect.top - Math.min(maxH, rect.top - 12)) : rect.bottom + 4
+        });
+    };
 
     useEffect(() => {
         const handleClickOutside = (e) => {
-            if (wrapperRef.current && !wrapperRef.current.contains(e.target)) {
+            const inWrapper = wrapperRef.current && wrapperRef.current.contains(e.target);
+            const inDropdown = dropdownRef.current && dropdownRef.current.contains(e.target);
+            if (!inWrapper && !inDropdown) {
                 setIsOpen(false);
             }
         };
         document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
+        document.addEventListener('touchstart', handleClickOutside, { passive: true });
+        return () => {
+            document.removeEventListener('mousedown', handleClickOutside);
+            document.removeEventListener('touchstart', handleClickOutside);
+        };
     }, []);
+
+    useEffect(() => {
+        if (!isOpen || query.trim().length < 2) return undefined;
+        updateDropdownRect();
+        const onViewportChange = () => updateDropdownRect();
+        window.addEventListener('scroll', onViewportChange, true);
+        window.addEventListener('resize', onViewportChange, { passive: true });
+        return () => {
+            window.removeEventListener('scroll', onViewportChange, true);
+            window.removeEventListener('resize', onViewportChange);
+        };
+    }, [isOpen, query]);
 
     useEffect(() => {
         const trimmed = query.trim();
@@ -201,8 +236,18 @@ const ProductSearcher = ({ onSelect, currentProduct }) => {
                 )}
             </div>
 
-            {isOpen && query.trim().length >= 2 && (
-                <div className="absolute z-50 left-0 right-0 top-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl shadow-2xl max-h-52 overflow-y-auto no-scrollbar">
+            {isOpen && query.trim().length >= 2 && dropdownRect && typeof document !== 'undefined' && createPortal(
+                <div
+                    ref={dropdownRef}
+                    style={{
+                        position: 'fixed',
+                        top: dropdownRect.top,
+                        left: dropdownRect.left,
+                        width: dropdownRect.width,
+                        zIndex: 100040
+                    }}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl shadow-2xl max-h-52 overflow-y-auto no-scrollbar"
+                >
                     {searchError ? (
                         <div className="p-2.5 text-[10px] font-bold text-rose-500 text-center">{searchError}</div>
                     ) : results.length > 0 ? (
@@ -233,7 +278,8 @@ const ProductSearcher = ({ onSelect, currentProduct }) => {
                             Sin coincidencias para &quot;{query.trim()}&quot;
                         </div>
                     ) : null}
-                </div>
+                </div>,
+                document.body
             )}
         </div>
     );
@@ -510,6 +556,24 @@ const MobileCatalogItemCard = ({
 export default function CatalogImporter({ onImportComplete = null } = {}) {
     const [searchParams] = useSearchParams();
     const urlSupplierId = searchParams.get('supplierId') || '';
+
+    // Detectar viewport compacto para montar solo cards móviles O tabla desktop (elimina doble DOM simultáneo en Android)
+    const [isCompactViewport, setIsCompactViewport] = useState(() => {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+        return window.matchMedia('(max-width: 1023px)').matches;
+    });
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+        const mql = window.matchMedia('(max-width: 1023px)');
+        const onChange = (e) => setIsCompactViewport(Boolean(e.matches));
+        setIsCompactViewport(Boolean(mql.matches));
+        if (typeof mql.addEventListener === 'function') {
+            mql.addEventListener('change', onChange);
+            return () => mql.removeEventListener('change', onChange);
+        }
+        mql.addListener?.(onChange);
+        return () => mql.removeListener?.(onChange);
+    }, []);
 
     // Estados de carga y modo de operación
     const [importMode, setImportMode] = useState('INVOICE'); // 'INVOICE' (Factura/Compra) | 'CATALOG' (Solo Costos)
@@ -2260,10 +2324,10 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                             <div className="w-[6%] text-center px-1">Estado</div>
                         </div>
 
-                        {/* Scrollable Rows Body */}
+                        {/* Scrollable Rows Body: renderizado condicional sin doble DOM simultáneo */}
                         <div className="lg:flex-1 lg:overflow-y-auto no-scrollbar bg-white dark:bg-slate-900/60">
-                            {/* Mobile Cards View */}
-                            <div className="lg:hidden p-3 space-y-3">
+                            {isCompactViewport ? (
+                            <div className="p-3 space-y-3">
                                 {filteredEntries.length === 0 ? (
                                     <div className="text-center py-12 text-xs font-black text-slate-400 uppercase">
                                         No se encontraron productos en el filtro
@@ -2300,9 +2364,8 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                                     </div>
                                 )}
                             </div>
-
-                            {/* Desktop Multi-Column Table View */}
-                            <div className="hidden lg:block divide-y divide-slate-100 dark:divide-white/5">
+                            ) : (
+                            <div className="divide-y divide-slate-100 dark:divide-white/5">
                                 {filteredEntries.map(({ item, realIndex }) => {
                                     const isItemExempt = item.isExempt === true || item.taxStatus === 'exento' || Number(item.taxRate) === 0;
                                     const unitCost = computeUnitCostExact(item.price, item.quantity);
@@ -2616,6 +2679,7 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                                     );
                                 })}
                             </div>
+                            )}
                         </div>
 
                         {/* Pie de Tabla: Semáforo de Cuadre Fiscal (Modo Factura) */}
@@ -2687,10 +2751,18 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                 </div>
             )}
 
-            {/* Modal Selector de Imágenes */}
-            {aiSearchItem && (
-                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
-                    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 max-w-2xl w-full shadow-2xl space-y-4">
+            {/* Modal Selector de Imágenes (Portal BaseModal con zIndex inline y cierre Esc/Atrás) */}
+            <BaseModal
+                isOpen={Boolean(aiSearchItem)}
+                onClose={() => setAiSearchItem(null)}
+                maxWidth="max-w-2xl"
+                zIndex="z-[100025]"
+                backdropStyle="bg-slate-900/60 backdrop-blur-xs"
+                ariaLabel="Búsqueda de Imagen Comercial"
+                className="p-5 sm:p-6 space-y-4 overflow-y-auto"
+            >
+                {aiSearchItem && (
+                    <>
                         <div className="flex justify-between items-start border-b border-slate-200 dark:border-slate-800 pb-3">
                             <div className="pr-4 min-w-0">
                                 <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -2703,8 +2775,10 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                             </div>
                             <button
                                 type="button"
+                                data-modal-close="true"
+                                aria-label="Cerrar"
                                 onClick={() => setAiSearchItem(null)}
-                                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
                             >
                                 <X size={18} />
                             </button>
@@ -2793,14 +2867,14 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                             <button
                                 type="button"
                                 onClick={() => setAiSearchItem(null)}
-                                className="px-3.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                                className="min-h-[40px] px-4 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
                             >
                                 Cerrar
                             </button>
                         </div>
-                    </div>
-                </div>
-            )}
+                    </>
+                )}
+            </BaseModal>
 
             {/* Modal Selector de Escáneres */}
             <PrinterScanModal
@@ -2832,16 +2906,18 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                 }}
             />
 
-            {/* Modal Visor de Imagen de Producto */}
-            {previewProductImage && (
-                <div
-                    className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 animate-in fade-in duration-200"
-                    onClick={() => setPreviewProductImage(null)}
-                >
-                    <div
-                        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 max-w-lg w-full shadow-xl space-y-4 animate-in zoom-in-95 duration-200"
-                        onClick={e => e.stopPropagation()}
-                    >
+            {/* Modal Visor de Imagen de Producto (Portal BaseModal) */}
+            <BaseModal
+                isOpen={Boolean(previewProductImage)}
+                onClose={() => setPreviewProductImage(null)}
+                maxWidth="max-w-lg"
+                zIndex="z-[100025]"
+                backdropStyle="bg-black/65"
+                ariaLabel="Vista Previa de Imagen"
+                className="p-5 space-y-4 overflow-y-auto"
+            >
+                {previewProductImage && (
+                    <>
                         <div className="flex justify-between items-start border-b border-slate-200 dark:border-slate-800 pb-3">
                             <div className="min-w-0 pr-4">
                                 <span className="text-[10px] font-semibold text-primary-500 uppercase tracking-wider block">Vista Previa de Imagen</span>
@@ -2851,8 +2927,10 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                             </div>
                             <button
                                 type="button"
+                                data-modal-close="true"
+                                aria-label="Cerrar"
                                 onClick={() => setPreviewProductImage(null)}
-                                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
                             >
                                 <X size={16} />
                             </button>
@@ -2919,9 +2997,9 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                                 Eliminar
                             </button>
                         </div>
-                    </div>
-                </div>
-            )}
+                    </>
+                )}
+            </BaseModal>
             {/* Modal de Asentamiento Contable y Cuentas por Pagar */}
             <InvoiceSettlementModal
                 isOpen={isSettlementModalOpen}

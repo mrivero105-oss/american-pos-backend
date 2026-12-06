@@ -108,15 +108,17 @@ describe('Fase C — Emparejamiento 1-QR, PDF Vectorial, Hardware USB-OTG, RBAC 
       />
     );
 
-    // Botón Exacto 1-tap visible y funcional en POS
+    // Botón Exacto protegido contra toque accidental: 1er toque arma confirmación, 2do toque ejecuta cobro
     const exactBtn = screen.getByText('Exacto');
     fireEvent.click(exactBtn);
+    expect(onOneTapExact).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('¿Confirmar?'));
     expect(onOneTapExact).toHaveBeenCalledTimes(1);
 
-    // RBAC: sin permiso de inventario/caja, muestra Ajustes en lugar de Stock/Caja
+    // RBAC: sin permiso de inventario/caja, muestra Ajustes una sola vez (sin duplicarlo)
     expect(screen.queryByText('Stock')).toBeNull();
     expect(screen.queryByText('Caja')).toBeNull();
-    expect(screen.getAllByText('Ajustes').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Ajustes').length).toBe(1);
 
     // Al navegar fuera de 'pos', el dock sigue persistente pero se oculta la isla del carrito
     rerender(

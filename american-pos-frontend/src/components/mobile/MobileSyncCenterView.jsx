@@ -19,6 +19,7 @@ import {
   Copy,
   Share2
 } from 'lucide-react';
+import { Clipboard } from '@capacitor/clipboard';
 import api from '../../services/api';
 import { db as primaryDb } from '../../services/db';
 import localDb from '../../db/localDb';
@@ -76,6 +77,8 @@ export default function MobileSyncCenterView({
   });
   const [quarantinedSales, setQuarantinedSales] = useState([]);
   const [failedQueueItems, setFailedQueueItems] = useState([]);
+  const [pendingQueueCount, setPendingQueueCount] = useState(0);
+  const [confirmDiscardKey, setConfirmDiscardKey] = useState(null);
   const [syncAlerts, setSyncAlerts] = useState(() => readStoredSyncAlerts());
   const [diagEvents, setDiagEvents] = useState(() => (canManageSettings ? getDiagnosticEvents({ limit: 80 }) : []));
   const [diagFilter, setDiagFilter] = useState('all'); // 'all' | 'error' | 'warn' | 'ota'
@@ -97,12 +100,14 @@ export default function MobileSyncCenterView({
 
     try {
       const allQueue = await primaryDb.getAll('syncQueue').catch(() => []);
-      const failed = Array.isArray(allQueue)
-        ? allQueue.filter((item) => item?.failedPermanent || item?.status === 'sync_error')
-        : [];
+      const safeQueue = Array.isArray(allQueue) ? allQueue : [];
+      const failed = safeQueue.filter((item) => item?.failedPermanent || item?.status === 'sync_error');
+      const activePending = safeQueue.filter((item) => !item?.failedPermanent && item?.status !== 'sync_error');
       setFailedQueueItems(failed);
+      setPendingQueueCount(activePending.length);
     } catch {
       setFailedQueueItems([]);
+      setPendingQueueCount(0);
     }
 
     setSyncAlerts(readStoredSyncAlerts());
@@ -276,6 +281,13 @@ export default function MobileSyncCenterView({
         productsCount,
         latencyMs
       });
+      try {
+        await Clipboard.write({ string: report });
+        showToast?.('📋 Reporte diagnóstico copiado al portapapeles');
+        return;
+      } catch {
+        // Fallback a Web Clipboard API
+      }
       if (navigator?.clipboard?.writeText) {
         await navigator.clipboard.writeText(report);
         showToast?.('📋 Reporte diagnóstico copiado al portapapeles');
@@ -499,15 +511,25 @@ export default function MobileSyncCenterView({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
           <button
             onClick={onSyncNow}
-            disabled={isSyncing || pendingSalesCount === 0}
+            disabled={isSyncing || (pendingSalesCount === 0 && pendingQueueCount === 0)}
             className={`w-full min-h-[44px] rounded-lg font-semibold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-              pendingSalesCount > 0
+              (pendingSalesCount > 0 || pendingQueueCount > 0)
                 ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-sm active:scale-95'
                 : 'bg-slate-800 text-slate-400 opacity-60 cursor-not-allowed'
             }`}
           >
             <RefreshCw size={15} className={isSyncing ? 'animate-spin' : ''} />
-            <span>{isSyncing ? 'Sincronizando con PC...' : `Subir ${pendingSalesCount} Ventas a la PC`}</span>
+            <span>
+              {isSyncing
+                ? 'Sincronizando con PC...'
+                : pendingSalesCount > 0 && pendingQueueCount > 0
+                  ? `Subir ${pendingSalesCount} Ventas + ${pendingQueueCount} Op.`
+                  : pendingSalesCount > 0
+                    ? `Subir ${pendingSalesCount} Ventas a la PC`
+                    : pendingQueueCount > 0
+                      ? `Sincronizar ${pendingQueueCount} Op. Pendientes`
+                      : 'Todo Sincronizado'}
+            </span>
           </button>
 
           <button
@@ -566,11 +588,24 @@ export default function MobileSyncCenterView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDiscardQuarantinedSale(sale.id)}
-                    className="px-3 min-h-[36px] rounded-lg bg-rose-600/20 hover:bg-rose-600/30 text-rose-400 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                    onClick={() => {
+                      const key = `sale:${sale.id}`;
+                      if (confirmDiscardKey !== key) {
+                        setConfirmDiscardKey(key);
+                        showToast?.('⚠️ Toca "Confirmar" para eliminar definitivamente esta venta en cuarentena', 'warning');
+                        return;
+                      }
+                      setConfirmDiscardKey(null);
+                      handleDiscardQuarantinedSale(sale.id);
+                    }}
+                    className={`px-3 min-h-[44px] rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
+                      confirmDiscardKey === `sale:${sale.id}`
+                        ? 'bg-rose-600 text-white shadow-sm'
+                        : 'bg-rose-600/20 hover:bg-rose-600/30 text-rose-500'
+                    }`}
                   >
                     <Trash2 size={13} />
-                    <span>Descartar</span>
+                    <span>{confirmDiscardKey === `sale:${sale.id}` ? 'Confirmar' : 'Descartar'}</span>
                   </button>
                 </div>
               </div>
@@ -597,11 +632,24 @@ export default function MobileSyncCenterView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDiscardQueueItem(item.id)}
-                    className="px-3 min-h-[36px] rounded-lg bg-rose-600/20 hover:bg-rose-600/30 text-rose-400 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                    onClick={() => {
+                      const key = `queue:${item.id}`;
+                      if (confirmDiscardKey !== key) {
+                        setConfirmDiscardKey(key);
+                        showToast?.('⚠️ Toca "Confirmar" para descartar esta operación de la cola', 'warning');
+                        return;
+                      }
+                      setConfirmDiscardKey(null);
+                      handleDiscardQueueItem(item.id);
+                    }}
+                    className={`px-3 min-h-[44px] rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${
+                      confirmDiscardKey === `queue:${item.id}`
+                        ? 'bg-rose-600 text-white shadow-sm'
+                        : 'bg-rose-600/20 hover:bg-rose-600/30 text-rose-500'
+                    }`}
                   >
                     <Trash2 size={13} />
-                    <span>Descartar</span>
+                    <span>{confirmDiscardKey === `queue:${item.id}` ? 'Confirmar' : 'Descartar'}</span>
                   </button>
                 </div>
               </div>
@@ -660,11 +708,11 @@ export default function MobileSyncCenterView({
             </div>
           </div>
 
-          <div className="p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/15 text-[11px] text-emerald-300 leading-relaxed flex items-start gap-2">
-            <Zap size={15} className="text-emerald-400 shrink-0 mt-0.5" />
+          <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-[11px] leading-relaxed flex items-start gap-2">
+            <Zap size={15} className="text-emerald-500 shrink-0 mt-0.5" />
             <div>
-              <p className="font-semibold text-emerald-200">Actualización Automática Instantánea</p>
-              <p className="text-[10px] text-emerald-300/80 mt-0.5">
+              <p className={`font-semibold ${T.textPrimary}`}>Actualización Automática Instantánea</p>
+              <p className={`text-[10px] ${T.textSecondary} mt-0.5`}>
                 Al cambiar la tasa en la PC o en Supabase, tu teléfono la actualiza automáticamente al segundo mediante Supabase Realtime, sin que tengas que presionar ningún botón.
               </p>
             </div>

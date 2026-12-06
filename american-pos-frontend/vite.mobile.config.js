@@ -31,15 +31,17 @@ function mobileEntrypointHtmlPlugin() {
     </script>`
         );
         return withoutSwRegistration
+          .replace(/<link[^>]*href=["']\/logo\.png["'][^>]*>\s*/gi, '')
           .replace('/src/main.jsx', '/src/mobile-main.jsx')
           .replace('<title>Isaac POS V24.04</title>', '<title>Isaac POS Mobile</title>');
       }
     },
     closeBundle() {
       const distDir = path.resolve(process.cwd(), 'dist-mobile');
-      // Limpiar APK anidado, logos redundantes y fuentes Inter (Android usa Roboto nativo) y pesos redundantes de Outfit
+      // Limpiar APK anidado, SW heredado, logos redundantes y fuentes Inter (Android usa Roboto nativo) y pesos redundantes de Outfit
       const redundantMobileFiles = [
         'Isaac-POS-Mobile.apk',
+        'sw.js',
         'isaac-logo-horizontal.png',
         'isaac-logo-horizontal-dark.png',
         'isaac-emblem.png',
@@ -77,7 +79,7 @@ function mobileEntrypointHtmlPlugin() {
 
 // Patch Tailwind v4 color-mix on custom CSS variables for older Android WebViews (Chromium 108+)
 function patchTailwindPrimaryOpacity(css) {
-  const regex = /@supports\s*\(color:color-mix\(in lab,red,red\)\)\{([^{}]+)\{([^{}]+)\}\}/g;
+  const regex = /@supports\s*\(color:\s*color-mix\(in lab,\s*red,\s*red\)\)\{([^{}]+)\{([^{}]+)\}\}/g;
   const items = [];
   let m;
   while ((m = regex.exec(css)) !== null) {
@@ -141,6 +143,7 @@ function mobileCssScopeAndFontTrimPlugin() {
         '@source "./pages/MobilePOSSimulator.jsx";',
         '@source "./pages/CatalogImporter.jsx";',
         '@source "./components/mobile";',
+        '@source "./components/VirtualProductList.jsx";',
         '@source "./components/PrinterScanModal.jsx";',
         '@source "./components/CameraScanModal.jsx";',
         '@source "./components/InvoiceViewerModal.jsx";',
@@ -167,6 +170,9 @@ function mobileCssScopeAndFontTrimPlugin() {
       // Reemplazar @font-face de Inter por fuentes nativas Android/iOS (ahorra 650 KB, cero 404 y 0ms de FOUT)
       let out = code.replace('@import "tailwindcss";', mobileTailwindSources);
       out = out.replace(/@font-face\s*\{[^}]*font-family:\s*['"]Inter['"][^}]*\}/g, '');
+      // Recortar reglas exclusivas de temas legacy Win7/Desktop en el build móvil (Desktop conserva index.css íntegro)
+      out = out.replace(/\/\* MOBILE_STRIP_WIN7_START \*\/[\s\S]*?\/\* MOBILE_STRIP_WIN7_END \*\//g, '');
+      out = out.replace(/\/\* MOBILE_STRIP_DESKTOP_START \*\/[\s\S]*?\/\* MOBILE_STRIP_DESKTOP_END \*\//g, '');
       return { code: out, map: null };
     }
   };
@@ -353,30 +359,55 @@ export default defineConfig(({ command, mode }) => {
   build: {
     outDir: 'dist-mobile',
     emptyOutDir: true,
-    sourcemap: false,
+    sourcemap: 'hidden',
     target: ['es2020', 'chrome108'],
     cssTarget: 'chrome108',
     chunkSizeWarningLimit: 1000,
     rollupOptions: {
       output: {
-        manualChunks(id) {
-          const normalized = id.replace(/\\/g, '/');
-          if (normalized.includes('commonjsHelpers')) return 'vendor-react';
-          if (!normalized.includes('/node_modules/')) return undefined;
-          const rules = [
-            ['vendor-react', ['/node_modules/react/', '/node_modules/react-dom/', '/node_modules/react-router/', '/node_modules/react-router-dom/', '/node_modules/@remix-run/router/', '/node_modules/scheduler/', '/node_modules/zustand/']],
-            ['vendor-icons', ['/node_modules/lucide-react/']],
-            ['vendor-motion', ['/node_modules/framer-motion/', '/node_modules/motion-dom/', '/node_modules/motion-utils/']],
-            ['vendor-virtual', ['/node_modules/@tanstack/react-virtual/', '/node_modules/@tanstack/virtual-core/']],
-            ['vendor-realtime', ['/node_modules/socket.io-client/', '/node_modules/engine.io-client/', '/node_modules/socket.io-parser/']],
-            ['vendor-capacitor', ['/node_modules/@capacitor/core/', '/node_modules/@capacitor/clipboard/', '/node_modules/@capgo/capacitor-updater/']],
-            ['vendor-qr', ['/node_modules/qrcode/', '/node_modules/jsbarcode/']],
-            ['vendor-utils', ['/node_modules/axios/', '/node_modules/date-fns/', '/node_modules/uuid/']]
-          ];
-          for (const [chunkName, patterns] of rules) {
-            if (patterns.some((p) => normalized.includes(p))) return chunkName;
-          }
-          return undefined;
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              priority: 40,
+              test: /[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|@remix-run[\\/]router|scheduler|zustand|use-sync-external-store|react-compiler-runtime)[\\/]|commonjsHelpers/
+            },
+            {
+              name: 'vendor-icons',
+              priority: 30,
+              test: /[\\/]node_modules[\\/]lucide-react[\\/]/
+            },
+            {
+              name: 'vendor-motion',
+              priority: 25,
+              test: /[\\/]node_modules[\\/](framer-motion|motion-dom|motion-utils)[\\/]/
+            },
+            {
+              name: 'vendor-virtual',
+              priority: 25,
+              test: /[\\/]node_modules[\\/]@tanstack[\\/](react-virtual|virtual-core)[\\/]/
+            },
+            {
+              name: 'vendor-realtime',
+              priority: 25,
+              test: /[\\/]node_modules[\\/](socket\.io-client|engine\.io-client|socket\.io-parser)[\\/]/
+            },
+            {
+              name: 'vendor-capacitor',
+              priority: 25,
+              test: /[\\/]node_modules[\\/](@capacitor[\\/](core|clipboard)|@capgo[\\/]capacitor-updater)[\\/]/
+            },
+            {
+              name: 'vendor-qr',
+              priority: 20,
+              test: /[\\/]node_modules[\\/](qrcode|jsbarcode)[\\/]/
+            },
+            {
+              name: 'vendor-utils',
+              priority: 15,
+              test: /[\\/]node_modules[\\/](axios|date-fns|uuid)[\\/]/
+            }
+          ]
         }
       }
     }

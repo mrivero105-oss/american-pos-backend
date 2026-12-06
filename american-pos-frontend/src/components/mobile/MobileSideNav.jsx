@@ -1,8 +1,10 @@
 import { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Search, Tag, Printer, VolumeX, Volume2, Columns2, Grid2x2, Cpu, LogOut, ChevronDown, ChevronRight, Zap, Monitor, Fingerprint, Edit2 } from 'lucide-react';
+import { isDollarOnlyCountry } from '../../utils/format';
 
-const OPERATIONAL_MODULE_IDS = ['pos', 'cash', 'sales', 'customers', 'inventory', 'expenses', 'sync'];
+const OPERATIONAL_MODULE_IDS = ['pos', 'cash', 'sales', 'customers', 'inventory', 'importer', 'expenses', 'owner-dashboard', 'sync', 'settings'];
 
 export default function MobileSideNav({
   isOpen,
@@ -36,6 +38,7 @@ export default function MobileSideNav({
   // En Escritorio (Studio y Titanium), el chasis lateral es siempre Carbón Anodizado (#0a0d12)
   // En Swiss Grid, es Blanco Técnico (#ffffff) con selección en Carbón (#0f172a)
   const isCarbonSidebar = theme !== 'swiss';
+  const isDollarCountry = isDollarOnlyCountry(typeof localStorage !== 'undefined' ? localStorage.getItem('pos_country') : '');
 
   const [showAdminModules, setShowAdminModules] = useState(() => {
     return !OPERATIONAL_MODULE_IDS.includes(activeModule);
@@ -120,10 +123,10 @@ export default function MobileSideNav({
     );
   };
 
-  return (
+  const sideNavNode = (
     <AnimatePresence>
       {isOpen && (
-          <div className="fixed inset-0 z-50 flex">
+          <div className="fixed inset-0 z-[100005] flex" style={{ zIndex: 100005 }}>
             {/* Fondo oscuro para cerrar al tocar fuera */}
             <motion.div 
               initial={{ opacity: 0 }}
@@ -139,6 +142,9 @@ export default function MobileSideNav({
 
             {/* Panel Lateral Deslizante con el estilo exacto del Chasis Lateral de Escritorio */}
             <motion.aside
+              role="dialog"
+              aria-modal="true"
+              aria-label="Menú de navegación móvil"
               initial={{ x: '-100%' }}
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
@@ -159,10 +165,13 @@ export default function MobileSideNav({
               }`}
             >
             
-            {/* Cabecera Unificada y Datos del Comercio (Espacio Optimizado sin logo viejo) */}
-            <div className={`p-3.5 border-b shrink-0 space-y-2.5 ${
-              isCarbonSidebar ? 'border-[#1e242e] bg-[#0c1017]' : 'border-[#d8dee8] bg-[#f8fafc]'
-            }`}>
+            {/* Cabecera Unificada y Datos del Comercio (con safe-area-inset-top para notch/barra de estado) */}
+            <div
+              className={`p-3.5 border-b shrink-0 space-y-2.5 ${
+                isCarbonSidebar ? 'border-[#1e242e] bg-[#0c1017]' : 'border-[#d8dee8] bg-[#f8fafc]'
+              }`}
+              style={{ paddingTop: 'max(0.875rem, env(safe-area-inset-top, 0px))' }}
+            >
               {/* Fila 1: Nombre de Comercio + Tasa BCV + Botón Cerrar */}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex-1 min-w-0">
@@ -182,7 +191,7 @@ export default function MobileSideNav({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {canManageSettings && onOpenExchangeRateModal ? (
+                  {!isDollarCountry && (canManageSettings && onOpenExchangeRateModal ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -190,7 +199,7 @@ export default function MobileSideNav({
                         onClose();
                         onOpenExchangeRateModal();
                       }}
-                      className={`px-2 py-1 rounded-[7px] text-[11px] font-mono font-black border inline-flex items-center gap-1 cursor-pointer active:scale-95 transition-transform ${
+                      className={`min-h-[36px] px-2 py-1 rounded-[7px] text-[11px] font-mono font-black border inline-flex items-center gap-1 cursor-pointer active:scale-95 transition-transform ${
                         isCarbonSidebar
                           ? 'bg-[#161c26] hover:bg-[#1e2736] border-amber-500/40 text-amber-400 shadow-2xs'
                           : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-800'
@@ -211,11 +220,13 @@ export default function MobileSideNav({
                     >
                       Bs. {exchangeRate.toFixed(2)}
                     </span>
-                  )}
+                  ))}
                   <button 
                     type="button"
+                    data-modal-close="true"
+                    aria-label="Cerrar"
                     onClick={() => onClose()}
-                    className={`p-1.5 rounded-[7px] border transition-all cursor-pointer active:scale-90 ${
+                    className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-[7px] border transition-all cursor-pointer active:scale-90 ${
                       isCarbonSidebar
                         ? 'bg-[#121721] hover:bg-[#1a212e] text-[#94a3b8] hover:text-white border-[#1e242e]'
                         : 'bg-white hover:bg-slate-100 text-slate-600 border-slate-200 shadow-2xs'
@@ -506,4 +517,6 @@ export default function MobileSideNav({
 
     </AnimatePresence>
   );
+
+  return typeof document !== 'undefined' ? createPortal(sideNavNode, document.body) : sideNavNode;
 }

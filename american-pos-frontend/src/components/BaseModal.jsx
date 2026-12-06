@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useMobileKeyboardViewport } from '../hooks/useMobileKeyboardViewport';
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -43,6 +44,7 @@ export default function BaseModal({
     const previousFocusRef = useRef(null);
     const onCloseRef = useRef(onClose);
     const disableEscCloseRef = useRef(disableEscClose);
+    const { modalOverlayStyle, modalCardMaxHeightStyle } = useMobileKeyboardViewport({ enabled: Boolean(isOpen) });
 
     useEffect(() => {
         onCloseRef.current = onClose;
@@ -108,15 +110,14 @@ export default function BaseModal({
         };
     }, [isOpen]);
 
-    if (!isOpen) return null;
-
     const inlineZIndex = resolveInlineZIndex(zIndex);
 
     const modalContent = (
         <AnimatePresence>
             {isOpen && (
                 <div
-                    style={{ zIndex: inlineZIndex }}
+                    key="base-modal-overlay"
+                    style={{ ...modalOverlayStyle, zIndex: inlineZIndex }}
                     className={`fixed inset-0 ${zIndex} flex items-center justify-center ${backdropStyle} ${padding} overflow-y-auto overscroll-contain`}
                 >
                     <div
@@ -141,6 +142,7 @@ export default function BaseModal({
                         animate={{ opacity: 1, scale: 1 }}
                         exit={{ opacity: 0, scale: 0.98 }}
                         transition={{ duration: 0.15, ease: 'easeOut' }}
+                        style={modalCardMaxHeightStyle}
                         className={`modal-solid bg-white dark:bg-slate-900 rounded-xl sm:rounded-2xl shadow-xl w-full max-h-[90dvh] sm:max-h-[92vh] flex flex-col relative border border-slate-200 dark:border-slate-800 z-10 overflow-hidden focus:outline-none ${maxWidth} ${className}`}
                     >
                         {children}

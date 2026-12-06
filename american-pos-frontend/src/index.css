@@ -720,6 +720,7 @@ html:not(.dark) {
     background-color: transparent !important;
   }
 
+  /* MOBILE_STRIP_DESKTOP_START */
   /* Table Customizations - Aggressive Spacing with Responsive Adjustments */
   .table-premium {
     @apply w-full border-separate border-spacing-y-4 lg:border-spacing-y-8;
@@ -771,6 +772,7 @@ html:not(.dark) {
   .floating-action-tab {
     @apply bg-slate-800/95 px-4 py-2 rounded-2xl flex items-center gap-3 border border-white/10 translate-y-10 opacity-0 group-hover:translate-y-0 group-hover:opacity-100 transition-all duration-500;
   }
+  /* MOBILE_STRIP_DESKTOP_END */
 
   /* Status Pulse Animations */
   .status-pulse-emerald {
@@ -1001,9 +1003,14 @@ html:not(.dark) {
 .animate-delay-1000 { animation-delay: 1s; }
 /* Mobile Touch Optimizations */
 @media (max-width: 640px) {
-  input, select, textarea { font-size: 16px !important; } /* Prevents iOS zoom */
   .glass-premium { @apply rounded-2xl; }
   .table-premium td { @apply py-4 px-3; }
+}
+/* Prevenir auto-zoom de iOS Safari sin inflar inputs compactos en Android WebView */
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 640px) {
+    input, select, textarea { font-size: 16px !important; }
+  }
 }
 
 /* Modales y Diálogos: 100% Sólidos y Opacos (Garantiza cero sangrado de fondo en cualquier tema) */
@@ -1028,6 +1035,7 @@ html:not(.dark) {
   filter: brightness(0.92) contrast(0.98);
 }
 
+/* MOBILE_STRIP_DESKTOP_START */
 /* ==========================================
    WINDOWS 7 SUPER ULTRA LIGHT MODE (BOTH MODES)
    Strips shadows, text shadows, linear gradients,
@@ -1076,6 +1084,7 @@ html:not(.dark) {
 .win7 .dark p, .win7 .dark span, .win7 .dark label, .win7 .dark td, .win7 .dark th {
   color: #f1f5f9;
 }
+/* MOBILE_STRIP_DESKTOP_END */
 
 /* Soft & Ergonomic Dark Mode Typography (No harsh white halation) */
 .dark:not(.oled) .text-slate-900,
@@ -1093,11 +1102,9 @@ html:not(.dark) {
   color: #64748b !important;
 }
 
-/* Active Category and Action Buttons in Dark/Light Modes */
+/* Active Category and Action Buttons in Dark/Light Modes (selector exacto, sin contaminar bg-primary-600/15 ni hover:) */
 .dark button.bg-primary-600,
-button.bg-primary-600,
-.dark button[class*="bg-primary-600"],
-button[class*="bg-primary-600"] {
+button.bg-primary-600 {
   color: #ffffff !important;
   background-color: var(--color-primary-600, #2563eb) !important;
   border-color: var(--color-primary-500, #3b82f6) !important;
@@ -1397,6 +1404,7 @@ button, input, select, textarea, a, [role="button"], .touch-fast {
   overscroll-behavior-y: auto !important;
 }
 
+/* MOBILE_STRIP_DESKTOP_START */
 /* ========================================================================= */
 /* 📱 AUTO-ADAPTIVE RULES FOR EMBEDDED DESKTOP MODULES ON MOBILE & TABLETS   */
 /* ========================================================================= */
@@ -1520,6 +1528,7 @@ button, input, select, textarea, a, [role="button"], .touch-fast {
     padding-right: 0 !important;
   }
 }
+/* MOBILE_STRIP_DESKTOP_END */
 
 /* ========================================================================= */
 /* ARQUITECTURAS INDUSTRIALES PRO (100% AISLADAS: STUDIO, SWISS, TITANIUM)   */

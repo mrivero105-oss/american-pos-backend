@@ -109,14 +109,15 @@ export default function MobilePOSSimulator() {
     setQuantityModalItem: (v) => setModalField('quantityModalItem', v)
   }), [setModalField]);
 
-  // 2. Toasts unificados en react-hot-toast (evita estado local redundante y re-renders en el padre)
-  const showToast = useCallback((msg) => {
+  // 2. Toasts unificados en react-hot-toast (respeta tipo explícito 'error'|'warning'|'info'|'success')
+  const showToast = useCallback((msg, type = null) => {
     if (!msg) return;
     const text = String(msg);
-    if (text.startsWith('❌') || text.startsWith('⛔')) {
-      toast.error(text, { id: 'mobile-pos-toast', duration: 2800 });
-    } else if (text.startsWith('⚠️')) {
-      toast(text, { id: 'mobile-pos-toast', duration: 2600 });
+    const kind = String(type || '').toLowerCase();
+    if (kind === 'error' || text.startsWith('❌') || text.startsWith('⛔')) {
+      toast.error(text, { id: 'mobile-pos-toast', duration: 3200 });
+    } else if (kind === 'warn' || kind === 'warning' || kind === 'info' || text.startsWith('⚠️')) {
+      toast(text, { id: 'mobile-pos-toast', duration: 2800 });
     } else {
       toast.success(text, { id: 'mobile-pos-toast', duration: 2200 });
     }

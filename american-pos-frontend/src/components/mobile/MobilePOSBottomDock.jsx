@@ -1,3 +1,4 @@
+import { useState, useEffect, useRef } from 'react';
 import {
     ArrowRight,
     Box,
@@ -35,6 +36,17 @@ export default function MobilePOSBottomDock({
         ? Boolean(isDollarCountryProp)
         : isDollarOnlyCountry(typeof localStorage !== 'undefined' ? localStorage.getItem('pos_country') : '');
     const checkPerm = (perm) => (typeof hasPermission === 'function' ? Boolean(hasPermission(perm)) : true);
+    const [exactArmed, setExactArmed] = useState(false);
+    const exactArmTimerRef = useRef(null);
+
+    useEffect(() => {
+        if (cart.length === 0 || isProcessingSale) {
+            setExactArmed(false);
+        }
+        return () => {
+            if (exactArmTimerRef.current) clearTimeout(exactArmTimerRef.current);
+        };
+    }, [cart.length, isProcessingSale]);
 
     const slot2 = checkPerm('canViewSalesHistory')
         ? { id: 'sales', label: 'Tickets', icon: Receipt, badge: pendingSalesCount }
@@ -46,11 +58,15 @@ export default function MobilePOSBottomDock({
         ? { id: 'inventory', label: 'Stock', icon: Box }
         : checkPerm('canManageCustomers')
             ? { id: 'customers', label: 'Clientes', icon: Users }
-            : { id: 'settings', label: 'Ajustes', icon: Settings };
+            : (slot2.id !== 'sync'
+                ? { id: 'sync', label: 'Sync', icon: Zap }
+                : { id: 'settings', label: 'Ajustes', icon: Settings });
 
     const slot5 = checkPerm('canManageCashShift')
         ? { id: 'cash', label: 'Caja', icon: Wallet }
-        : { id: 'settings', label: 'Ajustes', icon: Settings };
+        : (slot4.id === 'settings'
+            ? { id: 'customers', label: 'Clientes', icon: Users }
+            : { id: 'settings', label: 'Ajustes', icon: Settings });
 
     const Slot2Icon = slot2.icon;
     const Slot4Icon = slot4.icon;
@@ -101,14 +117,27 @@ export default function MobilePOSBottomDock({
                                 type="button"
                                 disabled={isProcessingSale}
                                 onClick={() => {
-                                    triggerHaptic(20);
+                                    if (!exactArmed) {
+                                        triggerHaptic(15);
+                                        setExactArmed(true);
+                                        if (exactArmTimerRef.current) clearTimeout(exactArmTimerRef.current);
+                                        exactArmTimerRef.current = setTimeout(() => setExactArmed(false), 2600);
+                                        return;
+                                    }
+                                    if (exactArmTimerRef.current) clearTimeout(exactArmTimerRef.current);
+                                    setExactArmed(false);
+                                    triggerHaptic(22);
                                     onOneTapExactCashSale();
                                 }}
-                                className="min-h-[44px] px-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 active:scale-95 disabled:opacity-50 text-emerald-300 font-black text-[11px] flex items-center gap-1 shrink-0 cursor-pointer transition-transform"
-                                title="Cobro inmediato en Efectivo USD exacto (2 toques)"
+                                className={`min-h-[44px] px-2.5 rounded-xl border active:scale-95 disabled:opacity-50 font-black text-[11px] flex items-center gap-1 shrink-0 cursor-pointer transition-all ${
+                                    exactArmed
+                                        ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-md'
+                                        : 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/50 text-emerald-300'
+                                }`}
+                                title="Toca dos veces para cobrar Efectivo USD exacto sin abrir modal"
                             >
                                 <Zap size={13} className="shrink-0" />
-                                <span>Exacto</span>
+                                <span>{exactArmed ? '¿Confirmar?' : 'Exacto'}</span>
                             </button>
                         )}
 

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Camera, X, AlertCircle, Plus, Trash2, Sparkles, RotateCcw, CheckCircle2 } from 'lucide-react';
 import { assessCanvasQuality, enhanceDocumentCanvas } from '../utils/invoiceImagePreprocess';
+import BaseModal from './BaseModal';
 
 export default function CameraScanModal({
     isOpen,
@@ -202,11 +203,21 @@ export default function CameraScanModal({
         onClose();
     };
 
-    if (!isOpen) return null;
+    const handleSafeClose = () => {
+        stopCamera();
+        onClose();
+    };
 
     return (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-3 sm:p-4 pb-safe animate-in fade-in duration-200">
-            <div className="bg-slate-900 border border-slate-800 p-4 sm:p-6 rounded-xl max-w-2xl w-full max-h-[92dvh] overflow-y-auto shadow-2xl space-y-4 animate-in zoom-in-95 duration-200 custom-scrollbar">
+        <BaseModal
+            isOpen={isOpen}
+            onClose={handleSafeClose}
+            maxWidth="max-w-2xl"
+            zIndex="z-[100020]"
+            backdropStyle="bg-slate-950/85"
+            ariaLabel={title}
+            className="!bg-slate-900 !border-slate-800 p-4 sm:p-6 overflow-y-auto space-y-4 custom-scrollbar"
+        >
                 <div className="flex items-center justify-between border-b border-slate-800 pb-3">
                     <div className="flex items-center gap-3">
                         <div className="p-2.5 rounded-lg bg-purple-500/10 text-purple-400">
@@ -223,12 +234,10 @@ export default function CameraScanModal({
                     </div>
                     <button
                         type="button"
-                        onClick={() => {
-                            stopCamera();
-                            onClose();
-                        }}
-                        className="w-9 h-9 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 flex items-center justify-center cursor-pointer transition-colors"
-                        aria-label="Cerrar modal"
+                        data-modal-close="true"
+                        onClick={handleSafeClose}
+                        className="min-w-[44px] min-h-[44px] text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 flex items-center justify-center cursor-pointer transition-colors"
+                        aria-label="Cerrar"
                     >
                         <X size={18} />
                     </button>
@@ -400,7 +409,6 @@ export default function CameraScanModal({
                         </button>
                     ) : null}
                 </div>
-            </div>
-        </div>
+        </BaseModal>
     );
 }
