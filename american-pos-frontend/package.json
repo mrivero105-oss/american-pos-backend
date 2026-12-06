@@ -1,7 +1,7 @@
 {
   "name": "isaac-pos-frontend",
   "private": true,
-  "version": "24.4.10",
+  "version": "24.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

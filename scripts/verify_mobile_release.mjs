@@ -67,12 +67,16 @@ function readGradleVersionCode() {
   return m ? Number(m[1]) : 0;
 }
 
-function getFolderSizeBytes(dirPath) {
+function getFolderSizeBytes(dirPath, options = {}) {
+  const excludeSourcemaps = Boolean(options.excludeSourcemaps);
   let total = 0;
   for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
     const full = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) total += getFolderSizeBytes(full);
-    else if (entry.isFile()) total += fs.statSync(full).size;
+    if (entry.isDirectory()) total += getFolderSizeBytes(full, options);
+    else if (entry.isFile()) {
+      if (excludeSourcemaps && entry.name.toLowerCase().endsWith('.map')) continue;
+      total += fs.statSync(full).size;
+    }
   }
   return total;
 }
@@ -336,10 +340,10 @@ async function main() {
   try {
     const apkMB = fs.statSync(APK_PATH).size / 1048576;
     const otaMB = fs.statSync(path.join(BACKEND_PUBLIC, 'dist.zip')).size / 1048576;
-    const distMobileMB = getFolderSizeBytes(DIST_MOBILE) / 1048576;
+    const distMobileMB = getFolderSizeBytes(DIST_MOBILE, { excludeSourcemaps: true }) / 1048576;
     const html = fs.readFileSync(path.join(DIST_MOBILE, 'index.html'), 'utf8');
     const preloads = html.match(/<link[^>]+rel="modulepreload"[^>]*>/g) || [];
-    const forbiddenPreloads = preloads.filter((tag) => /vendor-charts|vendor-zxing|vendor-docs/i.test(tag));
+    const forbiddenPreloads = preloads.filter((tag) => /vendor-charts|vendor-zxing|vendor-docs|vendor-motion|vendor-qr/i.test(tag));
     if (forbiddenPreloads.length > 0) {
       throw new Error(`Chunks pesados precargados en arranque: ${forbiddenPreloads.join(', ')}`);
     }
@@ -440,7 +444,19 @@ async function main() {
     if (unpatchedPrimaryColorMix > 0) {
       throw new Error(`CSS móvil aún contiene ${unpatchedPrimaryColorMix} regla(s) color-mix(--color-primary-*) sin parchear para Chromium 108`);
     }
-    pass('Gate 10/10 Higiene OTA, CSS Chromium 108 & Pre-Flavors', 'Sin APK pre-flavors residual; dist.zip limpio; 0 reglas color-mix(--color-primary-*) sin parchear');
+    const apkZip = new AdmZip(APK_PATH);
+    const leakedApkMaps = apkZip.getEntries().filter((e) => e.entryName.startsWith('assets/public/') && e.entryName.toLowerCase().endsWith('.map'));
+    if (leakedApkMaps.length > 0) {
+      throw new Error(`APK contiene sourcemaps JS filtrados: ${leakedApkMaps.map((e) => e.entryName).slice(0, 5).join(', ')}`);
+    }
+    if (!SKIP_AAB_CHECKS && fs.existsSync(AAB_PATH)) {
+      const aabZip = new AdmZip(AAB_PATH);
+      const leakedAabMaps = aabZip.getEntries().filter((e) => e.entryName.startsWith('base/assets/public/') && e.entryName.toLowerCase().endsWith('.map'));
+      if (leakedAabMaps.length > 0) {
+        throw new Error(`AAB contiene sourcemaps JS filtrados: ${leakedAabMaps.map((e) => e.entryName).slice(0, 5).join(', ')}`);
+      }
+    }
+    pass('Gate 10/10 Higiene OTA, CSS Chromium 108 & Pre-Flavors', 'Sin APK pre-flavors residual; dist.zip/APK/AAB sin .map; 0 reglas color-mix(--color-primary-*) sin parchear');
   } catch (err) {
     fail('Gate 10/10 Higiene OTA, CSS Chromium 108 & Pre-Flavors', err.message);
   }
