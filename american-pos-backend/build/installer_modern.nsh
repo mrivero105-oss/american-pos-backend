@@ -36,19 +36,9 @@
     StrCmp $0 "0" run_server_setup install_terminal_firewall
 
   run_server_setup:
-    DetailPrint "Configurando e instalando motor PostgreSQL 16..."
-    
-    ; Localizar y ejecutar instalar_postgresql.ps1 pasando la ruta exacta de AppData del usuario
-    ${if} ${FileExists} "$INSTDIR\resources\scripts\instalar_postgresql.ps1"
-      nsExec::Exec 'powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\scripts\instalar_postgresql.ps1" -UserDataDir "$APPDATA\isaac-pos"'
-    ${elseIf} ${FileExists} "$INSTDIR\resources\app.asar.unpacked\scripts\instalar_postgresql.ps1"
-      nsExec::Exec 'powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\app.asar.unpacked\scripts\instalar_postgresql.ps1" -UserDataDir "$APPDATA\isaac-pos"'
-    ${elseIf} ${FileExists} "$INSTDIR\scripts\instalar_postgresql.ps1"
-      nsExec::Exec 'powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\scripts\instalar_postgresql.ps1" -UserDataDir "$APPDATA\isaac-pos"'
-    ${endIf}
-
-    ; Reglas de Firewall para Servidor Principal restringidas a subred local privada (Puertos 3005 y 5432)
-    DetailPrint "Configurando Firewall de Windows para red privada local (puertos 3005 y 5432)..."
+    ; PostgreSQL 16 ahora se instala desde la interfaz gráfica integrada al abrir Isaac POS por primera vez
+    ; (setup NSIS ultrarrápido de ~5s sin ventanas de PowerShell durante la instalación)
+    DetailPrint "Configurando Firewall de Windows para Servidor Principal (puertos 3005 y 5432)..."
     nsExec::Exec 'netsh advfirewall firewall delete rule name="Isaac POS Backend"'
     nsExec::Exec 'netsh advfirewall firewall add rule name="Isaac POS Backend" dir=in action=allow protocol=TCP localport=3005 remoteip=localsubnet profile=private'
     nsExec::Exec 'netsh advfirewall firewall delete rule name="Isaac POS PostgreSQL"'

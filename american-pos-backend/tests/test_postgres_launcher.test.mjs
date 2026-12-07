@@ -23,20 +23,28 @@ test('postgresLauncher ejecuta instalar_postgresql.ps1 en rutas con espacios usa
 
     try {
         const stubContent = [
-            'param([string]$SourceDir = "", [string]$UserDataDir = "")',
+            'param([string]$SourceDir = "", [string]$UserDataDir = "", [string]$ProgressFile = "", [switch]$NoGui)',
             '$apt = [System.Threading.Thread]::CurrentThread.GetApartmentState()',
-            `Set-Content -Path '${markerPath.replace(/'/g, "''")}' -Value "OK|$apt|$SourceDir|$UserDataDir" -Encoding UTF8`,
+            `Set-Content -Path '${markerPath.replace(/'/g, "''")}' -Value "OK|$apt|$SourceDir|$UserDataDir|$ProgressFile|$([bool]$NoGui)" -Encoding UTF8`,
             'exit 0'
         ].join('\r\n');
         fs.writeFileSync(stubPath, stubContent, 'utf8');
 
         const userDataMock = path.join(baseDir, 'AppData Roaming', 'isaac-pos');
-        const encoded = buildEncodedPowerShellLaunchCommand(stubPath, { sourceDir: scriptsDir, userDataDir: userDataMock });
+        const progressMock = path.join(baseDir, 'pg progress.json');
+        const encoded = buildEncodedPowerShellLaunchCommand(stubPath, {
+            sourceDir: scriptsDir,
+            userDataDir: userDataMock,
+            progressFile: progressMock,
+            noGui: true
+        });
         const decoded = Buffer.from(encoded, 'base64').toString('utf16le');
 
         assert.ok(decoded.includes('-STA'), 'Debe incluir -STA para renderizar la UI WPF en Sandbox y Admin');
         assert.ok(decoded.includes('-Verb RunAs'), 'Debe elevar con RunAs cuando no es administrador');
         assert.ok(decoded.includes('-WindowStyle Hidden'), 'Debe ocultar la consola PowerShell wrapper');
+        assert.ok(decoded.includes('-ProgressFile'), 'Debe propagar -ProgressFile para progreso JSON en Electron');
+        assert.ok(decoded.includes('-NoGui'), 'Debe propagar -NoGui en modo instalador integrado HTML');
 
         // Reemplazar -Verb RunAs únicamente en la prueba automatizada para no disparar UAC interactivo en CI
         const testScript = decoded.replace('-Verb RunAs ', '');
@@ -51,7 +59,7 @@ test('postgresLauncher ejecuta instalar_postgresql.ps1 en rutas con espacios usa
         assert.equal(run.status, 0, `ExitCode inesperado (${run.status}): ${run.stderr || run.stdout}`);
         assert.equal(fs.existsSync(markerPath), true, 'El script en ruta con espacios debe haberse ejecutado realmente');
         const actual = fs.readFileSync(markerPath, 'utf8').replace(/^\uFEFF/, '').trim();
-        assert.equal(actual, `OK|STA|${scriptsDir}|${userDataMock}`);
+        assert.equal(actual, `OK|STA|${scriptsDir}|${userDataMock}|${progressMock}|True`);
     } finally {
         fs.rmSync(baseDir, { recursive: true, force: true });
     }

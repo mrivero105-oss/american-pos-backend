@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="es" style="background-color: #030712;">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Isaac POS - Configuración Inicial del Servidor</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    body {
+      background-color: #030712;
+      color: #f8fafc;
+      min-height: 100vh;
+      width: 100vw;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      position: relative;
+      padding: 1.5rem;
+      user-select: none;
+    }
+
+    .ambient-glow-1 {
+      position: absolute;
+      top: -18%;
+      left: -12%;
+      width: 55vw;
+      height: 55vw;
+      background: radial-gradient(circle, rgba(37, 99, 235, 0.2) 0%, transparent 68%);
+      border-radius: 50%;
+      filter: blur(95px);
+      pointer-events: none;
+      animation: floatGlow 10s ease-in-out infinite alternate;
+    }
+
+    .ambient-glow-2 {
+      position: absolute;
+      bottom: -20%;
+      right: -12%;
+      width: 55vw;
+      height: 55vw;
+      background: radial-gradient(circle, rgba(16, 185, 129, 0.16) 0%, transparent 68%);
+      border-radius: 50%;
+      filter: blur(95px);
+      pointer-events: none;
+      animation: floatGlow 12s ease-in-out infinite alternate-reverse;
+    }
+
+    @keyframes floatGlow {
+      from { transform: translate(0, 0) scale(1); }
+      to { transform: translate(24px, -18px) scale(1.06); }
+    }
+
+    .shell {
+      position: relative;
+      z-index: 10;
+      width: 100%;
+      max-width: 620px;
+      background: rgba(15, 23, 42, 0.84);
+      backdrop-filter: blur(28px);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 1.5rem;
+      padding: 2rem 2.25rem;
+      box-shadow: 0 30px 70px -15px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      display: flex;
+      flex-direction: column;
+      gap: 1.5rem;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+    }
+
+    .brand-badge {
+      width: 56px;
+      height: 56px;
+      min-width: 56px;
+      border-radius: 1rem;
+      background: linear-gradient(135deg, #0ea5e9 0%, #2563eb 55%, #10b981 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 12px 26px rgba(14, 165, 233, 0.28);
+      overflow: hidden;
+      padding: 6px;
+    }
+
+    .brand-badge img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+
+    .header-meta {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+    }
+
+    .title-row h1 {
+      font-size: 1.35rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+
+    .pill-tag {
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #34d399;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(52, 211, 153, 0.32);
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+    }
+
+    .header-meta p {
+      font-size: 0.85rem;
+      color: #94a3b8;
+      margin-top: 0.28rem;
+    }
+
+    .steps-panel {
+      background: rgba(2, 6, 23, 0.52);
+      border: 1px solid rgba(148, 163, 184, 0.12);
+      border-radius: 1.1rem;
+      padding: 0.5rem 1.1rem;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .step-row {
+      display: flex;
+      align-items: center;
+      gap: 0.95rem;
+      padding: 0.9rem 0.25rem;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+
+    .step-row:last-child {
+      border-bottom: none;
+    }
+
+    .step-icon {
+      width: 34px;
+      height: 34px;
+      min-width: 34px;
+      border-radius: 999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(30, 41, 59, 0.8);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      color: #64748b;
+      transition: all 0.25s ease;
+    }
+
+    .step-row[data-state="active"] .step-icon {
+      background: rgba(14, 165, 233, 0.16);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #38bdf8;
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.22);
+    }
+
+    .step-row[data-state="done"] .step-icon {
+      background: rgba(16, 185, 129, 0.18);
+      border-color: rgba(52, 211, 153, 0.6);
+      color: #34d399;
+    }
+
+    .step-row[data-state="error"] .step-icon {
+      background: rgba(239, 68, 68, 0.18);
+      border-color: rgba(248, 113, 113, 0.6);
+      color: #f87171;
+    }
+
+    .step-copy {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .step-title {
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: #e2e8f0;
+      line-height: 1.25;
+    }
+
+    .step-row[data-state="pending"] .step-title {
+      color: #cbd5e1;
+    }
+
+    .step-desc {
+      font-size: 0.76rem;
+      color: #64748b;
+      margin-top: 0.15rem;
+    }
+
+    .step-row[data-state="active"] .step-desc {
+      color: #94a3b8;
+    }
+
+    .step-status {
+      font-size: 0.76rem;
+      font-weight: 700;
+      padding: 0.26rem 0.7rem;
+      border-radius: 999px;
+      background: rgba(30, 41, 59, 0.7);
+      color: #64748b;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      transition: all 0.25s ease;
+    }
+
+    .step-row[data-state="active"] .step-status {
+      background: rgba(14, 165, 233, 0.16);
+      color: #38bdf8;
+    }
+
+    .step-row[data-state="done"] .step-status {
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+    }
+
+    .step-row[data-state="error"] .step-status {
+      background: rgba(239, 68, 68, 0.16);
+      color: #f87171;
+    }
+
+    .spinner {
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(56, 189, 248, 0.25);
+      border-top-color: #38bdf8;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .progress-section {
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+
+    .progress-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .progress-msg {
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: #cbd5e1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .progress-pct {
+      font-size: 0.9rem;
+      font-weight: 800;
+      color: #34d399;
+      font-variant-numeric: tabular-nums;
+      min-width: 3rem;
+      text-align: right;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: rgba(30, 41, 59, 0.95);
+      overflow: hidden;
+      position: relative;
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6);
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 4%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #2563eb 0%, #0ea5e9 50%, #10b981 100%);
+      transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .progress-fill::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.3) 50%, transparent 100%);
+      animation: shimmer 1.6s linear infinite;
+    }
+
+    .progress-fill.is-error {
+      background: linear-gradient(90deg, #dc2626 0%, #ef4444 100%);
+    }
+
+    .progress-fill.is-done::after,
+    .progress-fill.is-error::after {
+      display: none;
+    }
+
+    @keyframes shimmer {
+      from { transform: translateX(-100%); }
+      to { transform: translateX(100%); }
+    }
+
+    .error-box {
+      display: none;
+      background: rgba(127, 29, 29, 0.28);
+      border: 1px solid rgba(248, 113, 113, 0.38);
+      border-radius: 0.9rem;
+      padding: 0.9rem 1rem;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .error-box.visible {
+      display: flex;
+    }
+
+    .error-detail {
+      font-size: 0.78rem;
+      color: #fecaca;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 96px;
+      overflow-y: auto;
+      font-family: Consolas, 'Cascadia Mono', monospace;
+    }
+
+    .action-row {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      border: none;
+      border-radius: 0.7rem;
+      padding: 0.6rem 1.05rem;
+      font-size: 0.82rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #2563eb, #0ea5e9);
+      color: #ffffff;
+      box-shadow: 0 8px 20px rgba(37, 99, 235, 0.35);
+    }
+
+    .btn-primary:hover {
+      filter: brightness(1.08);
+      transform: translateY(-1px);
+    }
+
+    .btn-secondary {
+      background: rgba(30, 41, 59, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      color: #e2e8f0;
+    }
+
+    .btn-secondary:hover {
+      background: rgba(51, 65, 85, 0.9);
+    }
+
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding-top: 0.25rem;
+      border-top: 1px solid rgba(148, 163, 184, 0.1);
+      font-size: 0.75rem;
+      color: #64748b;
+    }
+
+    .link-btn {
+      background: none;
+      border: none;
+      color: #38bdf8;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      padding: 0.2rem 0;
+      transition: color 0.15s ease;
+    }
+
+    .link-btn:hover {
+      color: #7dd3fc;
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div class="ambient-glow-1"></div>
+  <div class="ambient-glow-2"></div>
+
+  <main class="shell">
+    <header class="header">
+      <div class="brand-badge">
+        <img id="brandLogo" src="isaac-emblem.png" alt="Isaac POS" onerror="this.style.display='none'; document.getElementById('brandFallback').style.display='block';" />
+        <svg id="brandFallback" style="display:none; width:28px; height:28px;" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+        </svg>
+      </div>
+      <div class="header-meta">
+        <div class="title-row">
+          <h1>Isaac POS</h1>
+          <span class="pill-tag" id="topBadge">Configuración inicial</span>
+        </div>
+        <p id="topSubtitle">Preparando el motor PostgreSQL 16 local de forma automática</p>
+      </div>
+    </header>
+
+    <section class="steps-panel" aria-label="Pasos de instalación">
+      <div class="step-row" id="step-1" data-state="pending">
+        <div class="step-icon" id="icon-1"></div>
+        <div class="step-copy">
+          <div class="step-title">1. Librerías de sistema C++</div>
+          <div class="step-desc">Runtime oficial de Microsoft Visual C++ (x64)</div>
+        </div>
+        <span class="step-status" id="status-1">Pendiente</span>
+      </div>
+
+      <div class="step-row" id="step-2" data-state="pending">
+        <div class="step-icon" id="icon-2"></div>
+        <div class="step-copy">
+          <div class="step-title">2. Motor PostgreSQL 16</div>
+          <div class="step-desc">Binarios oficiales de EnterpriseDB y clúster seguro</div>
+        </div>
+        <span class="step-status" id="status-2">Pendiente</span>
+      </div>
+
+      <div class="step-row" id="step-3" data-state="pending">
+        <div class="step-icon" id="icon-3"></div>
+        <div class="step-copy">
+          <div class="step-title">3. Servicio y puerto local</div>
+          <div class="step-desc">Activación automática en segundo plano (puerto 5432)</div>
+        </div>
+        <span class="step-status" id="status-3">Pendiente</span>
+      </div>
+
+      <div class="step-row" id="step-4" data-state="pending">
+        <div class="step-icon" id="icon-4"></div>
+        <div class="step-copy">
+          <div class="step-title">4. Base de datos 'americanpos'</div>
+          <div class="step-desc">Creación de esquemas, firewall privado y credenciales</div>
+        </div>
+        <span class="step-status" id="status-4">Pendiente</span>
+      </div>
+    </section>
+
+    <section class="progress-section">
+      <div class="progress-header">
+        <span class="progress-msg" id="progressMsg">Iniciando asistente automático...</span>
+        <span class="progress-pct" id="progressPct">5%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+    </section>
+
+    <section class="error-box" id="errorBox">
+      <div class="error-detail" id="errorDetail"></div>
+      <div class="action-row">
+        <button type="button" class="btn btn-primary" id="btnRetry">Reintentar instalación</button>
+        <button type="button" class="btn btn-secondary" id="btnManual">Configurar conexión manual</button>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>Solo ocurre la primera vez • 100% local en este equipo</span>
+      <button type="button" class="link-btn" id="btnSwitchClient">¿Es una Caja Secundaria (LAN)?</button>
+    </footer>
+  </main>
+
+  <script>
+    const SVG_PENDING = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="7"/></svg>';
+    const SVG_ACTIVE = '<div class="spinner"></div>';
+    const SVG_DONE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+    const SVG_ERROR = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+
+    function setStepState(num, state, statusText) {
+      const row = document.getElementById(`step-${num}`);
+      const icon = document.getElementById(`icon-${num}`);
+      const status = document.getElementById(`status-${num}`);
+      if (!row || !icon || !status) return;
+      row.setAttribute('data-state', state || 'pending');
+      if (state === 'active') icon.innerHTML = SVG_ACTIVE;
+      else if (state === 'done') icon.innerHTML = SVG_DONE;
+      else if (state === 'error') icon.innerHTML = SVG_ERROR;
+      else icon.innerHTML = SVG_PENDING;
+      if (statusText) status.textContent = statusText;
+    }
+
+    function applyProgress(data) {
+      if (!data || typeof data !== 'object') return;
+      const pct = Math.max(0, Math.min(100, Number(data.percent ?? 0)));
+      const fill = document.getElementById('progressFill');
+      const pctEl = document.getElementById('progressPct');
+      const msgEl = document.getElementById('progressMsg');
+      const badgeEl = document.getElementById('topBadge');
+      const errBox = document.getElementById('errorBox');
+      const errDetail = document.getElementById('errorDetail');
+
+      fill.style.width = `${Math.max(4, pct)}%`;
+      pctEl.textContent = `${pct}%`;
+      if (data.message) msgEl.textContent = data.message;
+
+      if (data.steps && typeof data.steps === 'object') {
+        for (let i = 1; i <= 4; i++) {
+          const st = data.steps[String(i)];
+          if (st) setStepState(i, st.state || 'pending', st.status || 'Pendiente');
+        }
+      }
+
+      if (data.failed) {
+        fill.classList.add('is-error');
+        fill.classList.remove('is-done');
+        pctEl.style.color = '#f87171';
+        badgeEl.textContent = 'Requiere atención';
+        badgeEl.style.color = '#f87171';
+        badgeEl.style.background = 'rgba(239, 68, 68, 0.16)';
+        badgeEl.style.borderColor = 'rgba(248, 113, 113, 0.35)';
+        errDetail.textContent = data.error || data.message || 'No se pudo completar la configuración de PostgreSQL 16.';
+        errBox.classList.add('visible');
+      } else if (data.done) {
+        fill.classList.remove('is-error');
+        fill.classList.add('is-done');
+        pctEl.style.color = '#34d399';
+        badgeEl.textContent = 'Listo';
+        errBox.classList.remove('visible');
+        for (let i = 1; i <= 4; i++) {
+          const row = document.getElementById(`step-${i}`);
+          if (row && row.getAttribute('data-state') !== 'done') {
+            setStepState(i, 'done', 'Listo');
+          }
+        }
+      } else {
+        fill.classList.remove('is-error');
+        fill.classList.remove('is-done');
+        pctEl.style.color = '#34d399';
+        errBox.classList.remove('visible');
+      }
+    }
+
+    async function launchInstall() {
+      document.getElementById('errorBox').classList.remove('visible');
+      applyProgress({
+        percent: 5,
+        message: 'Iniciando configuración de PostgreSQL 16...',
+        steps: {
+          '1': { state: 'active', status: 'Preparando...' },
+          '2': { state: 'pending', status: 'Pendiente' },
+          '3': { state: 'pending', status: 'Pendiente' },
+          '4': { state: 'pending', status: 'Pendiente' }
+        }
+      });
+
+      if (!window.electronAPI || typeof window.electronAPI.startPostgresInstall !== 'function') {
+        applyProgress({
+          percent: 5,
+          failed: true,
+          error: 'Puente Electron IPC no disponible.'
+        });
+        return;
+      }
+
+      try {
+        const res = await window.electronAPI.startPostgresInstall();
+        if (res && res.success) {
+          applyProgress({
+            percent: 100,
+            done: true,
+            message: '¡PostgreSQL 16 listo! Abriendo Isaac POS...'
+          });
+        } else if (res && res.error) {
+          applyProgress({
+            percent: Number(document.getElementById('progressPct').textContent.replace('%', '')) || 10,
+            failed: true,
+            error: res.error
+          });
+        }
+      } catch (err) {
+        applyProgress({
+          percent: 10,
+          failed: true,
+          error: err?.message || String(err)
+        });
+      }
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      for (let i = 1; i <= 4; i++) setStepState(i, 'pending', 'Pendiente');
+
+      if (window.electronAPI && typeof window.electronAPI.onPgInstallProgress === 'function') {
+        window.electronAPI.onPgInstallProgress((data) => applyProgress(data));
+      }
+
+      document.getElementById('btnRetry').addEventListener('click', () => launchInstall());
+      document.getElementById('btnManual').addEventListener('click', () => {
+        if (window.electronAPI && typeof window.electronAPI.openManualDbSetup === 'function') {
+          window.electronAPI.openManualDbSetup();
+        }
+      });
+      document.getElementById('btnSwitchClient').addEventListener('click', () => {
+        if (window.electronAPI && typeof window.electronAPI.openManualDbSetup === 'function') {
+          window.electronAPI.openManualDbSetup({ switchToClient: true });
+        }
+      });
+
+      // Iniciar instalación automáticamente al abrir
+      launchInstall();
+    });
+  </script>
+</body>
+</html>

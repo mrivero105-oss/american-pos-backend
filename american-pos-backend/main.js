@@ -49,9 +49,66 @@ let mainWindow = null;
 let isQuittingAfterBackup = false;
 let electronUpdaterInstance = null;
 let activeServerHandle = null;
+let ephemeralSetupServer = null;
+let ephemeralSetupPort = null;
+let pendingPgInstallContinue = null;
 let startupSessionCleaned = false;
 let gracefulShutdownPromise = null;
 let isCleanShutdownCompleted = false;
+
+function startEphemeralSetupServer() {
+    return new Promise((resolve, reject) => {
+        if (ephemeralSetupServer && ephemeralSetupPort) {
+            return resolve(ephemeralSetupPort);
+        }
+        const http = require('http');
+        const publicDir = path.join(__dirname, 'public');
+        const allowedFiles = {
+            '/pg-installer.html': { file: 'pg-installer.html', mime: 'text/html; charset=utf-8' },
+            '/server-setup.html': { file: 'server-setup.html', mime: 'text/html; charset=utf-8' },
+            '/isaac-emblem.png': { file: 'isaac-emblem.png', mime: 'image/png' },
+            '/isaac-emblem-dark.png': { file: 'isaac-emblem-dark.png', mime: 'image/png' },
+            '/isaac-logo-horizontal-dark.png': { file: 'isaac-logo-horizontal-dark.png', mime: 'image/png' }
+        };
+        const server = http.createServer((req, res) => {
+            const urlPath = String(req.url || '/').split('?')[0];
+            const entry = allowedFiles[urlPath];
+            if (!entry) {
+                res.writeHead(404);
+                res.end('Not found');
+                return;
+            }
+            const fullPath = path.join(publicDir, entry.file);
+            try {
+                if (!fs.existsSync(fullPath)) {
+                    res.writeHead(404);
+                    res.end('Missing asset');
+                    return;
+                }
+                const data = fs.readFileSync(fullPath);
+                res.writeHead(200, { 'Content-Type': entry.mime, 'Cache-Control': 'no-store' });
+                res.end(data);
+            } catch (_err) {
+                res.writeHead(500);
+                res.end('Error');
+            }
+        });
+        server.on('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+            ephemeralSetupServer = server;
+            ephemeralSetupPort = server.address().port;
+            resolve(ephemeralSetupPort);
+        });
+    });
+}
+
+function stopEphemeralSetupServer() {
+    if (ephemeralSetupServer) {
+        try { ephemeralSetupServer.close(); } catch (_) {}
+        ephemeralSetupServer = null;
+        ephemeralSetupPort = null;
+    }
+}
 
 // 🔒 SINGLE INSTANCE LOCK: Evitar doble inicio al encender la PC o al abrir el acceso directo varias veces
 const gotTheLock = app.requestSingleInstanceLock();
@@ -273,6 +330,11 @@ async function performAutoBackup() {
 async function performGracefulShutdown() {
     if (gracefulShutdownPromise) return gracefulShutdownPromise;
     gracefulShutdownPromise = (async () => {
+        stopEphemeralSetupServer();
+        if (!activeServerHandle) {
+            isCleanShutdownCompleted = true;
+            return;
+        }
         try {
             const backupTimeout = new Promise(resolve => setTimeout(() => resolve(false), 8000));
             const success = await Promise.race([performFastDbBackupOnly(), backupTimeout]);
@@ -1736,7 +1798,7 @@ if ($success) { exit 0 } else { exit 1 }`;
     ipcMain.handle('test-db-connection', async (event, config) => {
         if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
         const ipcUser = await getAuthenticatedIpcUser();
-        const dbCurrentlyUp = Boolean(activeServerHandle && typeof activeServerHandle.isDbReady === 'function' ? activeServerHandle.isDbReady() : true);
+        const dbCurrentlyUp = Boolean(activeServerHandle && typeof activeServerHandle.isDbReady === 'function' && activeServerHandle.isDbReady());
         if (dbCurrentlyUp && !isPrivilegedIpcRole(ipcUser)) {
             log('[SECURITY] Bloqueado IPC test-db-connection sin rol privilegiado.');
             return { success: false, error: 'Se requiere sesión de Administrador para probar conexiones de base de datos.' };
@@ -1762,7 +1824,7 @@ if ($success) { exit 0 } else { exit 1 }`;
     ipcMain.handle('save-db-config-and-restart', async (event, config) => {
         if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
         const ipcUser = await getAuthenticatedIpcUser();
-        const dbCurrentlyUp = Boolean(activeServerHandle && typeof activeServerHandle.isDbReady === 'function' ? activeServerHandle.isDbReady() : true);
+        const dbCurrentlyUp = Boolean(activeServerHandle && typeof activeServerHandle.isDbReady === 'function' && activeServerHandle.isDbReady());
         if (dbCurrentlyUp && !isPrivilegedIpcRole(ipcUser)) {
             log('[SECURITY] Bloqueado IPC save-db-config-and-restart sin rol privilegiado.');
             return { success: false, error: 'Se requiere sesión de Administrador para modificar la configuración de base de datos.' };
@@ -1773,6 +1835,7 @@ if ($success) { exit 0 } else { exit 1 }`;
             if (!saveRes.success) return saveRes;
 
             log('Nueva configuración de BD guardada en AppData. Reiniciando runtime de la aplicación...');
+            stopEphemeralSetupServer();
             if (activeServerHandle && typeof activeServerHandle.stopServer === 'function') {
                 await Promise.race([
                     activeServerHandle.stopServer().catch(() => {}),
@@ -1784,6 +1847,53 @@ if ($success) { exit 0 } else { exit 1 }`;
             return { success: true };
         } catch (err) {
             log(`Error guardando configuración de BD: ${err.message}`);
+            return { success: false, error: err.message };
+        }
+    });
+
+    ipcMain.handle('start-postgres-install', async (event) => {
+        if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        try {
+            const { installPostgresAutomated } = require('./utils/postgresLauncher');
+            const res = await installPostgresAutomated({
+                userDataDir: app.getPath('userData'),
+                onProgress: (data) => {
+                    if (mainWindow && !mainWindow.isDestroyed()) {
+                        try { mainWindow.webContents.send('pg-install-progress', data); } catch (_) {}
+                    }
+                }
+            });
+            if (res && res.success) {
+                log('[Integrated Installer] PostgreSQL 16 instalado y en línea. Iniciando backend de Isaac POS...');
+                setTimeout(() => {
+                    stopEphemeralSetupServer();
+                    if (typeof pendingPgInstallContinue === 'function') {
+                        const resumeFn = pendingPgInstallContinue;
+                        pendingPgInstallContinue = null;
+                        resumeFn();
+                    } else {
+                        app.relaunch();
+                        app.exit(0);
+                    }
+                }, 700);
+            }
+            return res;
+        } catch (err) {
+            log(`[Integrated Installer] Error durante instalación integrada: ${err.message}`);
+            return { success: false, error: err.message };
+        }
+    });
+
+    ipcMain.handle('open-manual-db-setup', async (event, options = {}) => {
+        if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        try {
+            const targetPort = ephemeralSetupPort || activeServerHandle?.mainPort || (await startEphemeralSetupServer());
+            const query = options && options.switchToClient ? '?role=client' : '';
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                await mainWindow.loadURL(`http://127.0.0.1:${targetPort}/server-setup.html${query}`);
+            }
+            return { success: true };
+        } catch (err) {
             return { success: false, error: err.message };
         }
     });
@@ -1951,28 +2061,29 @@ app.whenReady().then(async () => {
         const isClientTerminal = (activeDbConfig && activeDbConfig.mode === 'client') || process.env.POS_NODE_ROLE === 'LAN_SPOKE';
         const dialect = 'postgres';
 
-        // Lanzar verificación/inicio de PostgreSQL EN PARALELO con carga de Express/index.js para no bloquear el puerto HTTP
-        let pgReadyPromise = Promise.resolve(true);
-        if (dialect === 'postgres' && !isClientTerminal) {
-            log('Verifying PostgreSQL instance status for Main Server (parallel)...');
-            const { ensurePostgresRunning } = require('./utils/postgresLauncher');
-            pgReadyPromise = ensurePostgresRunning().catch((pgLaunchErr) => {
-                log(`[Main] Warning checking PostgreSQL launcher: ${pgLaunchErr.message}`);
-                return false;
-            });
-        } else if (isClientTerminal) {
-            log('[Main] Terminal iniciada en modo Caja Secundaria (Cliente LAN). Verificación de PostgreSQL local omitida.');
-        }
+        const bootBackendRuntime = () => {
+            // Lanzar verificación/inicio de PostgreSQL EN PARALELO con carga de Express/index.js para no bloquear el puerto HTTP
+            let pgReadyPromise = Promise.resolve(true);
+            if (dialect === 'postgres' && !isClientTerminal) {
+                log('Verifying PostgreSQL instance status for Main Server (parallel)...');
+                const { ensurePostgresRunning } = require('./utils/postgresLauncher');
+                pgReadyPromise = ensurePostgresRunning().catch((pgLaunchErr) => {
+                    log(`[Main] Warning checking PostgreSQL launcher: ${pgLaunchErr.message}`);
+                    return false;
+                });
+            } else if (isClientTerminal) {
+                log('[Main] Terminal iniciada en modo Caja Secundaria (Cliente LAN). Verificación de PostgreSQL local omitida.');
+            }
 
-        log('Attempting to require ./index.js');
-        // 3. Iniciar el servidor Express en paralelo mientras PostgreSQL termina de verificarse
-        const { startServer } = require('./index.js');
-        log('./index.js requires successfully.');
+            log('Attempting to require ./index.js');
+            // 3. Iniciar el servidor Express en paralelo mientras PostgreSQL termina de verificarse
+            const { startServer } = require('./index.js');
+            log('./index.js requires successfully.');
 
-        const rawPort = process.env.PORT || "3005,5005,8080";
-        const ports = rawPort.toString().split(',').map(p => p.trim());
+            const rawPort = process.env.PORT || "3005,5005,8080";
+            const ports = rawPort.toString().split(',').map(p => p.trim());
 
-        startServer(ports, userDataPath).then((serverHandle) => {
+            startServer(ports, userDataPath).then((serverHandle) => {
             activeServerHandle = serverHandle;
             if (isQuittingAfterBackup || gracefulShutdownPromise) {
                 log('Shutdown requested before server startup completed. Stopping server cleanly...');
@@ -2164,6 +2275,23 @@ app.whenReady().then(async () => {
                 app.quit();
             }
         });
+        };
+
+        const { needsPostgresInstall } = require('./utils/postgresLauncher');
+        if (dialect === 'postgres' && !isClientTerminal && needsPostgresInstall()) {
+            log('[Integrated Installer] PostgreSQL 16 no instalado o clúster incompleto; mostrando instalador integrado dentro de Isaac POS...');
+            const setupPort = await startEphemeralSetupServer();
+            pendingPgInstallContinue = () => {
+                bootBackendRuntime();
+            };
+            if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                await mainWindow.loadURL(`http://127.0.0.1:${setupPort}/pg-installer.html`);
+                if (!mainWindow.isVisible()) mainWindow.show();
+            }
+        } else {
+            bootBackendRuntime();
+        }
     } catch (error) {
         log(`CRITICAL ERROR during startup: ${error.message}\n${error.stack}`);
         try {
@@ -2182,6 +2310,11 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', (event) => {
+    stopEphemeralSetupServer();
+    if (!activeServerHandle) {
+        isCleanShutdownCompleted = true;
+        return;
+    }
     if (!isCleanShutdownCompleted) {
         event.preventDefault();
         isQuittingAfterBackup = true;

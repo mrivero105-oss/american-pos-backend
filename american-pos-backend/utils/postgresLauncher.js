@@ -105,16 +105,19 @@ function launchPostgresHiddenUnprivileged(pgExe, dataDir) {
     });
 }
 
-function buildEncodedPowerShellLaunchCommand(scriptPath, { sourceDir = '', userDataDir = '' } = {}) {
+function buildEncodedPowerShellLaunchCommand(scriptPath, { sourceDir = '', userDataDir = '', progressFile = '', noGui = false } = {}) {
     const safeScript = escapePsSingleQuoted(scriptPath);
     const safeSource = escapePsSingleQuoted(sourceDir);
     const safeUserData = escapePsSingleQuoted(userDataDir);
+    const safeProgress = escapePsSingleQuoted(progressFile);
     const lines = [
         `$ErrorActionPreference = 'Stop'`,
         `$sp = '${safeScript}'`,
         `$argString = '-STA -NoProfile -ExecutionPolicy Bypass -File "' + $sp + '"'`,
         safeSource ? `$src = '${safeSource}'; $argString += ' -SourceDir "' + $src + '"'` : '',
         safeUserData ? `$udd = '${safeUserData}'; $argString += ' -UserDataDir "' + $udd + '"'` : '',
+        safeProgress ? `$pf = '${safeProgress}'; $argString += ' -ProgressFile "' + $pf + '"'` : '',
+        noGui ? `$argString += ' -NoGui'` : '',
         `$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`,
         `if ($isAdmin) {`,
         `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argString -WindowStyle Hidden -Wait -PassThru`,
@@ -155,6 +158,120 @@ function runElevatedPowerShellScript(scriptPath, options = {}) {
 
 function wasPostgresFreshlyInstalled() {
     return freshlyInstalledInSession;
+}
+
+function resolvePostgresInstallScript() {
+    const scriptCandidates = [
+        path.join(process.resourcesPath || '', 'scripts', 'instalar_postgresql.ps1'),
+        path.join(process.resourcesPath || '', 'app.asar.unpacked', 'scripts', 'instalar_postgresql.ps1'),
+        path.join(__dirname, '..', 'scripts', 'instalar_postgresql.ps1'),
+        path.join(__dirname, '..', '..', 'scripts', 'instalar_postgresql.ps1'),
+        path.join(__dirname, '..', '..', 'instalar_postgresql.ps1')
+    ];
+    for (const sc of scriptCandidates) {
+        if (sc && fs.existsSync(sc)) return sc;
+    }
+    return null;
+}
+
+function needsPostgresInstall() {
+    if (process.platform !== 'win32') return false;
+    const pgExe = findPostgresExecutable();
+    const dataDir = findPostgresDataDir();
+    return !pgExe || !dataDir;
+}
+
+/**
+ * Ejecuta instalar_postgresql.ps1 en modo 100% silencioso (-NoGui) reportando progreso en tiempo real
+ * hacia la pantalla integrada de Electron vía archivo JSON compartido (compatible con elevación UAC).
+ */
+async function installPostgresAutomated({ userDataDir = '', onProgress = null } = {}) {
+    if (activeInstallPromise) {
+        return await activeInstallPromise;
+    }
+
+    activeInstallPromise = (async () => {
+        const os = require('os');
+        const progressFile = path.join(os.tmpdir(), `isaac_pg_progress_${process.pid}.json`);
+        try { if (fs.existsSync(progressFile)) fs.unlinkSync(progressFile); } catch (_) {}
+
+        let lastRaw = '';
+        let pollTimer = null;
+        const emitCurrentProgress = () => {
+            if (typeof onProgress !== 'function') return;
+            try {
+                if (!fs.existsSync(progressFile)) return;
+                const raw = fs.readFileSync(progressFile, 'utf8').trim();
+                if (!raw || raw === lastRaw) return;
+                lastRaw = raw;
+                const parsed = JSON.parse(raw);
+                onProgress(parsed);
+            } catch (_) {}
+        };
+
+        try {
+            const runScript = resolvePostgresInstallScript();
+            if (!runScript) {
+                throw new Error('No se encontró scripts/instalar_postgresql.ps1 en la instalación.');
+            }
+            const sourceDir = path.dirname(runScript);
+            const targetUserDataDir = userDataDir || process.env.USER_DATA_PATH || '';
+
+            pollTimer = setInterval(emitCurrentProgress, 250);
+            const result = await runElevatedPowerShellScript(runScript, {
+                sourceDir,
+                userDataDir: targetUserDataDir,
+                progressFile,
+                noGui: true
+            });
+            clearInterval(pollTimer);
+            pollTimer = null;
+            emitCurrentProgress();
+
+            if (result.exitCode !== 0) {
+                const rawDetail = String(result.stderr || result.stdout || '').trim();
+                const cleanStderr = rawDetail.startsWith('#< CLIXML') ? '' : rawDetail.slice(0, 350);
+                let logTail = '';
+                try {
+                    const logPath = path.join(os.tmpdir(), 'isaac_pg_install.log');
+                    if (fs.existsSync(logPath)) {
+                        const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean);
+                        logTail = lines.slice(-4).join('\n');
+                    }
+                } catch (_) {}
+                const detail = logTail || cleanStderr;
+                return {
+                    success: false,
+                    error: `La instalación finalizó con código ${result.exitCode}.${detail ? `\n\nÚltimo estado:\n${detail}` : ''}\n\nRegistro completo: %TEMP%\\isaac_pg_install.log`
+                };
+            }
+
+            // Confirmar que el puerto 5432 esté escuchando
+            for (let i = 0; i < 25; i++) {
+                if (await isPortOpen('127.0.0.1', 5432, 500)) {
+                    freshlyInstalledInSession = true;
+                    recentVerifiedHosts.set('127.0.0.1:5432', Date.now());
+                    if (typeof onProgress === 'function') {
+                        onProgress({ percent: 100, done: true, message: '¡PostgreSQL 16 listo! Iniciando Isaac POS...' });
+                    }
+                    return { success: true };
+                }
+                await new Promise((r) => setTimeout(r, 400));
+            }
+            return {
+                success: false,
+                error: 'PostgreSQL 16 finalizó la instalación pero el puerto 5432 no respondió a tiempo. Revisa %TEMP%\\isaac_pg_install.log.'
+            };
+        } catch (err) {
+            return { success: false, error: err?.message || String(err) };
+        } finally {
+            if (pollTimer) clearInterval(pollTimer);
+            try { if (fs.existsSync(progressFile)) fs.unlinkSync(progressFile); } catch (_) {}
+            activeInstallPromise = null;
+        }
+    })();
+
+    return await activeInstallPromise;
 }
 
 /**
@@ -642,6 +759,8 @@ module.exports = {
     isPostgresPidAlive,
     cleanStalePid,
     ensurePostgresRunning,
+    needsPostgresInstall,
+    installPostgresAutomated,
     buildEncodedPowerShellLaunchCommand,
     buildUnprivilegedPostgresStartCommand,
     launchPostgresHiddenUnprivileged,

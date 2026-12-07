@@ -39,6 +39,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     testDbConnection: (config) => ipcRenderer.invoke('test-db-connection', config),
     discoverLanServer: (timeoutMs) => ipcRenderer.invoke('discover-lan-server', timeoutMs),
     saveDbConfigAndRestart: (config) => ipcRenderer.invoke('save-db-config-and-restart', config),
+    startPostgresInstall: () => ipcRenderer.invoke('start-postgres-install'),
+    openManualDbSetup: (options) => ipcRenderer.invoke('open-manual-db-setup', options),
+    onPgInstallProgress: (callback) => {
+        const subscription = (event, data) => callback(data);
+        ipcRenderer.on('pg-install-progress', subscription);
+        return () => ipcRenderer.removeListener('pg-install-progress', subscription);
+    },
     closeApp: () => ipcRenderer.invoke('close-app')
 });
-

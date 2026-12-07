@@ -3,6 +3,7 @@
     [string]$DbPassword = "",
     [string]$ExpectedSha256 = "",
     [string]$UserDataDir = "",
+    [string]$ProgressFile = "",
     [switch]$LocalhostOnly,
     [switch]$NoGui
 )
@@ -37,6 +38,7 @@ if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     $argList = "-STA -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     if ($SourceDir) { $argList += " -SourceDir `"$SourceDir`"" }
     if ($resolvedUserDataForElev) { $argList += " -UserDataDir `"$resolvedUserDataForElev`"" }
+    if ($ProgressFile) { $argList += " -ProgressFile `"$ProgressFile`"" }
     if ($LocalhostOnly) { $argList += " -LocalhostOnly" }
     if ($NoGui) { $argList += " -NoGui" }
     try {
@@ -395,6 +397,50 @@ function Release-InstallerResources {
     }
 }
 
+$script:UiProgressState = @{
+    percent = 0
+    message = "Preparando instalación..."
+    step = 0
+    steps = @{
+        "1" = @{ status = "Pendiente"; state = "pending" }
+        "2" = @{ status = "Pendiente"; state = "pending" }
+        "3" = @{ status = "Pendiente"; state = "pending" }
+        "4" = @{ status = "Pendiente"; state = "pending" }
+    }
+    done = $false
+    failed = $false
+    error = ""
+}
+$script:Utf8NoBomProgress = New-Object System.Text.UTF8Encoding($false)
+
+function Write-ProgressSnapshot {
+    param(
+        [switch]$Done,
+        [switch]$Failed,
+        [string]$ErrorText = ""
+    )
+    if ([string]::IsNullOrWhiteSpace($ProgressFile)) { return }
+    try {
+        if ($Done) { $script:UiProgressState.done = $true; $script:UiProgressState.failed = $false }
+        if ($Failed) { $script:UiProgressState.failed = $true; $script:UiProgressState.error = $ErrorText }
+        $payload = [PSCustomObject]@{
+            percent = $script:UiProgressState.percent
+            message = $script:UiProgressState.message
+            step = $script:UiProgressState.step
+            steps = $script:UiProgressState.steps
+            done = $script:UiProgressState.done
+            failed = $script:UiProgressState.failed
+            error = $script:UiProgressState.error
+            updatedAt = (Get-Date).ToString("o")
+        }
+        $json = $payload | ConvertTo-Json -Depth 5 -Compress
+        $tmpProg = "$ProgressFile.tmp"
+        [System.IO.File]::WriteAllText($tmpProg, $json, $script:Utf8NoBomProgress)
+        [System.IO.File]::Copy($tmpProg, $ProgressFile, $true)
+        Remove-Item $tmpProg -Force -ErrorAction SilentlyContinue
+    } catch {}
+}
+
 function Update-UiStatus {
     param(
         [int]$Progress = -1,
@@ -407,6 +453,22 @@ function Update-UiStatus {
 
     if ($Message -and -not $SkipLog) {
         Write-InstallLog "[$Progress%] (Step $Step $StepStatus) $Message"
+    }
+
+    if ($Progress -ge 0) { $script:UiProgressState.percent = $Progress }
+    if ($Message) { $script:UiProgressState.message = $Message }
+    if ($Step -gt 0) {
+        $script:UiProgressState.step = $Step
+        $stKey = [string]$Step
+        if ($script:UiProgressState.steps.ContainsKey($stKey)) {
+            $stState = if ($StepColor -eq "#34D399") { "done" } elseif ($StepColor -eq "#EF4444") { "error" } else { "active" }
+            $script:UiProgressState.steps[$stKey] = @{ status = $StepStatus; state = $stState }
+        }
+    }
+    if ($StepColor -eq "#EF4444") {
+        Write-ProgressSnapshot -Failed -ErrorText $Message
+    } else {
+        Write-ProgressSnapshot
     }
 
     if ($useWpf -and $window) {
@@ -502,6 +564,8 @@ $hasVCRuntime = (Test-Path "C:\Windows\System32\vcruntime140.dll") -and (Test-Pa
 $isSandboxStep1 = ($env:USERNAME -eq "WDAGUtilityAccount") -or (Test-Path "C:\Users\WDAGUtilityAccount")
 
 # Localizar runtime App-Local oficial de Microsoft Visual C++ empaquetado junto al instalador (3 DLLs firmadas, ~851 KB)
+# Nota: En Windows, vcruntime140/msvcp140 de System32 son Catalog-Signed (IsOSBinary=True), cuyo catálogo .cat no existe en Windows Sandbox;
+# por eso validamos el hash SHA-256 contra manifest.sha256.json generado durante la compilación tras verificar la firma de Microsoft.
 $bundledVcDir = $null
 $bundledVcCandidates = @(
     (Join-Path $PSScriptRoot "vcruntime"),
@@ -509,18 +573,32 @@ $bundledVcCandidates = @(
 )
 foreach ($candVcDir in $bundledVcCandidates) {
     if ($candVcDir -and (Test-Path (Join-Path $candVcDir "vcruntime140.dll")) -and (Test-Path (Join-Path $candVcDir "vcruntime140_1.dll")) -and (Test-Path (Join-Path $candVcDir "msvcp140.dll"))) {
-        $allSignedMs = $true
+        $manifestPath = Join-Path $candVcDir "manifest.sha256.json"
+        $manifestObj = $null
+        if (Test-Path $manifestPath) {
+            try { $manifestObj = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json } catch {}
+        }
+        $allVerified = $true
         foreach ($dName in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
             $dPath = Join-Path $candVcDir $dName
-            $dSig = Get-AuthenticodeSignature -FilePath $dPath -ErrorAction SilentlyContinue
-            $dSubj = if ($dSig -and $dSig.SignerCertificate) { [string]$dSig.SignerCertificate.Subject } else { "" }
-            $dOk = $dSig -and ($dSubj -match 'Microsoft') -and (
-                ($dSig.Status -eq 'Valid') -or ($isSandboxStep1 -and ($dSig.Status -notin @('HashMismatch', 'NotSigned', 'NotTrusted')))
-            )
-            if (-not $dOk) { $allSignedMs = $false; break }
+            $hashMatched = $false
+            if ($manifestObj -and $manifestObj.PSObject.Properties[$dName]) {
+                $expectedHash = [string]$manifestObj.$dName
+                $actualHash = (Get-FileHash -Path $dPath -Algorithm SHA256).Hash.ToUpperInvariant()
+                if ($actualHash -eq $expectedHash.Trim().ToUpperInvariant()) {
+                    $hashMatched = $true
+                }
+            }
+            if (-not $hashMatched) {
+                $dSig = Get-AuthenticodeSignature -FilePath $dPath -ErrorAction SilentlyContinue
+                $dSubj = if ($dSig -and $dSig.SignerCertificate) { [string]$dSig.SignerCertificate.Subject } else { "" }
+                $sigOk = $dSig -and ($dSubj -match 'Microsoft') -and ($dSig.Status -eq 'Valid')
+                if (-not $sigOk) { $allVerified = $false; break }
+            }
         }
-        if ($allSignedMs) {
+        if ($allVerified) {
             $bundledVcDir = $candVcDir
+            Write-InstallLog "Paquete App-Local Visual C++ verificado (SHA-256 OK): $bundledVcDir"
             break
         }
     }
@@ -1420,6 +1498,7 @@ if (-not [string]::IsNullOrWhiteSpace($generatedRandomPassword)) {
 }
 
 Update-UiStatus -Progress 100 -Message "¡PostgreSQL 16 configurado con éxito! Iniciando Isaac POS..."
-Start-ResponsiveSleep -Milliseconds 900
+Write-ProgressSnapshot -Done
+Start-ResponsiveSleep -Milliseconds 600
 Release-InstallerResources
 exit 0

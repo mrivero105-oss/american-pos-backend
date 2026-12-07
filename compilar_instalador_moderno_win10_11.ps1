@@ -33,19 +33,26 @@ if (Test-Path "$backendDir\dist_modern") {
     Remove-Item "$backendDir\dist_modern\*.blockmap" -Force -ErrorAction SilentlyContinue
 }
 
-# 2.5 Preparar runtime App-Local oficial de Microsoft Visual C++ (3 DLLs firmadas, ~851 KB) para PostgreSQL 16 sin colgar MSI/vc_redist en Sandbox o Windows limpios
+# 2.5 Preparar runtime App-Local oficial de Microsoft Visual C++ (3 DLLs firmadas, ~851 KB) + manifiesto SHA-256 para PostgreSQL 16
 $vcStageDir = "$backendDir\scripts\vcruntime"
 if (!(Test-Path $vcStageDir)) {
     New-Item -ItemType Directory -Path $vcStageDir -Force | Out-Null
 }
+$vcManifest = [ordered]@{}
 foreach ($dllName in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
     $sysDll = Join-Path "C:\Windows\System32" $dllName
     if (Test-Path $sysDll) {
         $dllSig = Get-AuthenticodeSignature -FilePath $sysDll -ErrorAction SilentlyContinue
         if ($dllSig -and $dllSig.Status -eq "Valid" -and ($dllSig.SignerCertificate.Subject -match "Microsoft")) {
-            Copy-Item -Path $sysDll -Destination (Join-Path $vcStageDir $dllName) -Force
+            $dstDll = Join-Path $vcStageDir $dllName
+            Copy-Item -Path $sysDll -Destination $dstDll -Force
+            $vcManifest[$dllName] = (Get-FileHash -Path $dstDll -Algorithm SHA256).Hash.ToUpperInvariant()
         }
     }
+}
+if ($vcManifest.Count -eq 3) {
+    $utf8NoBomBuild = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $vcStageDir "manifest.sha256.json"), ($vcManifest | ConvertTo-Json), $utf8NoBomBuild)
 }
 
 # 3. Compilar instalador NSIS con electron-builder apuntando a configuración moderna

@@ -25,7 +25,8 @@
       "filter": [
         "instalar_postgresql.ps1",
         "harden_windows_security.ps1",
-        "vcruntime/*.dll"
+        "vcruntime/*.dll",
+        "vcruntime/manifest.sha256.json"
       ]
     },
     {

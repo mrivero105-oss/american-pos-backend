@@ -391,7 +391,11 @@
             const pwdInput = document.getElementById('inputPassword');
             pwdInput.value = '';
             pwdInput.placeholder = cfg.hasPassword ? '•••••••• (guardada; dejar vacío para conservar)' : 'Contraseña de PostgreSQL';
-            selectRole(cfg.mode || (cfg.host === '127.0.0.1' || cfg.host === 'localhost' ? 'server' : 'client'));
+            const urlRole = new URLSearchParams(window.location.search).get('role');
+            const initialRole = (urlRole === 'client' || urlRole === 'server')
+              ? urlRole
+              : (cfg.mode || (cfg.host === '127.0.0.1' || cfg.host === 'localhost' ? 'server' : 'client'));
+            selectRole(initialRole);
           }
         }
       } catch (e) {
