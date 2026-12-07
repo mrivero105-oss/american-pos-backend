@@ -810,32 +810,32 @@ async function runPostConnectMigrations(sequelize, options = {}) {
         console.warn('[Schema] Warning applying performance indexes:', idxErr.message);
     }
 
-    // 6. Inicialización segura de primer administrador (únicamente si la BD no tiene usuarios)
+    // 6. Inicialización segura de primer administrador (únicamente si se definió INITIAL_ADMIN_PASSWORD explícitamente;
+    // en instalaciones de escritorio limpias se habilita el asistente visual "Crear Administrador Principal" en el Login)
     try {
         const { User } = require('./models');
         const { generateRobustId } = require('../utils/helpers');
         const bcrypt = require('bcryptjs');
-        const crypto = require('crypto');
 
         const userCount = await User.count();
         if (userCount === 0) {
-            const bootstrapPassword = process.env.INITIAL_ADMIN_PASSWORD || crypto.randomBytes(12).toString('base64url');
-            const hashedPassword = await bcrypt.hash(bootstrapPassword, 12);
-            await User.create({
-                id: generateRobustId(),
-                username: 'admin',
-                name: 'Administrador Principal',
-                email: 'admin@isaacpos.local',
-                password: hashedPassword,
-                role: 'superadmin',
-                status: 'active',
-                companyId: '2',
-                defaultCurrency: 'BOTH'
-            });
-            if (process.env.INITIAL_ADMIN_PASSWORD) {
+            const envBootstrapPassword = process.env.INITIAL_ADMIN_PASSWORD ? String(process.env.INITIAL_ADMIN_PASSWORD).trim() : '';
+            if (envBootstrapPassword) {
+                const hashedPassword = await bcrypt.hash(envBootstrapPassword, 12);
+                await User.create({
+                    id: generateRobustId(),
+                    username: 'admin',
+                    name: 'Administrador Principal',
+                    email: 'admin@isaacpos.local',
+                    password: hashedPassword,
+                    role: 'superadmin',
+                    status: 'active',
+                    companyId: '2',
+                    defaultCurrency: 'BOTH'
+                });
                 console.log('🔒 Administrador inicial creado con contraseña configurada en INITIAL_ADMIN_PASSWORD.');
             } else {
-                console.log(`🔒 Administrador inicial "admin" creado. Clave temporal única: ${bootstrapPassword}`);
+                console.log('ℹ️ [Schema] Instalación nueva sin usuarios. Se habilitará el asistente inicial "Crear Administrador Principal" en la pantalla de Login.');
             }
         }
     } catch (err) {

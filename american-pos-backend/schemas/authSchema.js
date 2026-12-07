@@ -50,10 +50,23 @@ const setQuickPinSchema = z.object({
     })
 });
 
+const initialSetupSchema = z.object({
+    body: z.object({
+        name: z.string().trim().min(2, 'Ingresa el nombre del administrador (mínimo 2 caracteres)').max(100),
+        username: z.string().trim()
+            .min(3, 'El usuario debe tener al menos 3 caracteres')
+            .max(50, 'El usuario es demasiado largo')
+            .regex(/^[a-zA-Z0-9._-]+$/, 'El usuario solo puede contener letras, números, puntos, guiones o guion bajo'),
+        email: z.string().trim().email('Correo electrónico inválido').max(160).optional().or(z.literal('')),
+        password: z.string().min(6, 'La contraseña debe tener al menos 6 caracteres').max(128)
+    })
+});
+
 module.exports = {
     loginSchema,
     quickUnlockSchema,
     supervisorAuthorizeSchema,
     changePinSchema,
-    setQuickPinSchema
+    setQuickPinSchema,
+    initialSetupSchema
 };

@@ -34,8 +34,11 @@ const {
     quickUnlockSchema,
     supervisorAuthorizeSchema,
     changePinSchema,
-    setQuickPinSchema
+    setQuickPinSchema,
+    initialSetupSchema
 } = require('../schemas/authSchema');
+const { sequelize } = require('../database/connection');
+const { runWithTenantContext } = require('../database/tenantContext');
 
 // Hash bcrypt dummy para respuesta en tiempo constante cuando un usuario no existe
 const DUMMY_BCRYPT_HASH = '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
@@ -63,6 +66,102 @@ const ipCleanupTimer = setInterval(() => {
     }
 }, 5 * 60 * 1000);
 if (typeof ipCleanupTimer.unref === 'function') ipCleanupTimer.unref();
+
+const initialSetupLimiter = createIpRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 15,
+    skipDirectLoopback: false,
+    message: { error: 'Demasiados intentos de configuración inicial. Intente nuevamente en unos minutos.' }
+});
+
+// GET /auth/setup-status - Indica si la instalación es nueva (0 usuarios) para mostrar el asistente de primer Administrador
+router.get('/setup-status', async (req, res) => {
+    try {
+        const userCount = await runWithTenantContext(
+            { companyId: '', userId: 'initial-setup-check', isSuperAdmin: true },
+            () => User.count()
+        );
+        const needsInitialSetup = userCount === 0;
+        return res.json({
+            needsInitialSetup,
+            allowedFromHere: isDirectLocalHost(req)
+        });
+    } catch (err) {
+        console.error('[INITIAL-SETUP] Error verificando setup-status:', err.message);
+        return res.status(500).json({ error: 'No se pudo verificar el estado inicial del sistema' });
+    }
+});
+
+// POST /auth/setup-initial-admin - Crea el primer Administrador Principal una sola vez desde el equipo local (127.0.0.1)
+router.post('/setup-initial-admin', initialSetupLimiter, validate(initialSetupSchema), async (req, res) => {
+    if (!isDirectLocalHost(req)) {
+        console.warn(`[SECURITY] Bloqueado intento remoto de setup-initial-admin desde IP ${getEffectiveClientIp(req)}`);
+        return res.status(403).json({
+            error: 'La creación del Administrador Principal solo está permitida directamente desde la PC del Servidor Principal.'
+        });
+    }
+
+    const cleanName = String(req.body.name || '').trim();
+    const cleanUsername = String(req.body.username || '').trim().toLowerCase();
+    const rawEmail = String(req.body.email || '').trim().toLowerCase();
+    const cleanEmail = rawEmail || `${cleanUsername}@isaacpos.local`;
+    const plainPassword = String(req.body.password || '');
+
+    try {
+        const createdUser = await runWithTenantContext(
+            { companyId: '', userId: 'initial-setup-bootstrap', isSuperAdmin: true },
+            async () => {
+                return await sequelize.transaction(async (transaction) => {
+                    if (typeof sequelize.getDialect === 'function' && sequelize.getDialect() === 'postgres') {
+                        await sequelize.query('SELECT pg_advisory_xact_lock(7182934)', { transaction });
+                    }
+                    const currentCount = await User.count({ transaction });
+                    if (currentCount > 0) {
+                        const alreadyErr = new Error('El sistema ya cuenta con un Administrador Principal configurado.');
+                        alreadyErr.statusCode = 409;
+                        throw alreadyErr;
+                    }
+                    const hashedPassword = await bcrypt.hash(plainPassword, 12);
+                    return await User.create({
+                        id: generateRobustId(),
+                        username: cleanUsername,
+                        name: cleanName,
+                        email: cleanEmail,
+                        password: hashedPassword,
+                        role: 'superadmin',
+                        status: 'active',
+                        companyId: '2',
+                        defaultCurrency: 'BOTH'
+                    }, { transaction });
+                });
+            }
+        );
+
+        console.log(`🔒 [INITIAL-SETUP] Administrador Principal "${createdUser.username}" creado correctamente desde equipo local.`);
+        try {
+            auditController.logAction(
+                createdUser.id,
+                createdUser.companyId,
+                'INITIAL_ADMIN_CREATED',
+                `Creación inicial de Administrador Principal (${createdUser.username})`,
+                createdUser.id
+            );
+        } catch (_) {}
+
+        return res.status(201).json({
+            success: true,
+            username: createdUser.username,
+            name: createdUser.name,
+            role: createdUser.role
+        });
+    } catch (err) {
+        if (err && err.statusCode === 409) {
+            return res.status(409).json({ error: err.message });
+        }
+        console.error('[INITIAL-SETUP] Error creando Administrador Principal:', err.message);
+        return res.status(500).json({ error: 'No se pudo crear el Administrador Principal.' });
+    }
+});
 
 router.post('/login', validate(loginSchema), async (req, res) => {
     const { email, username, password } = req.body;

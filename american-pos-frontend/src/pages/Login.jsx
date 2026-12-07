@@ -11,11 +11,13 @@ import {
     Wifi,
     WifiOff,
     Check,
-    Fingerprint
+    Fingerprint,
+    ShieldCheck,
+    UserPlus
 } from 'lucide-react';
 import Logo from '../components/Logo';
 import ServerConfigModal from '../components/ServerConfigModal';
-import { updateApiBaseUrl, checkServerHealth, autoDiscoverServer } from '../services/api';
+import api, { updateApiBaseUrl, checkServerHealth, autoDiscoverServer } from '../services/api';
 import syncService from '../services/syncService';
 import biometricService from '../services/biometricService';
 
@@ -43,6 +45,19 @@ export default function Login() {
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [syncMessage] = useState('');
     const [showPassword, setShowPassword] = useState(false);
+
+    // First-run initial administrator setup state (Opción 1A: solo cuando BD nace con 0 usuarios)
+    const [setupStatus, setSetupStatus] = useState({
+        checked: false,
+        needsInitialSetup: false,
+        allowedFromHere: true
+    });
+    const [setupName, setSetupName] = useState('');
+    const [setupUsername, setSetupUsername] = useState('admin');
+    const [setupPassword, setSetupPassword] = useState('');
+    const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
+    const [showSetupPassword, setShowSetupPassword] = useState(false);
+    const [isCreatingAdmin, setIsCreatingAdmin] = useState(false);
 
     const usernameInputRef = useRef(null);
     const passwordInputRef = useRef(null);
@@ -157,6 +172,30 @@ export default function Login() {
     useEffect(() => {
         isConnectedRef.current = isConnected;
     }, [isConnected]);
+
+    // Consultar una vez al conectar si la instalación está vacía (0 usuarios) para mostrar el asistente de primer Administrador
+    const checkInitialSetupStatus = async () => {
+        try {
+            const res = await api.get('/auth/setup-status', { timeout: 4000 });
+            if (res?.data && typeof res.data.needsInitialSetup === 'boolean') {
+                setSetupStatus({
+                    checked: true,
+                    needsInitialSetup: Boolean(res.data.needsInitialSetup),
+                    allowedFromHere: res.data.allowedFromHere !== false
+                });
+                return;
+            }
+        } catch {
+            // Retrocompatibilidad: si el servidor no expone /auth/setup-status, mostrar login normal
+        }
+        setSetupStatus({ checked: true, needsInitialSetup: false, allowedFromHere: true });
+    };
+
+    useEffect(() => {
+        if (isConnected === true && !setupStatus.checked) {
+            checkInitialSetupStatus();
+        }
+    }, [isConnected, setupStatus.checked]);
 
     // Resilient Auto-Reconnect Engine, Native Electron Role Sync & Heartbeat Loop
     useEffect(() => {
@@ -308,6 +347,72 @@ export default function Login() {
                 localStorage.setItem(REMEMBERED_USER_KEY, username.trim());
             }
         } catch (caughtErr) { console.warn('[Login] Error accediendo almacenamiento web local:', caughtErr?.message || caughtErr); }
+    };
+
+    // Handle first-run initial administrator creation (solo cuando userCount === 0 en equipo local)
+    const handleInitialAdminSubmit = async (e) => {
+        if (e) e.preventDefault();
+        setError('');
+
+        const cleanName = setupName.trim();
+        const cleanUser = setupUsername.trim().toLowerCase();
+        if (cleanName.length < 2) {
+            setError('Ingresa el nombre del administrador (mínimo 2 caracteres).');
+            return;
+        }
+        if (cleanUser.length < 3 || !/^[a-zA-Z0-9._-]+$/.test(cleanUser)) {
+            setError('El usuario debe tener al menos 3 caracteres y solo usar letras, números, punto, guion o guion bajo.');
+            return;
+        }
+        if (setupPassword.length < 6) {
+            setError('La contraseña debe tener al menos 6 caracteres.');
+            return;
+        }
+        if (setupPassword !== setupConfirmPassword) {
+            setError('Las contraseñas no coinciden. Verifícalas antes de continuar.');
+            return;
+        }
+
+        setIsCreatingAdmin(true);
+        try {
+            const createRes = await api.post('/auth/setup-initial-admin', {
+                name: cleanName,
+                username: cleanUser,
+                password: setupPassword
+            });
+
+            if (createRes?.data?.success) {
+                setSetupStatus({ checked: true, needsInitialSetup: false, allowedFromHere: true });
+                setUsername(cleanUser);
+                try {
+                    localStorage.setItem(REMEMBERED_USER_KEY, cleanUser);
+                    setRememberUser(true);
+                } catch { /* ignore storage restrictions */ }
+
+                const loginRes = await login(cleanUser, setupPassword, { preferOffline: false });
+                if (loginRes && (loginRes === true || loginRes.success)) {
+                    try {
+                        localStorage.setItem('isaac_pos_initial_sync_done', 'true');
+                    } catch { /* ignore */ }
+                    const isMobileClient = (/Android|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '') || (typeof window !== 'undefined' && window.innerWidth < 768));
+                    navigate(isMobileClient ? '/mobile' : '/pos');
+                } else {
+                    setPassword('');
+                    setError('Administrador creado con éxito. Inicia sesión con tus nuevas credenciales.');
+                }
+            } else {
+                setError(createRes?.data?.error || 'No se pudo crear el Administrador Principal.');
+            }
+        } catch (err) {
+            const status = err?.response?.status;
+            const msg = err?.response?.data?.error || err?.response?.data?.message || 'No fue posible crear el Administrador Principal.';
+            if (status === 409) {
+                setSetupStatus({ checked: true, needsInitialSetup: false, allowedFromHere: true });
+            }
+            setError(msg);
+        } finally {
+            setIsCreatingAdmin(false);
+        }
     };
 
     // Handle standard credentials login (solo persiste el usuario si el operador marcó la opción)
@@ -587,6 +692,174 @@ export default function Login() {
 
                 {/* Main Form Container */}
                 <main className="w-full max-w-[380px] mx-auto px-6 sm:px-0 my-auto py-8">
+                    {setupStatus.needsInitialSetup ? (
+                        <>
+                            {/* First-Run Initial Administrator Setup Header */}
+                            <div className="mb-7">
+                                <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/80">
+                                    <ShieldCheck size={13} className="text-emerald-600" />
+                                    <span className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-emerald-800">
+                                        Configuración Inicial • Única Vez
+                                    </span>
+                                </div>
+                                <h1 className="text-[26px] sm:text-[28px] font-bold tracking-[-0.03em] text-slate-900 mt-3 leading-tight">
+                                    Crear Administrador Principal
+                                </h1>
+                                <p className="text-[13.5px] text-slate-500 mt-1.5 leading-relaxed">
+                                    Define el usuario y la contraseña del propietario para iniciar operaciones en este equipo.
+                                </p>
+                            </div>
+
+                            {/* Error Alert */}
+                            {error && (
+                                <div className="mb-5 bg-rose-50 border-l-4 border-rose-600 text-rose-950 px-3.5 py-3 rounded-r-md flex items-start gap-2.5 text-xs font-medium shadow-2xs">
+                                    <AlertCircle size={16} className="mt-0.5 shrink-0 text-rose-600" />
+                                    <span className="leading-relaxed whitespace-pre-wrap">{error}</span>
+                                </div>
+                            )}
+
+                            {!setupStatus.allowedFromHere ? (
+                                <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 space-y-3 text-amber-950">
+                                    <div className="flex items-start gap-2.5">
+                                        <AlertCircle size={18} className="text-amber-600 shrink-0 mt-0.5" />
+                                        <p className="text-xs leading-relaxed font-medium">
+                                            Este Servidor Principal aún no tiene Administrador configurado. Por seguridad, crea la cuenta inicial directamente en la PC del Servidor Principal y luego vuelve aquí.
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => checkInitialSetupStatus()}
+                                        className="w-full h-10 rounded-lg bg-[#0B111E] hover:bg-[#162033] text-white text-xs font-semibold transition-colors cursor-pointer"
+                                    >
+                                        Volver a verificar
+                                    </button>
+                                </div>
+                            ) : (
+                                <form
+                                    onSubmit={handleInitialAdminSubmit}
+                                    className="space-y-4"
+                                    autoComplete="off"
+                                    noValidate
+                                    data-form-type="other"
+                                >
+                                    <div className="space-y-1.5">
+                                        <label htmlFor="setup_admin_name" className="block text-xs font-semibold text-slate-700">
+                                            Nombre del administrador
+                                        </label>
+                                        <div className="relative group">
+                                            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-[#0284C7] transition-colors">
+                                                <UserPlus size={16} strokeWidth={2} />
+                                            </div>
+                                            <input
+                                                id="setup_admin_name"
+                                                type="text"
+                                                value={setupName}
+                                                onChange={(e) => setSetupName(e.target.value)}
+                                                className="w-full h-11 pl-10 pr-3.5 bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 text-sm font-medium focus:outline-none focus:border-[#0284C7] focus:ring-4 focus:ring-[#0284C7]/12 transition-all"
+                                                placeholder="Ej. Administrador o nombre del dueño"
+                                                autoComplete="off"
+                                                required
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                        <label htmlFor="setup_admin_username" className="block text-xs font-semibold text-slate-700">
+                                            Usuario de acceso
+                                        </label>
+                                        <div className="relative group">
+                                            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-[#0284C7] transition-colors">
+                                                <User size={16} strokeWidth={2} />
+                                            </div>
+                                            <input
+                                                id="setup_admin_username"
+                                                type="text"
+                                                value={setupUsername}
+                                                onChange={(e) => setSetupUsername(e.target.value)}
+                                                className="w-full h-11 pl-10 pr-3.5 bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 text-sm font-medium focus:outline-none focus:border-[#0284C7] focus:ring-4 focus:ring-[#0284C7]/12 transition-all"
+                                                placeholder="Ej. admin"
+                                                autoComplete="off"
+                                                autoCapitalize="none"
+                                                spellCheck={false}
+                                                required
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                        <label htmlFor="setup_admin_password" className="block text-xs font-semibold text-slate-700">
+                                            Contraseña segura
+                                        </label>
+                                        <div className="relative group">
+                                            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-[#0284C7] transition-colors">
+                                                <Lock size={16} strokeWidth={2} />
+                                            </div>
+                                            <input
+                                                id="setup_admin_password"
+                                                type={showSetupPassword ? 'text' : 'password'}
+                                                value={setupPassword}
+                                                onChange={(e) => setSetupPassword(e.target.value)}
+                                                className="w-full h-11 pl-10 pr-11 bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 text-sm font-medium focus:outline-none focus:border-[#0284C7] focus:ring-4 focus:ring-[#0284C7]/12 transition-all [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
+                                                placeholder="Mínimo 6 caracteres"
+                                                autoComplete="new-password"
+                                                required
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowSetupPassword(!showSetupPassword)}
+                                                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                                                title={showSetupPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                                            >
+                                                {showSetupPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                        <label htmlFor="setup_admin_confirm" className="block text-xs font-semibold text-slate-700">
+                                            Confirmar contraseña
+                                        </label>
+                                        <div className="relative group">
+                                            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-[#0284C7] transition-colors">
+                                                <Lock size={16} strokeWidth={2} />
+                                            </div>
+                                            <input
+                                                id="setup_admin_confirm"
+                                                type={showSetupPassword ? 'text' : 'password'}
+                                                value={setupConfirmPassword}
+                                                onChange={(e) => setSetupConfirmPassword(e.target.value)}
+                                                className="w-full h-11 pl-10 pr-3.5 bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 text-sm font-medium focus:outline-none focus:border-[#0284C7] focus:ring-4 focus:ring-[#0284C7]/12 transition-all [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
+                                                placeholder="Repite la contraseña"
+                                                autoComplete="new-password"
+                                                required
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className="pt-2">
+                                        <button
+                                            type="submit"
+                                            disabled={isCreatingAdmin}
+                                            className="w-full h-12 px-5 rounded-lg bg-[#0B111E] hover:bg-[#162033] active:bg-[#070B14] text-white font-semibold text-sm tracking-[-0.01em] shadow-[0_1px_2px_rgba(15,23,42,0.14)] transition-all flex items-center justify-between disabled:opacity-55 cursor-pointer group"
+                                        >
+                                            {isCreatingAdmin ? (
+                                                <div className="w-full flex items-center justify-center gap-2.5">
+                                                    <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+                                                    <span>Creando administrador...</span>
+                                                </div>
+                                            ) : (
+                                                <>
+                                                    <span>Crear cuenta y entrar al sistema</span>
+                                                    <ArrowRight size={17} className="text-slate-300 group-hover:text-white group-hover:translate-x-0.5 transition-all" />
+                                                </>
+                                            )}
+                                        </button>
+                                    </div>
+                                </form>
+                            )}
+                        </>
+                    ) : (
+                        <>
                     {/* Editorial Left-Aligned Header */}
                     <div className="mb-8">
                         <div className="flex items-center gap-2">
@@ -787,6 +1060,8 @@ export default function Login() {
                             </button>
                         </div>
                     </form>
+                        </>
+                    )}
                 </main>
 
                 {/* Right Chamber Discreet Security Footer */}
