@@ -30,56 +30,98 @@ const targetDirs = [
 
 const crypto = require('crypto');
 
-// 1. Empaquetar OTA móvil desde dist-mobile/ si existe (para no contaminar Android con el bundle de Escritorio PC)
-const otaSourceDir = fs.existsSync(path.join(mobileDistDir, 'index.html')) ? mobileDistDir : srcDir;
-console.log(`[BUILD SYNC] Empaquetando dist.zip para actualizaciones OTA desde ${path.basename(otaSourceDir)}/...`);
-const zip = new AdmZip();
-zip.addLocalFolder(otaSourceDir, '', (filename) => {
-  const lower = filename.toLowerCase();
-  const base = path.basename(lower);
-  return !lower.endsWith('.apk') && !lower.endsWith('dist.zip') && base !== 'version.json';
-});
-const zipBuffer = zip.toBuffer();
-const checksum = crypto.createHash('sha256').update(zipBuffer).digest('hex');
-console.log(`[BUILD SYNC] dist.zip generado exitosamente (${(zipBuffer.length / (1024 * 1024)).toFixed(2)} MB), checksum: ${checksum.slice(0, 8)}...`);
+// 1. Preservar paquete OTA móvil v2 existente en backend/public si su firma v2 y SHA-256 están íntegros
+//    (evita que `npm run build` de Escritorio degrade o re-zipee el paquete OTA generado por `build:mobile`)
+const primaryPublicDir = path.resolve(__dirname, '../american-pos-backend/public');
+const existingZipPath = path.join(primaryPublicDir, 'dist.zip');
+const existingVerPath = path.join(primaryPublicDir, 'version.json');
+let preservedOtaV2 = false;
+let zipBuffer = null;
+let versionPayload = null;
 
-// 2. Preservar versión móvil si proviene de dist-mobile/version.json, o usar fullVersion
-let otaVersion = fullVersion;
-let otaBuildTime = buildTimeIso;
-if (otaSourceDir === mobileDistDir && fs.existsSync(path.join(mobileDistDir, 'version.json'))) {
+if (fs.existsSync(existingZipPath) && fs.existsSync(existingVerPath)) {
   try {
-    const mobileVer = JSON.parse(fs.readFileSync(path.join(mobileDistDir, 'version.json'), 'utf8'));
-    if (mobileVer.version) otaVersion = mobileVer.version;
-    if (mobileVer.buildTime) otaBuildTime = mobileVer.buildTime;
-  } catch (_) {}
+    const existingVer = JSON.parse(fs.readFileSync(existingVerPath, 'utf8'));
+    const existingBuf = fs.readFileSync(existingZipPath);
+    const existingSha = crypto.createHash('sha256').update(existingBuf).digest('hex');
+    if (
+      Number(existingVer?.otaManifestVersion) >= 2 &&
+      typeof existingVer?.otaManifestSignatureV2 === 'string' &&
+      existingVer.otaManifestSignatureV2.length > 0 &&
+      existingVer?.checksum === existingSha
+    ) {
+      zipBuffer = existingBuf;
+      versionPayload = existingVer;
+      preservedOtaV2 = true;
+      console.log(`[BUILD SYNC] Preservando paquete OTA móvil v2 íntegro: ${existingVer.version} (SHA-256: ${existingSha.slice(0, 12)}...)`);
+    }
+  } catch (preserveErr) {
+    console.warn('[BUILD SYNC] No se pudo verificar OTA v2 previo, se regenerará:', preserveErr.message);
+  }
 }
 
-// 2.1 Firma digital RSA-SHA256 del paquete OTA (misma clave dedicada que sync-mobile-ota.cjs)
-const defaultLocalKeyPath = path.join(os.homedir(), '.isaac-pos-secrets', 'ota_signing_private.pem');
-const otaPrivKeyInline = process.env.OTA_SIGNING_PRIVATE_KEY_PEM;
-const otaPrivKeyPath = process.env.OTA_SIGNING_PRIVATE_KEY_PATH || (fs.existsSync(defaultLocalKeyPath) ? defaultLocalKeyPath : null);
-let otaPrivKeyPem = otaPrivKeyInline ? otaPrivKeyInline.replace(/\\n/g, '\n') : null;
-if (!otaPrivKeyPem && otaPrivKeyPath && fs.existsSync(path.resolve(otaPrivKeyPath))) {
-  otaPrivKeyPem = fs.readFileSync(path.resolve(otaPrivKeyPath), 'utf8');
-}
+if (!preservedOtaV2) {
+  const otaSourceDir = fs.existsSync(path.join(mobileDistDir, 'index.html')) ? mobileDistDir : srcDir;
+  console.log(`[BUILD SYNC] Empaquetando dist.zip para actualizaciones OTA desde ${path.basename(otaSourceDir)}/...`);
+  const zip = new AdmZip();
+  zip.addLocalFolder(otaSourceDir, '', (filename) => {
+    const lower = filename.toLowerCase();
+    const base = path.basename(lower);
+    return !lower.endsWith('.apk') && !lower.endsWith('.map') && !lower.endsWith('dist.zip') && base !== 'version.json';
+  });
+  zipBuffer = zip.toBuffer();
+  const checksum = crypto.createHash('sha256').update(zipBuffer).digest('hex');
+  console.log(`[BUILD SYNC] dist.zip generado exitosamente (${(zipBuffer.length / (1024 * 1024)).toFixed(2)} MB), checksum: ${checksum.slice(0, 8)}...`);
 
-let otaSignature = null;
-let otaManifestSignature = null;
-if (otaPrivKeyPem) {
-  otaSignature = crypto.sign('sha256', zipBuffer, otaPrivKeyPem).toString('base64');
-  const manifestCanonical = `${otaVersion}|${checksum}|${otaBuildTime}`;
-  otaManifestSignature = crypto.sign('sha256', Buffer.from(manifestCanonical, 'utf8'), otaPrivKeyPem).toString('base64');
-}
+  // 2. Preservar versión móvil si proviene de dist-mobile/version.json, o usar fullVersion
+  let otaVersion = fullVersion;
+  let otaBuildTime = buildTimeIso;
+  if (otaSourceDir === mobileDistDir && fs.existsSync(path.join(mobileDistDir, 'version.json'))) {
+    try {
+      const mobileVer = JSON.parse(fs.readFileSync(path.join(mobileDistDir, 'version.json'), 'utf8'));
+      if (mobileVer.version) otaVersion = mobileVer.version;
+      if (mobileVer.buildTime) otaBuildTime = mobileVer.buildTime;
+    } catch (_) {}
+  }
 
-const versionPayload = {
-  version: otaVersion,
-  buildTime: otaBuildTime,
-  bundleUrl: '/dist.zip',
-  checksum: checksum,
-  ...(otaSignature ? { otaSignature, otaManifestSignature, otaSignatureAlg: 'RSA-SHA256' } : {}),
-  apkUrl: '/Isaac-POS-Mobile.apk'
-};
-console.log(`[BUILD SYNC] Versión Desktop: ${fullVersion} | Versión OTA Móvil preservada: ${otaVersion} | Firmado RSA-SHA256: ${otaSignature ? 'SÍ' : 'NO'}`);
+  // 2.1 Firma digital RSA-SHA256 del paquete OTA (misma clave dedicada que sync-mobile-ota.cjs)
+  const defaultLocalKeyPath = path.join(os.homedir(), '.isaac-pos-secrets', 'ota_signing_private.pem');
+  const otaPrivKeyInline = process.env.OTA_SIGNING_PRIVATE_KEY_PEM;
+  const otaPrivKeyPath = process.env.OTA_SIGNING_PRIVATE_KEY_PATH || (fs.existsSync(defaultLocalKeyPath) ? defaultLocalKeyPath : null);
+  let otaPrivKeyPem = otaPrivKeyInline ? otaPrivKeyInline.replace(/\\n/g, '\n') : null;
+  if (!otaPrivKeyPem && otaPrivKeyPath && fs.existsSync(path.resolve(otaPrivKeyPath))) {
+    otaPrivKeyPem = fs.readFileSync(path.resolve(otaPrivKeyPath), 'utf8');
+  }
+
+  const minApkVersionCode = Number(process.env.OTA_MIN_APK_VERSION_CODE || 240408) || 240408;
+  const apiMajor = Number(process.env.OTA_API_MAJOR || 2) || 2;
+  const otaChannel = String(process.env.OTA_CHANNEL || 'stable').trim().toLowerCase() === 'canary' ? 'canary' : 'stable';
+
+  let otaSignature = null;
+  let otaManifestSignature = null;
+  let otaManifestSignatureV2 = null;
+  if (otaPrivKeyPem) {
+    otaSignature = crypto.sign('sha256', zipBuffer, otaPrivKeyPem).toString('base64');
+    const manifestCanonical = `${otaVersion}|${checksum}|${otaBuildTime}`;
+    otaManifestSignature = crypto.sign('sha256', Buffer.from(manifestCanonical, 'utf8'), otaPrivKeyPem).toString('base64');
+    const manifestCanonicalV2 = `${otaVersion}|${checksum}|${otaBuildTime}|${minApkVersionCode}|${apiMajor}|${otaChannel}`;
+    otaManifestSignatureV2 = crypto.sign('sha256', Buffer.from(manifestCanonicalV2, 'utf8'), otaPrivKeyPem).toString('base64');
+  }
+
+  versionPayload = {
+    version: otaVersion,
+    buildTime: otaBuildTime,
+    bundleUrl: '/dist.zip',
+    checksum: checksum,
+    minApkVersionCode,
+    apiMajor,
+    channel: otaChannel,
+    otaManifestVersion: 2,
+    ...(otaSignature ? { otaSignature, otaManifestSignature, otaManifestSignatureV2, otaSignatureAlg: 'RSA-SHA256' } : {}),
+    apkUrl: '/Isaac-POS-Mobile.apk'
+  };
+  console.log(`[BUILD SYNC] Versión Desktop: ${fullVersion} | Versión OTA Móvil: ${otaVersion} | Firmado RSA-SHA256 v2: ${otaManifestSignatureV2 ? 'SÍ' : 'NO'}`);
+}
 
 // 2.5 Actualizar versión de caché en dist/sw.js para invalidar index.html antiguos
 try {
