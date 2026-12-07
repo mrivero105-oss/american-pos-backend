@@ -27,7 +27,7 @@ function Write-InstallLog {
 }
 Write-InstallLog "=== Inicio instalar_postgresql.ps1 (User=$env:USERNAME, Admin=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)), SourceDir=$SourceDir) ==="
 
-# 2. Requerir elevación de Administrador
+# 2. Requerir elevación de Administrador (con -Wait para que el instalador NSIS espere la finalización real)
 if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole] "Administrator")) {
     if (-not [string]::IsNullOrWhiteSpace($DbPassword)) {
         $env:ISAAC_PG_BOOTSTRAP_PWD = $DbPassword
@@ -36,8 +36,35 @@ if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     if ($SourceDir) { $argList += " -SourceDir `"$SourceDir`"" }
     if ($LocalhostOnly) { $argList += " -LocalhostOnly" }
     if ($NoGui) { $argList += " -NoGui" }
-    Start-Process powershell.exe -ArgumentList $argList -Verb RunAs
-    exit
+    try {
+        $pElev = Start-Process powershell.exe -ArgumentList $argList -Verb RunAs -Wait -PassThru
+        exit $(if ($pElev) { $pElev.ExitCode } else { 1 })
+    } catch {
+        Write-InstallLog "Elevacion UAC cancelada o fallida: $($_.Exception.Message)"
+        exit 1
+    }
+}
+
+# 2.1 Mutex global para impedir que dos instancias instalen PostgreSQL en paralelo (colisión de descarga / MSI 1618)
+$script:PgInstallMutex = $null
+$script:HasPgMutex = $false
+try {
+    $createdNew = $false
+    $script:PgInstallMutex = New-Object System.Threading.Mutex($false, "Global\IsaacPOS_PostgreSQL16_InstallLock", [ref]$createdNew)
+    $script:HasPgMutex = $script:PgInstallMutex.WaitOne(1000)
+    if (-not $script:HasPgMutex) {
+        Write-InstallLog "Otra instancia de instalar_postgresql.ps1 ya está en ejecución; esperando finalización..."
+        $waitStart = Get-Date
+        while (-not $script:HasPgMutex -and ((Get-Date) - $waitStart).TotalSeconds -lt 420) {
+            Start-Sleep -Milliseconds 500
+            try { $script:HasPgMutex = $script:PgInstallMutex.WaitOne(500) } catch [System.Threading.AbandonedMutexException] { $script:HasPgMutex = $true }
+        }
+        Write-InstallLog "Espera de mutex finalizada (adquirido=$script:HasPgMutex)."
+    }
+} catch [System.Threading.AbandonedMutexException] {
+    $script:HasPgMutex = $true
+} catch {
+    Write-InstallLog "Aviso inicializando mutex global: $($_.Exception.Message)"
 }
 
 if ([string]::IsNullOrWhiteSpace($DbPassword) -and -not [string]::IsNullOrWhiteSpace($env:ISAAC_PG_BOOTSTRAP_PWD)) {
@@ -67,7 +94,7 @@ if ($useWpf) {
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Isaac POS - Configuración de Servidor de Base de Datos"
         Height="500" Width="620"
-        Topmost="True"
+        Topmost="False"
         WindowStartupLocation="CenterScreen"
         WindowStyle="SingleBorderWindow"
         ResizeMode="NoResize"
@@ -102,7 +129,7 @@ if ($useWpf) {
                         <TextBlock Text="INSTALACIÓN AUTOMATIZADA" FontSize="9.5" FontWeight="Bold" Foreground="#34D399"/>
                     </Border>
                 </StackPanel>
-                <TextBlock Text="Configuración del Servidor de Base de Datos (PostgreSQL 16 &amp; pgAdmin 4)" FontSize="11.5" Foreground="#94A3B8" Margin="0,4,0,0"/>
+                <TextBlock Text="Configuración rápida del Servidor PostgreSQL 16 (Motor + Herramientas CLI)" FontSize="11.5" Foreground="#94A3B8" Margin="0,4,0,0"/>
             </StackPanel>
         </Grid>
 
@@ -135,8 +162,8 @@ if ($useWpf) {
                     </Grid.ColumnDefinitions>
                     <TextBlock Name="IconStep2" Grid.Column="0" Text="⏳" FontSize="16" VerticalAlignment="Center"/>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="2. Motor PostgreSQL 16 &amp; pgAdmin 4" FontSize="13" FontWeight="SemiBold"/>
-                        <TextBlock Name="DescStep2" Text="Instalación de binarios, herramientas y cluster seguro" FontSize="11" Foreground="#94A3B8"/>
+                        <TextBlock Text="2. Motor PostgreSQL 16 (Optimizado)" FontSize="13" FontWeight="SemiBold"/>
+                        <TextBlock Name="DescStep2" Text="Motor de datos y herramientas CLI (sin pgAdmin para instalación rápida)" FontSize="11" Foreground="#94A3B8"/>
                     </StackPanel>
                     <TextBlock Name="StatusStep2" Grid.Column="2" Text="Pendiente" FontSize="11" FontWeight="Bold" Foreground="#64748B" VerticalAlignment="Center"/>
                 </Grid>
@@ -218,16 +245,112 @@ if ($useWpf) {
     }
 }
 
+function Invoke-WpfDoEvents {
+    if ($useWpf -and $window) {
+        try {
+            $frame = New-Object System.Windows.Threading.DispatcherFrame
+            $cb = [System.Windows.Threading.DispatcherOperationCallback]{ param($f) $f.Continue = $false; $null }
+            [System.Windows.Threading.Dispatcher]::CurrentDispatcher.BeginInvoke(
+                [System.Windows.Threading.DispatcherPriority]::Background,
+                $cb,
+                $frame
+            ) | Out-Null
+            [System.Windows.Threading.Dispatcher]::PushFrame($frame)
+        } catch {
+            try {
+                [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke(
+                    [System.Windows.Threading.DispatcherPriority]::Render,
+                    [Action]{}
+                )
+            } catch {}
+        }
+    }
+}
+
+function Start-ResponsiveSleep {
+    param([int]$Milliseconds = 500)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $Milliseconds) {
+        Invoke-WpfDoEvents
+        Start-Sleep -Milliseconds 50
+    }
+}
+
+function Test-LocalTcpPortFast {
+    param(
+        [string]$HostName = "127.0.0.1",
+        [int]$Port = 5432,
+        [int]$TimeoutMs = 400
+    )
+    $client = $null
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $iar = $client.BeginConnect($HostName, $Port, $null, $null)
+        $connected = $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)
+        if ($connected -and $client.Connected) {
+            try { $client.EndConnect($iar) } catch {}
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        if ($client) { try { $client.Close() } catch {} }
+    }
+}
+
+function Wait-ProcessResponsive {
+    param(
+        [System.Diagnostics.Process]$Process,
+        [int]$TimeoutSeconds = 480,
+        [scriptblock]$OnTick = $null
+    )
+    if ($null -eq $Process) { return -1 }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $lastTickMs = -1000
+    while (-not $Process.HasExited) {
+        Invoke-WpfDoEvents
+        $elapsedMs = $sw.ElapsedMilliseconds
+        if ($OnTick -and ($elapsedMs - $lastTickMs) -ge 400) {
+            $lastTickMs = $elapsedMs
+            try { & $OnTick ([int]($elapsedMs / 1000)) } catch {}
+        }
+        if ($sw.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+            Write-InstallLog "Timeout alcanzado ($TimeoutSeconds s) esperando proceso PID=$($Process.Id); terminando proceso."
+            try { $Process.Kill() } catch {}
+            return -999
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    try { $Process.WaitForExit(2000) | Out-Null } catch {}
+    return $Process.ExitCode
+}
+
+function Release-InstallerResources {
+    if ($useWpf -and $window) {
+        try { $window.Close() } catch {}
+    }
+    if ($script:PgInstallMutex) {
+        try {
+            if ($script:HasPgMutex) { $script:PgInstallMutex.ReleaseMutex() }
+        } catch {}
+        try { $script:PgInstallMutex.Dispose() } catch {}
+        $script:PgInstallMutex = $null
+        $script:HasPgMutex = $false
+    }
+}
+
 function Update-UiStatus {
     param(
         [int]$Progress = -1,
         [string]$Message = "",
         [int]$Step = 0,
         [string]$StepStatus = "",
-        [string]$StepColor = "#38BDF8"
+        [string]$StepColor = "#38BDF8",
+        [switch]$SkipLog
     )
 
-    if ($Message) {
+    if ($Message -and -not $SkipLog) {
         Write-InstallLog "[$Progress%] (Step $Step $StepStatus) $Message"
     }
 
@@ -260,12 +383,9 @@ function Update-UiStatus {
             $iconStep4.Text = if ($StepColor -eq "#34D399") { "✅" } elseif ($StepColor -eq "#EF4444") { "❌" } else { "🔄" }
         }
 
-        [System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke(
-            [System.Windows.Threading.DispatcherPriority]::Render,
-            [Action]{}
-        )
+        Invoke-WpfDoEvents
     } else {
-        if ($Message) {
+        if ($Message -and -not $SkipLog) {
             Write-Host "-> $Message" -ForegroundColor Cyan
         }
     }
@@ -347,14 +467,17 @@ if ($hasVCRuntime) {
         } else {
             Update-UiStatus -Progress 15 -Message "Instalando Microsoft Visual C++ verificado de forma silenciosa..." -Step 1 -StepStatus "Instalando..."
             
-            # Ejecutar 100% silencioso y esperar finalización absoluta
+            # Ejecutar 100% silencioso manteniendo la UI viva
             $pVc = Start-Process -FilePath $vcRedist -ArgumentList "/install /quiet /norestart" -PassThru
-            $null = $pVc.WaitForExit()
+            $null = Wait-ProcessResponsive -Process $pVc -TimeoutSeconds 180 -OnTick {
+                param($sec)
+                Update-UiStatus -Progress 18 -Message "Instalando Microsoft Visual C++... (${sec}s)" -Step 1 -StepStatus "Instalando..." -SkipLog
+            }
 
             # Esperar liberación completa del mutex de Windows Installer (MSI)
             $msiWait = 0
-            while ((Get-Process -Name "msiexec", "vc_redist*", "vcredist*" -ErrorAction SilentlyContinue) -and ($msiWait -lt 30)) {
-                Start-Sleep -Milliseconds 500
+            while ((Get-Process -Name "msiexec", "vc_redist*", "vcredist*" -ErrorAction SilentlyContinue) -and ($msiWait -lt 20)) {
+                Start-ResponsiveSleep -Milliseconds 300
                 $msiWait++
             }
             
@@ -409,6 +532,7 @@ if ($null -eq $installedPg) {
 
         $installerExe = Join-Path $env:TEMP "postgresql-16-installer.exe"
         $downloadSuccess = $false
+        $expectedApproxBytes = 365000000.0
 
         foreach ($downloadUrl in $candidateUrls) {
             if ($downloadSuccess) { break }
@@ -417,8 +541,22 @@ if ($null -eq $installedPg) {
 
             if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
                 try {
-                    & curl.exe --fail -L --retry 2 --connect-timeout 25 -o "$installerExe" "$downloadUrl" --silent --show-error 2>&1 | ForEach-Object { Write-InstallLog "curl: $_" }
-                    if ((Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
+                    $curlArgs = "--fail -L --retry 2 --connect-timeout 25 --silent --show-error -o `"$installerExe`" `"$downloadUrl`""
+                    $pCurl = Start-Process -FilePath "curl.exe" -ArgumentList $curlArgs -WindowStyle Hidden -PassThru
+                    $curlExit = Wait-ProcessResponsive -Process $pCurl -TimeoutSeconds 600 -OnTick {
+                        param($sec)
+                        $bytesNow = 0
+                        if (Test-Path $installerExe) {
+                            try { $bytesNow = (Get-Item $installerExe -ErrorAction SilentlyContinue).Length } catch {}
+                        }
+                        $mbNow = [math]::Round($bytesNow / 1MB, 1)
+                        $mbTot = [math]::Round($expectedApproxBytes / 1MB, 0)
+                        $dlRatio = [math]::Min(1.0, $bytesNow / $expectedApproxBytes)
+                        $pctUi = 32 + [int]($dlRatio * 28)
+                        Update-UiStatus -Progress $pctUi -Message "Descargando PostgreSQL 16... $mbNow / ~$mbTot MB (${sec}s)" -Step 2 -StepStatus "$mbNow MB" -SkipLog
+                    }
+                    Write-InstallLog "curl finalizado con ExitCode=$curlExit"
+                    if ($curlExit -eq 0 -and (Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
                         $downloadSuccess = $true
                         break
                     }
@@ -431,38 +569,41 @@ if ($null -eq $installedPg) {
                 try {
                     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
                     $wc = New-Object System.Net.WebClient
-                    $wc.DownloadFile($downloadUrl, $installerExe)
-                    if ((Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
+                    $dlTask = $wc.DownloadFileTaskAsync([Uri]$downloadUrl, $installerExe)
+                    $swDl = [System.Diagnostics.Stopwatch]::StartNew()
+                    $lastTick = -1000
+                    while (-not $dlTask.IsCompleted) {
+                        Invoke-WpfDoEvents
+                        if (($swDl.ElapsedMilliseconds - $lastTick) -ge 400) {
+                            $lastTick = $swDl.ElapsedMilliseconds
+                            $bytesNow = if (Test-Path $installerExe) { (Get-Item $installerExe -ErrorAction SilentlyContinue).Length } else { 0 }
+                            $mbNow = [math]::Round($bytesNow / 1MB, 1)
+                            $pctUi = 32 + [int]([math]::Min(1.0, $bytesNow / $expectedApproxBytes) * 28)
+                            $sec = [int]$swDl.Elapsed.TotalSeconds
+                            Update-UiStatus -Progress $pctUi -Message "Descargando PostgreSQL 16... $mbNow MB (${sec}s)" -Step 2 -StepStatus "$mbNow MB" -SkipLog
+                        }
+                        if ($swDl.Elapsed.TotalSeconds -gt 600) {
+                            $wc.CancelAsync()
+                            break
+                        }
+                        Start-Sleep -Milliseconds 100
+                    }
+                    if ($dlTask.IsFaulted) {
+                        Write-InstallLog "WebClient fallo: $($dlTask.Exception.Message)"
+                    } elseif ((Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
                         $downloadSuccess = $true
                         break
                     }
                 } catch {
-                    Write-InstallLog "WebClient fallo: $($_.Exception.Message)"
-                }
-            }
-
-            if (-not $downloadSuccess) {
-                try {
-                    $prevPref = $ProgressPreference
-                    $ProgressPreference = 'SilentlyContinue'
-                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                    Invoke-WebRequest -Uri $downloadUrl -OutFile $installerExe -UseBasicParsing -TimeoutSec 300
-                    $ProgressPreference = $prevPref
-                    if ((Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
-                        $downloadSuccess = $true
-                        break
-                    }
-                } catch {
-                    $ProgressPreference = 'Continue'
-                    Write-InstallLog "Invoke-WebRequest fallo: $($_.Exception.Message)"
+                    Write-InstallLog "WebClient excepcion: $($_.Exception.Message)"
                 }
             }
         }
 
         if (-not $downloadSuccess) {
             Update-UiStatus -Progress 30 -Message "Error al descargar PostgreSQL. Verifique su conexión a internet." -Step 2 -StepStatus "Error" -StepColor "#EF4444"
-            Start-Sleep -Seconds 3
-            if ($useWpf -and $window) { $window.Close() }
+            Start-ResponsiveSleep -Milliseconds 2500
+            Release-InstallerResources
             exit 1
         }
     }
@@ -485,28 +626,28 @@ if ($null -eq $installedPg) {
         )
         if (-not $sigAllowed) {
             Update-UiStatus -Progress 32 -Message "Firma digital inválida en instalador PostgreSQL ($($sig.Status)). Abortado por seguridad." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
-            Start-Sleep -Seconds 3
-            if ($useWpf -and $window) { $window.Close() }
+            Start-ResponsiveSleep -Milliseconds 2500
+            Release-InstallerResources
             exit 1
         }
         if ($signerSubject -notmatch 'EnterpriseDB|PostgreSQL') {
             Update-UiStatus -Progress 32 -Message "Firmante inesperado en instalador PostgreSQL ($signerSubject). Abortado por seguridad." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
-            Start-Sleep -Seconds 3
-            if ($useWpf -and $window) { $window.Close() }
+            Start-ResponsiveSleep -Milliseconds 2500
+            Release-InstallerResources
             exit 1
         }
         if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256) -and $hashInfo.Hash.ToUpperInvariant() -ne $ExpectedSha256.Trim().ToUpperInvariant()) {
             Update-UiStatus -Progress 32 -Message "Hash SHA-256 de PostgreSQL no coincide con el esperado. Abortado." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
-            Start-Sleep -Seconds 3
-            if ($useWpf -and $window) { $window.Close() }
+            Start-ResponsiveSleep -Milliseconds 2500
+            Release-InstallerResources
             exit 1
         }
-        Update-UiStatus -Progress 40 -Message "Firma digital verificada ($($signerSubject.Split(',')[0])) | SHA256: $($hashInfo.Hash.Substring(0,12))..."
+        Update-UiStatus -Progress 62 -Message "Firma digital verificada ($($signerSubject.Split(',')[0])) | SHA256: $($hashInfo.Hash.Substring(0,12))..."
     } catch {
         Write-InstallLog "Excepcion verificando firma: $($_.Exception.Message)"
         Update-UiStatus -Progress 32 -Message "No se pudo validar integridad digital de PostgreSQL. Abortado." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
-        Start-Sleep -Seconds 3
-        if ($useWpf -and $window) { $window.Close() }
+        Start-ResponsiveSleep -Milliseconds 2500
+        Release-InstallerResources
         exit 1
     }
 
@@ -520,9 +661,10 @@ if ($null -eq $installedPg) {
         $effectiveDbPassword = $DbPassword
     }
 
-    Update-UiStatus -Progress 45 -Message "Instalando servidor PostgreSQL 16 y pgAdmin 4... (Esto toma 1-3 min)" -Step 2 -StepStatus "Instalando..."
+    Update-UiStatus -Progress 65 -Message "Instalando motor PostgreSQL 16 (sin pgAdmin, ~45 seg)..." -Step 2 -StepStatus "Instalando..."
 
     # Solo omitir runtimes C++ si ya están presentes (evita error 1618 si ya existen, y evita fallo initdb en Sandbox/PC limpia si faltan)
+    # Desactivar pgadmin y stackbuilder reduce la instalación de ~6 min (18,000 archivos Python) a ~40 segundos
     $installRuntimesFlag = if ($hasVCRuntime) { "0" } else { "1" }
     Write-InstallLog "Ejecutando instalador EDB (isSandbox=$isSandbox, hasVCRuntime=$hasVCRuntime, install_runtimes=$installRuntimesFlag)"
 
@@ -532,7 +674,7 @@ if ($null -eq $installedPg) {
         "--superaccount", "postgres",
         "--superpassword", $effectiveDbPassword,
         "--serverport", "5432",
-        "--disable-components", "stackbuilder",
+        "--disable-components", "pgadmin,stackbuilder",
         "--install_runtimes", $installRuntimesFlag,
         "--enable_acls", "1"
     )
@@ -542,29 +684,39 @@ if ($null -eq $installedPg) {
     }
 
     $argString = $pgArgs -join " "
-    $proc = Start-Process -FilePath $installerExe -ArgumentList $argString -Wait -PassThru
-    Write-InstallLog "Intento 1 PostgreSQL ExitCode=$($proc.ExitCode)"
+    $proc = Start-Process -FilePath $installerExe -ArgumentList $argString -PassThru
+    $exit1 = Wait-ProcessResponsive -Process $proc -TimeoutSeconds 480 -OnTick {
+        param($sec)
+        $pctUi = [math]::Min(74, 65 + [int]($sec / 8))
+        Update-UiStatus -Progress $pctUi -Message "Instalando servidor PostgreSQL 16... (${sec}s)" -Step 2 -StepStatus "Instalando (${sec}s)" -SkipLog
+    }
+    Write-InstallLog "Intento 1 PostgreSQL ExitCode=$exit1"
 
     # Reintento con cuenta alternativa si el código de salida no es 0 ni 3010
-    if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
-        Update-UiStatus -Progress 55 -Message "Reintentando configuración de servicio alternativo..." -Step 2 -StepStatus "Reintentando..."
+    if ($exit1 -ne 0 -and $exit1 -ne 3010) {
+        Update-UiStatus -Progress 68 -Message "Reintentando configuración de servicio alternativo..." -Step 2 -StepStatus "Reintentando..."
         $altArgs = if ($isSandbox) {
-            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components stackbuilder --install_runtimes $installRuntimesFlag"
+            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components pgadmin,stackbuilder --install_runtimes $installRuntimesFlag"
         } else {
-            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components stackbuilder --install_runtimes $installRuntimesFlag --serviceaccount LocalSystem"
+            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components pgadmin,stackbuilder --install_runtimes $installRuntimesFlag --serviceaccount LocalSystem"
         }
-        $proc2 = Start-Process -FilePath $installerExe -ArgumentList $altArgs -Wait -PassThru
-        Write-InstallLog "Intento 2 PostgreSQL ExitCode=$($proc2.ExitCode)"
+        $proc2 = Start-Process -FilePath $installerExe -ArgumentList $altArgs -PassThru
+        $exit2 = Wait-ProcessResponsive -Process $proc2 -TimeoutSeconds 480 -OnTick {
+            param($sec)
+            Update-UiStatus -Progress 71 -Message "Reintentando PostgreSQL 16... (${sec}s)" -Step 2 -StepStatus "Reintento (${sec}s)" -SkipLog
+        }
+        Write-InstallLog "Intento 2 PostgreSQL ExitCode=$exit2"
 
-        if ($proc2.ExitCode -ne 0 -and $proc2.ExitCode -ne 3010) {
-            Update-UiStatus -Progress 50 -Message "Abriendo asistente de configuración asistido..." -Step 2 -StepStatus "Asistido" -StepColor "#F59E0B"
-            $proc3 = Start-Process -FilePath $installerExe -Wait -PassThru
-            Write-InstallLog "Intento 3 (asistido) PostgreSQL ExitCode=$($proc3.ExitCode)"
+        if ($exit2 -ne 0 -and $exit2 -ne 3010) {
+            Update-UiStatus -Progress 70 -Message "Error instalando PostgreSQL (código $exit2). Revisa %TEMP%\isaac_pg_install.log" -Step 2 -StepStatus "Error ($exit2)" -StepColor "#EF4444"
+            Start-ResponsiveSleep -Milliseconds 3000
+            Release-InstallerResources
+            exit 1
         }
     }
 
     $installedFresh = $true
-    Update-UiStatus -Progress 75 -Message "PostgreSQL 16 y pgAdmin 4 instalados con éxito." -Step 2 -StepStatus "Instalado" -StepColor "#34D399"
+    Update-UiStatus -Progress 78 -Message "Motor PostgreSQL 16 instalado con éxito." -Step 2 -StepStatus "Instalado" -StepColor "#34D399"
 } else {
     Update-UiStatus -Progress 75 -Message "PostgreSQL ya se encuentra presente en el equipo." -Step 2 -StepStatus "Presente" -StepColor "#34D399"
 }
@@ -593,14 +745,14 @@ if ($activeService) {
     sc.exe start $activeService 2>$null | Out-Null
 }
 
-# Comprobar disponibilidad de puerto 5432
+# Comprobar disponibilidad de puerto 5432 usando TcpClient rápido (<400ms por intento, UI siempre viva)
 Update-UiStatus -Progress 85 -Message "Esperando disponibilidad en puerto de datos 5432..." -Step 3 -StepStatus "Verificando..."
 
 $portOk = $false
 for ($i = 1; $i -le 30; $i++) {
-    $portOk = Test-NetConnection -ComputerName 127.0.0.1 -Port 5432 -InformationLevel Quiet
+    $portOk = Test-LocalTcpPortFast -HostName "127.0.0.1" -Port 5432 -TimeoutMs 400
     if ($portOk) { break }
-    Start-Sleep -Seconds 1
+    Start-ResponsiveSleep -Milliseconds 500
 }
 
 if ($portOk) {
@@ -726,29 +878,13 @@ try {
 
 
 # ------------------------------------------------------------------------------
-# FINALIZACIÓN EXITOSA
+# FINALIZACIÓN EXITOSA (sin MessageBox modal bloqueante que trabe NSIS ni Electron)
 # ------------------------------------------------------------------------------
-Update-UiStatus -Progress 100 -Message "¡Todos los componentes se configuraron con éxito! Iniciando Isaac POS..."
-
-Start-Sleep -Milliseconds 1200
-
 if (-not [string]::IsNullOrWhiteSpace($generatedRandomPassword)) {
-    if ($useWpf) {
-        try {
-            Add-Type -AssemblyName PresentationFramework -ErrorAction SilentlyContinue
-            $msg = "PostgreSQL 16 fue configurado y protegido con una contraseña aleatoria segura:`n`n$generatedRandomPassword`n`nEsta contraseña ya quedó guardada en este Servidor Principal (se cifrará con DPAPI al iniciar Isaac POS).`n`n¿Deseas copiarla al portapapeles ahora para enlazar tus Cajas Terminales (Configuración de Servidor -> Avanzado)?"
-            $ans = [System.Windows.MessageBox]::Show($msg, "Isaac POS - Credencial Segura de Base de Datos", [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Information)
-            if ($ans -eq [System.Windows.MessageBoxResult]::Yes) {
-                [System.Windows.Clipboard]::SetText($generatedRandomPassword)
-            }
-        } catch {}
-    } else {
-        Write-Host "[SEGURIDAD] Contraseña aleatoria generada para PostgreSQL: $generatedRandomPassword" -ForegroundColor Yellow
-        Write-Host "Guárdala para enlazar Cajas Terminales desde Configuración de Servidor -> Avanzado." -ForegroundColor Yellow
-    }
+    Write-InstallLog "Credencial segura de PostgreSQL guardada en %APPDATA%\isaac-pos\db-config.json (se cifrará con DPAPI en el primer arranque de Isaac POS)."
 }
 
-if ($useWpf -and $window) {
-    $window.Close()
-}
+Update-UiStatus -Progress 100 -Message "¡PostgreSQL 16 configurado con éxito! Iniciando Isaac POS..."
+Start-ResponsiveSleep -Milliseconds 900
+Release-InstallerResources
 exit 0

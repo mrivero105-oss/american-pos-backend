@@ -301,92 +301,94 @@ async function ensurePostgresRunning(maxWaitSeconds = 25) {
     const pgExe = findPostgresExecutable();
     const dataDir = findPostgresDataDir();
 
-    // Si NO está instalado en absoluto, ofrecer descarga e instalación desatendida (con mutex anti-duplicado)
+    // Si NO está instalado en absoluto, ofrecer descarga e instalación desatendida (mutex ANTES del diálogo para cero carreras)
     if (!pgExe && !dataDir) {
         if (activeInstallPromise) {
             return await activeInstallPromise;
         }
         console.warn('[PostgreSQL Launcher] ⚠️ No se detectó ninguna instalación de PostgreSQL.');
 
-        let shouldInstall = true;
-        try {
-            const { dialog } = require('electron');
-            if (dialog && typeof dialog.showMessageBoxSync === 'function') {
-                const response = dialog.showMessageBoxSync({
-                    type: 'question',
-                    buttons: ['Instalar PostgreSQL 16 y pgAdmin 4', 'Cancelar'],
-                    defaultId: 0,
-                    cancelId: 1,
-                    title: 'PostgreSQL no detectado - Isaac POS',
-                    message: 'Isaac POS requiere PostgreSQL 16 y pgAdmin 4 para almacenar y sincronizar sus datos.\n\nNo se detectó PostgreSQL instalado en este equipo.\n\n¿Deseas descargarlo e instalarlo automáticamente ahora?'
-                });
-                shouldInstall = (response === 0);
-            }
-        } catch (e) { }
-
-        if (shouldInstall) {
-            activeInstallPromise = (async () => {
-                console.log('[PostgreSQL Launcher] 🚀 Iniciando instalador automatizado de PostgreSQL...');
+        activeInstallPromise = (async () => {
+            try {
+                let shouldInstall = true;
                 try {
-                    const scriptCandidates = [
-                        path.join(process.resourcesPath || '', 'scripts', 'instalar_postgresql.ps1'),
-                        path.join(process.resourcesPath || '', 'app.asar.unpacked', 'scripts', 'instalar_postgresql.ps1'),
-                        path.join(__dirname, '..', 'scripts', 'instalar_postgresql.ps1'),
-                        path.join(__dirname, '..', '..', 'scripts', 'instalar_postgresql.ps1'),
-                        path.join(__dirname, '..', '..', 'instalar_postgresql.ps1')
-                    ];
-
-                    let runScript = null;
-                    for (const sc of scriptCandidates) {
-                        if (sc && fs.existsSync(sc)) {
-                            runScript = sc;
-                            break;
-                        }
+                    const { dialog } = require('electron');
+                    if (dialog && typeof dialog.showMessageBox === 'function') {
+                        const resultBox = await dialog.showMessageBox({
+                            type: 'question',
+                            buttons: ['Instalar PostgreSQL 16', 'Cancelar'],
+                            defaultId: 0,
+                            cancelId: 1,
+                            title: 'PostgreSQL no detectado - Isaac POS',
+                            message: 'Isaac POS requiere PostgreSQL 16 para almacenar y sincronizar sus datos.\n\nNo se detectó PostgreSQL instalado en este equipo.\n\n¿Deseas descargarlo e instalarlo automáticamente ahora?'
+                        });
+                        shouldInstall = (resultBox?.response === 0);
                     }
+                } catch (e) { }
 
-                    if (!runScript) {
-                        throw new Error('No se encontró scripts/instalar_postgresql.ps1 en la instalación para instalar PostgreSQL de forma verificada.');
-                    }
-
-                    const sourceDir = path.dirname(runScript);
-                    const result = await runElevatedPowerShellScript(runScript, { sourceDir });
-                    if (result.exitCode !== 0) {
-                        const detail = (result.stderr || result.stdout || '').trim().slice(0, 400);
-                        throw new Error(`El instalador de PostgreSQL finalizó con código ${result.exitCode}.${detail ? `\n\nDetalle: ${detail}` : ''}\n\nRevisa el registro en %TEMP%\\isaac_pg_install.log`);
-                    }
-
-                    // Poll for port 5432
-                    for (let i = 0; i < 40; i++) {
-                        await new Promise(r => setTimeout(r, 1000));
-                        if (await isPortOpen(host, port, 1000)) {
-                            freshlyInstalledInSession = true;
-                            recentVerifiedHosts.set(cacheKey, Date.now());
-                            console.log(`[PostgreSQL Launcher] ✅ PostgreSQL instalado y listo en ${host}:${port}`);
-                            return true;
-                        }
-                    }
+                if (!shouldInstall) {
                     return false;
-                } catch (instErr) {
-                    console.error('[PostgreSQL Launcher] Error ejecutando instalador:', instErr.message);
-                    try {
-                        const { dialog } = require('electron');
-                        if (dialog && typeof dialog.showErrorBox === 'function') {
-                            dialog.showErrorBox(
-                                'No se pudo instalar PostgreSQL 16',
-                                `${instErr.message}\n\nTambién puedes ejecutar instalar_postgresql.bat como Administrador o instalar PostgreSQL 16 manualmente.`
-                            );
-                        }
-                    } catch (_) {}
-                    return false;
-                } finally {
-                    activeInstallPromise = null;
                 }
-            })();
 
-            const installedOk = await activeInstallPromise;
-            if (installedOk) {
-                return true;
+                console.log('[PostgreSQL Launcher] 🚀 Iniciando instalador automatizado de PostgreSQL...');
+                const scriptCandidates = [
+                    path.join(process.resourcesPath || '', 'scripts', 'instalar_postgresql.ps1'),
+                    path.join(process.resourcesPath || '', 'app.asar.unpacked', 'scripts', 'instalar_postgresql.ps1'),
+                    path.join(__dirname, '..', 'scripts', 'instalar_postgresql.ps1'),
+                    path.join(__dirname, '..', '..', 'scripts', 'instalar_postgresql.ps1'),
+                    path.join(__dirname, '..', '..', 'instalar_postgresql.ps1')
+                ];
+
+                let runScript = null;
+                for (const sc of scriptCandidates) {
+                    if (sc && fs.existsSync(sc)) {
+                        runScript = sc;
+                        break;
+                    }
+                }
+
+                if (!runScript) {
+                    throw new Error('No se encontró scripts/instalar_postgresql.ps1 en la instalación para instalar PostgreSQL de forma verificada.');
+                }
+
+                const sourceDir = path.dirname(runScript);
+                const result = await runElevatedPowerShellScript(runScript, { sourceDir });
+                if (result.exitCode !== 0) {
+                    const detail = (result.stderr || result.stdout || '').trim().slice(0, 400);
+                    throw new Error(`El instalador de PostgreSQL finalizó con código ${result.exitCode}.${detail ? `\n\nDetalle: ${detail}` : ''}\n\nRevisa el registro en %TEMP%\\isaac_pg_install.log`);
+                }
+
+                // Poll rápido para puerto 5432
+                for (let i = 0; i < 30; i++) {
+                    if (await isPortOpen(host, port, 600)) {
+                        freshlyInstalledInSession = true;
+                        recentVerifiedHosts.set(cacheKey, Date.now());
+                        console.log(`[PostgreSQL Launcher] ✅ PostgreSQL instalado y listo en ${host}:${port}`);
+                        return true;
+                    }
+                    await new Promise(r => setTimeout(r, 700));
+                }
+                return false;
+            } catch (instErr) {
+                console.error('[PostgreSQL Launcher] Error ejecutando instalador:', instErr.message);
+                try {
+                    const { dialog } = require('electron');
+                    if (dialog && typeof dialog.showErrorBox === 'function') {
+                        dialog.showErrorBox(
+                            'No se pudo instalar PostgreSQL 16',
+                            `${instErr.message}\n\nTambién puedes ejecutar instalar_postgresql.bat como Administrador o instalar PostgreSQL 16 manualmente.`
+                        );
+                    }
+                } catch (_) {}
+                return false;
+            } finally {
+                activeInstallPromise = null;
             }
+        })();
+
+        const installedOk = await activeInstallPromise;
+        if (installedOk) {
+            return true;
         }
     }
 
