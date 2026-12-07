@@ -30,8 +30,8 @@
   
   IfFileExists "$APPDATA\isaac-pos\db-config.json" check_existing_mode run_server_setup
   check_existing_mode:
-    ; Comprobar si el modo seleccionado fue "server"
-    nsExec::Exec 'powershell.exe -NoProfile -Command "if ((Get-Content -Raw \"$APPDATA\isaac-pos\db-config.json\" -ErrorAction SilentlyContinue | ConvertFrom-Json).mode -eq ''server'') { exit 0 } else { exit 1 }"'
+    ; Solo omitir instalador de PostgreSQL si el equipo fue configurado explícitamente como Caja Secundaria ("client")
+    nsExec::Exec `powershell.exe -NoProfile -Command "if ((Get-Content -Raw -LiteralPath '$APPDATA\isaac-pos\db-config.json' -ErrorAction SilentlyContinue | ConvertFrom-Json).mode -eq 'client') { exit 1 } else { exit 0 }"`
     Pop $0
     StrCmp $0 "0" run_server_setup install_terminal_firewall
 

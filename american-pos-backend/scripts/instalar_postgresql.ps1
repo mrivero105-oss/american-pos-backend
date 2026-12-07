@@ -306,9 +306,12 @@ function Wait-ProcessResponsive {
     param(
         [System.Diagnostics.Process]$Process,
         [int]$TimeoutSeconds = 480,
-        [scriptblock]$OnTick = $null
+        [scriptblock]$OnTick = $null,
+        [scriptblock]$EarlyCompleteCheck = $null
     )
     if ($null -eq $Process) { return -1 }
+    # Crítico en PowerShell 5.1: forzar apertura de Handle antes de que el proceso salga, o .ExitCode devuelve $null
+    try { $null = $Process.Handle } catch {}
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $lastTickMs = -1000
     while (-not $Process.HasExited) {
@@ -318,6 +321,15 @@ function Wait-ProcessResponsive {
             $lastTickMs = $elapsedMs
             try { & $OnTick ([int]($elapsedMs / 1000)) } catch {}
         }
+        if ($EarlyCompleteCheck -and ($elapsedMs -ge 4000)) {
+            try {
+                if (& $EarlyCompleteCheck ([int]($elapsedMs / 1000))) {
+                    Write-InstallLog "Completado temprano confirmado para PID=$($Process.Id) en $([int]($elapsedMs / 1000))s; cerrando wrapper."
+                    try { $Process.Kill() } catch {}
+                    return 0
+                }
+            } catch {}
+        }
         if ($sw.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
             Write-InstallLog "Timeout alcanzado ($TimeoutSeconds s) esperando proceso PID=$($Process.Id); terminando proceso."
             try { $Process.Kill() } catch {}
@@ -325,8 +337,48 @@ function Wait-ProcessResponsive {
         }
         Start-Sleep -Milliseconds 100
     }
-    try { $Process.WaitForExit(2000) | Out-Null } catch {}
-    return $Process.ExitCode
+    try { $Process.WaitForExit(3000) | Out-Null } catch {}
+    try { $Process.Refresh() } catch {}
+    if ($null -eq $Process.ExitCode) { return -1 }
+    return [int]$Process.ExitCode
+}
+
+# Helper confiable basado en ProcessStartInfo (UseShellExecute=$false): siempre conserva Handle y devuelve ExitCode entero real en PowerShell 5.1
+function Invoke-ProcessResponsive {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string]$Arguments = "",
+        [int]$TimeoutSeconds = 480,
+        [string]$StderrLogPath = "",
+        [scriptblock]$OnTick = $null,
+        [scriptblock]$EarlyCompleteCheck = $null
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $psi.Arguments = $Arguments
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+    $captureErr = -not [string]::IsNullOrWhiteSpace($StderrLogPath)
+    if ($captureErr) {
+        $psi.RedirectStandardError = $true
+    }
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($null -eq $proc) { return -1 }
+    $errTask = if ($captureErr) { $proc.StandardError.ReadToEndAsync() } else { $null }
+    try {
+        $code = Wait-ProcessResponsive -Process $proc -TimeoutSeconds $TimeoutSeconds -OnTick $OnTick -EarlyCompleteCheck $EarlyCompleteCheck
+        if ($captureErr -and $errTask) {
+            try {
+                if ($errTask.Wait(3000) -and -not [string]::IsNullOrWhiteSpace($errTask.Result)) {
+                    [System.IO.File]::WriteAllText($StderrLogPath, $errTask.Result, (New-Object System.Text.UTF8Encoding($false)))
+                }
+            } catch {}
+        }
+        return [int]$code
+    } finally {
+        try { $proc.Dispose() } catch {}
+    }
 }
 
 function Release-InstallerResources {
@@ -472,8 +524,7 @@ if ($hasVCRuntime) {
         } else {
             try {
                 if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
-                    $pVcDl = Start-Process -FilePath "curl.exe" -ArgumentList "--fail -L --retry 2 --connect-timeout 20 --silent -o `"$vcTemp`" `"$vcUrl`"" -WindowStyle Hidden -PassThru
-                    $vcDlExit = Wait-ProcessResponsive -Process $pVcDl -TimeoutSeconds 120 -OnTick {
+                    $vcDlExit = Invoke-ProcessResponsive -FilePath "curl.exe" -Arguments "--fail -L --retry 2 --connect-timeout 20 --silent -o `"$vcTemp`" `"$vcUrl`"" -TimeoutSeconds 120 -OnTick {
                         param($sec)
                         Update-UiStatus -Progress 14 -Message "Descargando Visual C++ Runtime... (${sec}s)" -Step 1 -StepStatus "Descargando" -SkipLog
                     }
@@ -508,16 +559,28 @@ if ($hasVCRuntime) {
         } else {
             Update-UiStatus -Progress 15 -Message "Instalando Microsoft Visual C++ verificado de forma silenciosa..." -Step 1 -StepStatus "Instalando..."
             
-            # Ejecutar 100% silencioso manteniendo la UI viva
-            $pVc = Start-Process -FilePath $vcRedist -ArgumentList "/install /quiet /norestart" -PassThru
-            $null = Wait-ProcessResponsive -Process $pVc -TimeoutSeconds 180 -OnTick {
+            # Ejecutar 100% silencioso manteniendo la UI viva.
+            # En Windows Sandbox el bundle WiX Burn de vc_redist copia las DLLs en ~10s pero luego puede colgarse 180s esperando a TrustedInstaller;
+            # si las 3 DLLs ya están instaladas durante >=6s seguidos (o al llegar a 45s en Sandbox), cerramos limpiamente y seguimos.
+            $vcDllsReadySince = $null
+            $vcTimeoutSec = if ($isSandboxStep1) { 45 } else { 120 }
+            $vcExit = Invoke-ProcessResponsive -FilePath $vcRedist -Arguments "/install /quiet /norestart" -TimeoutSeconds $vcTimeoutSec -OnTick {
                 param($sec)
                 Update-UiStatus -Progress 18 -Message "Instalando Microsoft Visual C++... (${sec}s)" -Step 1 -StepStatus "Instalando..." -SkipLog
+            } -EarlyCompleteCheck {
+                param($sec)
+                $readyNow = (Test-Path "C:\Windows\System32\vcruntime140.dll") -and (Test-Path "C:\Windows\System32\vcruntime140_1.dll") -and (Test-Path "C:\Windows\System32\msvcp140.dll")
+                if ($readyNow) {
+                    if ($null -eq $script:vcDllsFirstSeenSec) { $script:vcDllsFirstSeenSec = $sec }
+                    if (($sec - $script:vcDllsFirstSeenSec) -ge 6) { return $true }
+                }
+                return $false
             }
+            Write-InstallLog "vc_redist.x64.exe finalizado con ExitCode=$vcExit"
 
-            # Esperar liberación completa del mutex de Windows Installer (MSI)
+            # Esperar liberación breve de msiexec (máx 4s)
             $msiWait = 0
-            while ((Get-Process -Name "msiexec", "vc_redist*", "vcredist*" -ErrorAction SilentlyContinue) -and ($msiWait -lt 20)) {
+            while ((Get-Process -Name "msiexec", "vc_redist*", "vcredist*" -ErrorAction SilentlyContinue) -and ($msiWait -lt 12)) {
                 Start-ResponsiveSleep -Milliseconds 300
                 $msiWait++
             }
@@ -595,8 +658,7 @@ if ($null -eq $installedPg) {
             if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
                 try {
                     $curlArgs = "--fail -L --retry 2 --connect-timeout 25 --silent --show-error -o `"$zipPath`" `"$downloadUrl`""
-                    $pCurl = Start-Process -FilePath "curl.exe" -ArgumentList $curlArgs -WindowStyle Hidden -PassThru
-                    $curlExit = Wait-ProcessResponsive -Process $pCurl -TimeoutSeconds 600 -OnTick {
+                    $curlExit = Invoke-ProcessResponsive -FilePath "curl.exe" -Arguments $curlArgs -TimeoutSeconds 600 -OnTick {
                         param($sec)
                         $bytesNow = 0
                         if (Test-Path $zipPath) {
@@ -776,13 +838,14 @@ if ($null -eq $installedPg) {
             [System.IO.File]::WriteAllText($pwFile, $effectiveDbPassword, $utf8NoBom)
             & icacls.exe $pwFile /grant "${env:USERNAME}:R" 2>$null | Out-Null
             $initArgs = "-D `"$pgDataDir`" -U postgres --pwfile=`"$pwFile`" -E UTF8 --locale=C -A scram-sha-256"
-            $pInit = Start-Process -FilePath $initdbExe -ArgumentList $initArgs -WindowStyle Hidden -RedirectStandardError $initOutLog -PassThru
-            $initExit = Wait-ProcessResponsive -Process $pInit -TimeoutSeconds 90 -OnTick {
+            $initExit = Invoke-ProcessResponsive -FilePath $initdbExe -Arguments $initArgs -TimeoutSeconds 90 -StderrLogPath $initOutLog -OnTick {
                 param($sec)
                 Update-UiStatus -Progress 75 -Message "Creando cluster de datos PostgreSQL 16... (${sec}s)" -Step 2 -StepStatus "Cluster (${sec}s)" -SkipLog
             }
-            Write-InstallLog "initdb.exe ExitCode=$initExit"
-            if ($initExit -ne 0 -or !(Test-Path (Join-Path $pgDataDir "PG_VERSION"))) {
+            $hasPgVersion = Test-Path (Join-Path $pgDataDir "PG_VERSION")
+            $hasPgConf = Test-Path (Join-Path $pgDataDir "postgresql.conf")
+            Write-InstallLog "initdb.exe ExitCode=$initExit | PG_VERSION=$hasPgVersion | postgresql.conf=$hasPgConf"
+            if ($initExit -ne 0 -or (-not $hasPgVersion) -or (-not $hasPgConf)) {
                 if (Test-Path $initOutLog) {
                     Get-Content $initOutLog -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Write-InstallLog "INITDB-ERR: $_" }
                 }
@@ -845,10 +908,20 @@ if ($null -eq $installedPg) {
         try {
             $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
             [System.IO.File]::WriteAllText($pwFile, $effectiveDbPassword, $utf8NoBom)
-            $pInit = Start-Process -FilePath $existingInitdb -ArgumentList "-D `"$existingDataDir`" -U postgres --pwfile=`"$pwFile`" -E UTF8 --locale=C -A scram-sha-256" -WindowStyle Hidden -PassThru
-            $initExit = Wait-ProcessResponsive -Process $pInit -TimeoutSeconds 90
+            $initExit = Invoke-ProcessResponsive -FilePath $existingInitdb -Arguments "-D `"$existingDataDir`" -U postgres --pwfile=`"$pwFile`" -E UTF8 --locale=C -A scram-sha-256" -TimeoutSeconds 90
             Write-InstallLog "initdb.exe recuperacion ExitCode=$initExit"
-            if ($initExit -eq 0) { $installedFresh = $true }
+            if ($initExit -eq 0 -and (Test-Path (Join-Path $existingDataDir "PG_VERSION"))) {
+                $installedFresh = $true
+                try {
+                    $utf8NoBomRec = New-Object System.Text.UTF8Encoding($false)
+                    $recAppData = if (-not [string]::IsNullOrWhiteSpace($UserDataDir)) { $UserDataDir } else { Join-Path $env:APPDATA "isaac-pos" }
+                    if (!(Test-Path $recAppData)) { New-Item -Path $recAppData -ItemType Directory -Force 2>$null | Out-Null }
+                    $recCfgPath = Join-Path $recAppData "db-config.json"
+                    $recObj = [PSCustomObject]@{ mode = "server"; dialect = "postgres"; host = "127.0.0.1"; port = 5432; database = "americanpos"; user = "postgres"; password = $effectiveDbPassword }
+                    [System.IO.File]::WriteAllText($recCfgPath, ($recObj | ConvertTo-Json), $utf8NoBomRec)
+                    Write-InstallLog "db-config.json escrito en recuperacion en $recCfgPath"
+                } catch {}
+            }
         } finally {
             if (Test-Path $pwFile) { Remove-Item $pwFile -Force -ErrorAction SilentlyContinue }
         }
