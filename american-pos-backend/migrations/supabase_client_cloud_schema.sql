@@ -207,8 +207,41 @@ ALTER TABLE public.cloud_ventas_moviles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cloud_auth_rate_limits ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cloud_telemetria_movil ENABLE ROW LEVEL SECURITY;
 
+-- Limpiar cualquier política RLS legacy (v1) en las tablas cloud_* para eliminar exposición `anon` y avisos multiple_permissive_policies
+DO $$
+DECLARE
+    pol RECORD;
+BEGIN
+    FOR pol IN
+        SELECT tablename, policyname
+        FROM pg_policies
+        WHERE schemaname = 'public'
+          AND tablename IN (
+              'cloud_configuracion',
+              'cloud_productos',
+              'cloud_clientes',
+              'cloud_ventas',
+              'cloud_cierres_caja',
+              'cloud_usuarios',
+              'cloud_ventas_moviles',
+              'cloud_auth_rate_limits',
+              'cloud_telemetria_movil'
+          )
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', pol.policyname, pol.tablename);
+    END LOOP;
+END $$;
+
+REVOKE ALL ON public.cloud_configuracion FROM anon, authenticated;
+REVOKE ALL ON public.cloud_productos FROM anon, authenticated;
+REVOKE ALL ON public.cloud_clientes FROM anon, authenticated;
+REVOKE ALL ON public.cloud_ventas FROM anon, authenticated;
+REVOKE ALL ON public.cloud_cierres_caja FROM anon, authenticated;
 REVOKE ALL ON public.cloud_usuarios FROM anon, authenticated;
+REVOKE ALL ON public.cloud_ventas_moviles FROM anon, authenticated;
 REVOKE ALL ON public.cloud_auth_rate_limits FROM anon, authenticated;
+REVOKE ALL ON public.cloud_telemetria_movil FROM anon, authenticated;
+
 GRANT SELECT ON public.cloud_configuracion TO anon, authenticated;
 GRANT SELECT ON public.cloud_productos TO authenticated;
 GRANT SELECT ON public.cloud_clientes TO authenticated;
