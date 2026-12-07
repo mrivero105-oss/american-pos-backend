@@ -528,77 +528,76 @@ if ($hasVCRuntime) {
 }
 
 # ------------------------------------------------------------------------------
-# PASO 2: INSTALAR POSTGRESQL 16 & PGADMIN 4 (SI NO ESTÁ INSTALADO)
+# PASO 2: INSTALAR POSTGRESQL 16 (BINARIOS OFICIALES ENTERPRISEDB ZIP + INITDB)
 # ------------------------------------------------------------------------------
 $generatedRandomPassword = $null
 $installedFresh = $false
 $effectiveDbPassword = if (-not [string]::IsNullOrWhiteSpace($DbPassword)) { $DbPassword } else { "" }
+$downloadedZipTemp = $null
 
 if ($null -eq $installedPg) {
-    Update-UiStatus -Progress 30 -Message "Buscando paquete de instalación de PostgreSQL 16..." -Step 2 -StepStatus "Localizando..."
-    
-    $localInstaller = $null
+    Update-UiStatus -Progress 30 -Message "Buscando paquete oficial de binarios PostgreSQL 16..." -Step 2 -StepStatus "Localizando..."
+
+    $localZip = $null
     foreach ($dir in $searchDirs) {
         if ($dir -and (Test-Path $dir)) {
-            $found = Get-ChildItem -Path $dir -Filter "*postgresql*windows-x64*.exe" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1
-            if ($found -and $found.Length -gt 100000000) { # > 100MB
-                $localInstaller = $found.FullName
+            $foundZip = Get-ChildItem -Path $dir -Filter "*postgresql*windows-x64*binaries*.zip" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1
+            if ($foundZip -and $foundZip.Length -gt 100000000) {
+                $localZip = $foundZip.FullName
                 break
             }
         }
     }
 
-    $installerExe = $localInstaller
+    $zipPath = $localZip
 
-    if (-not $localInstaller) {
-        Update-UiStatus -Progress 32 -Message "Descargando instalador oficial de PostgreSQL 16 (~350 MB)..." -Step 2 -StepStatus "Descargando..."
-        $candidateUrls = @(
-            "https://get.enterprisedb.com/postgresql/postgresql-16.15-3-windows-x64.exe"
-        )
-        # Descubrimiento dinámico de respaldo si EnterpriseDB actualiza la versión menor 16.x
-        try {
-            $prevPref = $ProgressPreference
-            $ProgressPreference = 'SilentlyContinue'
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            $edbHtml = (Invoke-WebRequest -Uri "https://www.enterprisedb.com/downloads/postgres-postgresql-downloads" -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop).Content
-            $ProgressPreference = $prevPref
-            $m = [regex]::Match($edbHtml, 'https://get\.enterprisedb\.com/postgresql/postgresql-16\.\d+-\d+-windows-x64\.exe')
-            if ($m.Success -and ($candidateUrls -notcontains $m.Value)) {
-                $candidateUrls += $m.Value
-            }
-        } catch {}
+    if (-not $localZip) {
+        Update-UiStatus -Progress 32 -Message "Descargando binarios oficiales de PostgreSQL 16 (~318 MB)..." -Step 2 -StepStatus "Descargando..."
+        $candidateZipUrls = New-Object System.Collections.Generic.List[string]
+        $candidateZipUrls.Add("https://get.enterprisedb.com/postgresql/postgresql-16.15-3-windows-x64-binaries.zip")
 
-        $installerExe = Join-Path $env:TEMP "postgresql-16-windows-x64-installer.exe"
+        $zipPath = Join-Path $env:TEMP "postgresql-16-windows-x64-binaries.zip"
+        $downloadedZipTemp = $zipPath
         $downloadSuccess = $false
-        $expectedApproxBytes = 365000000.0
-        # Reutilizar binario ya descargado previamente en %TEMP% si existe y supera 100 MB (se valida su firma Authenticode abajo)
-        foreach ($cachedPath in @($installerExe, (Join-Path $env:TEMP "postgresql-16-installer.exe"))) {
-            if ((Test-Path $cachedPath) -and ((Get-Item $cachedPath -ErrorAction SilentlyContinue).Length -gt 100000000)) {
-                $cachedSig = Get-AuthenticodeSignature -FilePath $cachedPath -ErrorAction SilentlyContinue
-                if ($cachedSig -and $cachedSig.SignerCertificate -and ([string]$cachedSig.SignerCertificate.Subject -match 'EnterpriseDB|PostgreSQL') -and ($cachedSig.Status -notin @('HashMismatch', 'NotSigned', 'NotTrusted'))) {
-                    $installerExe = $cachedPath
+        $expectedApproxBytes = 334000000.0
+
+        # Reutilizar ZIP oficial ya descargado en %TEMP% si abre correctamente y contiene pgsql/bin/postgres.exe
+        if ((Test-Path $zipPath) -and ((Get-Item $zipPath -ErrorAction SilentlyContinue).Length -gt 100000000)) {
+            try {
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                $testZip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+                $hasPgBin = ($null -ne $testZip.GetEntry("pgsql/bin/postgres.exe")) -and ($null -ne $testZip.GetEntry("pgsql/bin/initdb.exe"))
+                $testZip.Dispose()
+                if ($hasPgBin) {
                     $downloadSuccess = $true
-                    Write-InstallLog "Reutilizando instalador verificado en cache TEMP: $cachedPath"
-                    Update-UiStatus -Progress 60 -Message "Instalador PostgreSQL 16 encontrado en caché local, verificando..." -Step 2 -StepStatus "En caché"
-                    break
+                    Write-InstallLog "Reutilizando paquete ZIP oficial verificado en cache TEMP: $zipPath"
+                    Update-UiStatus -Progress 60 -Message "Paquete oficial PostgreSQL 16 encontrado en caché local..." -Step 2 -StepStatus "En caché"
                 }
+            } catch {
+                Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
             }
         }
 
-        foreach ($downloadUrl in $candidateUrls) {
+        $discoveredFallback = $false
+        for ($urlIdx = 0; $urlIdx -lt $candidateZipUrls.Count; $urlIdx++) {
+            $downloadUrl = $candidateZipUrls[$urlIdx]
             if ($downloadSuccess) { break }
-            Write-InstallLog "Intentando descarga desde: $downloadUrl"
-            if (Test-Path $installerExe) { Remove-Item $installerExe -Force -ErrorAction SilentlyContinue }
+            if ($downloadUrl -notmatch '^https://get\.enterprisedb\.com/postgresql/postgresql-16\.\d+-\d+-windows-x64-binaries\.zip$') {
+                Write-InstallLog "URL no autorizada rechazada: $downloadUrl"
+                continue
+            }
+            Write-InstallLog "Intentando descarga oficial EDB ZIP desde: $downloadUrl"
+            if (Test-Path $zipPath) { Remove-Item $zipPath -Force -ErrorAction SilentlyContinue }
 
             if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
                 try {
-                    $curlArgs = "--fail -L --retry 2 --connect-timeout 25 --silent --show-error -o `"$installerExe`" `"$downloadUrl`""
+                    $curlArgs = "--fail -L --retry 2 --connect-timeout 25 --silent --show-error -o `"$zipPath`" `"$downloadUrl`""
                     $pCurl = Start-Process -FilePath "curl.exe" -ArgumentList $curlArgs -WindowStyle Hidden -PassThru
                     $curlExit = Wait-ProcessResponsive -Process $pCurl -TimeoutSeconds 600 -OnTick {
                         param($sec)
                         $bytesNow = 0
-                        if (Test-Path $installerExe) {
-                            try { $bytesNow = (Get-Item $installerExe -ErrorAction SilentlyContinue).Length } catch {}
+                        if (Test-Path $zipPath) {
+                            try { $bytesNow = (Get-Item $zipPath -ErrorAction SilentlyContinue).Length } catch {}
                         }
                         $mbNow = [math]::Round($bytesNow / 1MB, 1)
                         $mbTot = [math]::Round($expectedApproxBytes / 1MB, 0)
@@ -606,13 +605,13 @@ if ($null -eq $installedPg) {
                         $pctUi = 32 + [int]($dlRatio * 28)
                         Update-UiStatus -Progress $pctUi -Message "Descargando PostgreSQL 16... $mbNow / ~$mbTot MB (${sec}s)" -Step 2 -StepStatus "$mbNow MB" -SkipLog
                     }
-                    Write-InstallLog "curl finalizado con ExitCode=$curlExit"
-                    if ($curlExit -eq 0 -and (Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
+                    Write-InstallLog "curl ZIP finalizado con ExitCode=$curlExit"
+                    if ($curlExit -eq 0 -and (Test-Path $zipPath) -and ((Get-Item $zipPath).Length -gt 100000000)) {
                         $downloadSuccess = $true
                         break
                     }
                 } catch {
-                    Write-InstallLog "curl fallo: $($_.Exception.Message)"
+                    Write-InstallLog "curl ZIP fallo: $($_.Exception.Message)"
                 }
             }
 
@@ -620,14 +619,14 @@ if ($null -eq $installedPg) {
                 try {
                     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
                     $wc = New-Object System.Net.WebClient
-                    $dlTask = $wc.DownloadFileTaskAsync([Uri]$downloadUrl, $installerExe)
+                    $dlTask = $wc.DownloadFileTaskAsync([Uri]$downloadUrl, $zipPath)
                     $swDl = [System.Diagnostics.Stopwatch]::StartNew()
                     $lastTick = -1000
                     while (-not $dlTask.IsCompleted) {
                         Invoke-WpfDoEvents
                         if (($swDl.ElapsedMilliseconds - $lastTick) -ge 400) {
                             $lastTick = $swDl.ElapsedMilliseconds
-                            $bytesNow = if (Test-Path $installerExe) { (Get-Item $installerExe -ErrorAction SilentlyContinue).Length } else { 0 }
+                            $bytesNow = if (Test-Path $zipPath) { (Get-Item $zipPath -ErrorAction SilentlyContinue).Length } else { 0 }
                             $mbNow = [math]::Round($bytesNow / 1MB, 1)
                             $pctUi = 32 + [int]([math]::Min(1.0, $bytesNow / $expectedApproxBytes) * 28)
                             $sec = [int]$swDl.Elapsed.TotalSeconds
@@ -640,64 +639,108 @@ if ($null -eq $installedPg) {
                         Start-Sleep -Milliseconds 100
                     }
                     if ($dlTask.IsFaulted) {
-                        Write-InstallLog "WebClient fallo: $($dlTask.Exception.Message)"
-                    } elseif ((Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
+                        Write-InstallLog "WebClient ZIP fallo: $($dlTask.Exception.Message)"
+                    } elseif ((Test-Path $zipPath) -and ((Get-Item $zipPath).Length -gt 100000000)) {
                         $downloadSuccess = $true
                         break
                     }
                 } catch {
-                    Write-InstallLog "WebClient excepcion: $($_.Exception.Message)"
+                    Write-InstallLog "WebClient ZIP excepcion: $($_.Exception.Message)"
+                }
+            }
+
+            # Solo si falló la URL principal, consultar página oficial de EnterpriseDB para detectar actualización menor 16.x
+            if (-not $downloadSuccess -and -not $discoveredFallback) {
+                $discoveredFallback = $true
+                try {
+                    Update-UiStatus -Progress 32 -Message "Buscando versión más reciente de PostgreSQL 16 en EnterpriseDB..." -Step 2 -StepStatus "Buscando..."
+                    $prevPref = $ProgressPreference
+                    $ProgressPreference = 'SilentlyContinue'
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                    $edbHtml = (Invoke-WebRequest -Uri "https://www.enterprisedb.com/download-postgresql-binaries" -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop).Content
+                    $ProgressPreference = $prevPref
+                    $m = [regex]::Match($edbHtml, 'https://get\.enterprisedb\.com/postgresql/postgresql-16\.\d+-\d+-windows-x64-binaries\.zip')
+                    if ($m.Success -and ($candidateZipUrls -notcontains $m.Value)) {
+                        $candidateZipUrls.Add($m.Value)
+                        Write-InstallLog "URL oficial de respaldo detectada: $($m.Value)"
+                    }
+                } catch {
+                    Write-InstallLog "Aviso buscando URL de respaldo EDB: $($_.Exception.Message)"
                 }
             }
         }
 
         if (-not $downloadSuccess) {
-            Update-UiStatus -Progress 30 -Message "Error al descargar PostgreSQL. Verifique su conexión a internet." -Step 2 -StepStatus "Error" -StepColor "#EF4444"
+            Update-UiStatus -Progress 30 -Message "Error al descargar PostgreSQL 16. Verifique su conexión a internet." -Step 2 -StepStatus "Error" -StepColor "#EF4444"
             Start-ResponsiveSleep -Milliseconds 2500
             Release-InstallerResources
             exit 1
         }
     }
 
-    # Detectar entorno de Windows Sandbox
-    $isSandbox = ($env:USERNAME -eq "WDAGUtilityAccount") -or (Test-Path "C:\Users\WDAGUtilityAccount")
-
-    # Verificar firma Authenticode digital, emisor EnterpriseDB y SHA-256 esperado del binario antes de ejecutarlo
+    # Verificar integridad del ZIP oficial (SHA-256 opcional + presencia de binarios oficiales)
     try {
-        $sig = Get-AuthenticodeSignature -FilePath $installerExe
-        $hashInfo = Get-FileHash -Path $installerExe -Algorithm SHA256
-        $signerSubject = if ($sig.SignerCertificate) { [string]($sig.SignerCertificate.Subject) } else { "" }
-        Write-InstallLog "Authenticode Status=$($sig.Status) | Signer=$signerSubject | SHA256=$($hashInfo.Hash)"
-
-        $sigAllowed = ($sig.Status -eq 'Valid') -or (
-            $isSandbox -and
-            $sig.SignerCertificate -and
-            ($sig.Status -notin @('HashMismatch', 'NotSigned', 'NotTrusted')) -and
-            ($signerSubject -match 'EnterpriseDB|PostgreSQL')
-        )
-        if (-not $sigAllowed) {
-            Update-UiStatus -Progress 32 -Message "Firma digital inválida en instalador PostgreSQL ($($sig.Status)). Abortado por seguridad." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
-            Start-ResponsiveSleep -Milliseconds 2500
-            Release-InstallerResources
-            exit 1
-        }
-        if ($signerSubject -notmatch 'EnterpriseDB|PostgreSQL') {
-            Update-UiStatus -Progress 32 -Message "Firmante inesperado en instalador PostgreSQL ($signerSubject). Abortado por seguridad." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
-            Start-ResponsiveSleep -Milliseconds 2500
-            Release-InstallerResources
-            exit 1
-        }
+        $hashInfo = Get-FileHash -Path $zipPath -Algorithm SHA256
+        Write-InstallLog "EDB ZIP SHA256=$($hashInfo.Hash) | Size=$((Get-Item $zipPath).Length)"
         if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256) -and $hashInfo.Hash.ToUpperInvariant() -ne $ExpectedSha256.Trim().ToUpperInvariant()) {
-            Update-UiStatus -Progress 32 -Message "Hash SHA-256 de PostgreSQL no coincide con el esperado. Abortado." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
+            Update-UiStatus -Progress 60 -Message "Hash SHA-256 de PostgreSQL no coincide con el esperado. Abortado." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
             Start-ResponsiveSleep -Milliseconds 2500
             Release-InstallerResources
             exit 1
         }
-        Update-UiStatus -Progress 62 -Message "Firma digital verificada ($($signerSubject.Split(',')[0])) | SHA256: $($hashInfo.Hash.Substring(0,12))..."
+        Update-UiStatus -Progress 62 -Message "Paquete oficial verificado (SHA256: $($hashInfo.Hash.Substring(0,12))...). Extrayendo motor..." -Step 2 -StepStatus "Extrayendo..."
     } catch {
-        Write-InstallLog "Excepcion verificando firma: $($_.Exception.Message)"
-        Update-UiStatus -Progress 32 -Message "No se pudo validar integridad digital de PostgreSQL. Abortado." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
+        Write-InstallLog "Excepcion verificando ZIP: $($_.Exception.Message)"
+        Update-UiStatus -Progress 60 -Message "No se pudo validar el archivo descargado de PostgreSQL." -Step 2 -StepStatus "Error" -StepColor "#EF4444"
         Start-ResponsiveSleep -Milliseconds 2500
+        Release-InstallerResources
+        exit 1
+    }
+
+    # Extracción selectiva rápida a C:\Program Files\PostgreSQL\16 (solo bin/, lib/, share/ — omite pgAdmin 4, StackBuilder y doc)
+    $pgInstallRoot = "C:\Program Files\PostgreSQL\16"
+    $pgBinDir = Join-Path $pgInstallRoot "bin"
+    $pgDataDir = Join-Path $pgInstallRoot "data"
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        if (!(Test-Path $pgInstallRoot)) { [void][System.IO.Directory]::CreateDirectory($pgInstallRoot) }
+        $zipObj = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            $requiredEntries = @("pgsql/bin/postgres.exe", "pgsql/bin/initdb.exe", "pgsql/bin/pg_ctl.exe", "pgsql/bin/createdb.exe")
+            foreach ($reqEntry in $requiredEntries) {
+                if ($null -eq $zipObj.GetEntry($reqEntry)) {
+                    throw "El archivo ZIP no contiene el binario requerido: $reqEntry"
+                }
+            }
+            $targetEntries = New-Object System.Collections.Generic.List[System.IO.Compression.ZipArchiveEntry]
+            foreach ($entry in $zipObj.Entries) {
+                if ($entry.FullName -match '^pgsql/(bin|lib|share)/' -and -not $entry.FullName.EndsWith('/')) {
+                    $targetEntries.Add($entry)
+                }
+            }
+            $totalFiles = [math]::Max(1, $targetEntries.Count)
+            $extractedCount = 0
+            $swExt = [System.Diagnostics.Stopwatch]::StartNew()
+            foreach ($entry in $targetEntries) {
+                $relPath = $entry.FullName.Substring(6).Replace('/', '\')
+                $dstPath = Join-Path $pgInstallRoot $relPath
+                $dstParent = Split-Path $dstPath -Parent
+                if (!(Test-Path $dstParent)) { [void][System.IO.Directory]::CreateDirectory($dstParent) }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dstPath, $true)
+                $extractedCount++
+                if (($extractedCount % 80) -eq 0 -or $extractedCount -eq $totalFiles) {
+                    $extPct = 62 + [int](($extractedCount / $totalFiles) * 10)
+                    Update-UiStatus -Progress $extPct -Message "Extrayendo motor PostgreSQL 16... ($extractedCount / $totalFiles archivos)" -Step 2 -StepStatus "Extrayendo..." -SkipLog
+                }
+            }
+            Write-InstallLog "Extraccion completada: $extractedCount archivos en $($swExt.ElapsedMilliseconds) ms -> $pgInstallRoot"
+        } finally {
+            $zipObj.Dispose()
+        }
+    } catch {
+        Write-InstallLog "Error extrayendo PostgreSQL 16 ZIP: $($_.Exception.Message)"
+        Update-UiStatus -Progress 65 -Message "Error extrayendo PostgreSQL 16: $($_.Exception.Message)" -Step 2 -StepStatus "Error" -StepColor "#EF4444"
+        Start-ResponsiveSleep -Milliseconds 3000
         Release-InstallerResources
         exit 1
     }
@@ -712,81 +755,30 @@ if ($null -eq $installedPg) {
         $effectiveDbPassword = $DbPassword
     }
 
-    Update-UiStatus -Progress 65 -Message "Instalando motor PostgreSQL 16 (sin pgAdmin, ~45 seg)..." -Step 2 -StepStatus "Instalando..."
-
-    # Nunca usar --serviceaccount LocalSystem (PostgreSQL 16 rechaza initdb bajo LocalSystem).
-    # Forzar --installer-language en y --locale C evita bloqueos de getlocales.exe/initcluster.vbs en Windows en español y Sandbox.
-    $installRuntimesFlag = if ($hasVCRuntime) { "0" } else { "1" }
-    Write-InstallLog "Ejecutando instalador EDB (isSandbox=$isSandbox, hasVCRuntime=$hasVCRuntime, install_runtimes=$installRuntimesFlag)"
-
-    $pgArgs = @(
-        "--mode", "unattended",
-        "--unattendedmodeui", "none",
-        "--installer-language", "en",
-        "--locale", "C",
-        "--superaccount", "postgres",
-        "--superpassword", $effectiveDbPassword,
-        "--serverport", "5432",
-        "--disable-components", "pgAdmin,stackbuilder",
-        "--install_runtimes", $installRuntimesFlag,
-        "--enable_acls", "1"
-    )
-
-    $argString = $pgArgs -join " "
-    $proc = Start-Process -FilePath $installerExe -ArgumentList $argString -PassThru
-    $exit1 = Wait-ProcessResponsive -Process $proc -TimeoutSeconds 180 -OnTick {
-        param($sec)
-        $pctUi = [math]::Min(74, 65 + [int]($sec / 10))
-        Update-UiStatus -Progress $pctUi -Message "Instalando servidor PostgreSQL 16... (${sec}s)" -Step 2 -StepStatus "Instalando (${sec}s)" -SkipLog
-    }
-    Write-InstallLog "Instalador EDB ExitCode=$exit1"
-
-    # Registrar las últimas líneas del log nativo de EDB si no salió con 0 ni 3010
-    if ($exit1 -ne 0 -and $exit1 -ne 3010) {
-        $edbLog = Join-Path $env:TEMP "install-postgresql.log"
-        if (Test-Path $edbLog) {
-            try {
-                $tailLines = Get-Content -Path $edbLog -Tail 12 -ErrorAction SilentlyContinue
-                foreach ($tl in $tailLines) { Write-InstallLog "EDB-LOG: $tl" }
-            } catch {}
-        }
-    }
-
-    # Verificar si los binarios de PostgreSQL 16 ya están presentes en disco (aunque initcluster.vbs haya fallado en Sandbox)
-    $pgBinDir = "C:\Program Files\PostgreSQL\16\bin"
-    if (!(Test-Path (Join-Path $pgBinDir "initdb.exe"))) {
-        $foundBin = Get-ChildItem "C:\Program Files\PostgreSQL\*\bin\initdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($foundBin) { $pgBinDir = $foundBin.DirectoryName }
-    }
+    # Inicializar cluster PostgreSQL 16 directamente con initdb.exe (~10s, cero BitRock/VBScript)
     $initdbExe = Join-Path $pgBinDir "initdb.exe"
-
-    if (!(Test-Path $initdbExe)) {
-        Update-UiStatus -Progress 70 -Message "Error instalando PostgreSQL 16 (código $exit1). Revisa %TEMP%\isaac_pg_install.log" -Step 2 -StepStatus "Error ($exit1)" -StepColor "#EF4444"
-        Start-ResponsiveSleep -Milliseconds 3000
-        Release-InstallerResources
-        exit 1
-    }
-
-    # Auto-recuperación directa sin VBScript: si initcluster.vbs falló y falta data\PG_VERSION, inicializar cluster directo con initdb.exe (~4s)
-    $pgRootDir = Split-Path $pgBinDir -Parent
-    $pgDataDir = Join-Path $pgRootDir "data"
     if (!(Test-Path (Join-Path $pgDataDir "PG_VERSION"))) {
-        Update-UiStatus -Progress 73 -Message "Inicializando cluster PostgreSQL 16 directamente..." -Step 2 -StepStatus "Inicializando..."
-        Write-InstallLog "data\PG_VERSION ausente tras EDB; ejecutando initdb.exe directo en $pgDataDir"
-        if (!(Test-Path $pgDataDir)) { New-Item -Path $pgDataDir -ItemType Directory -Force | Out-Null }
+        Update-UiStatus -Progress 73 -Message "Inicializando cluster PostgreSQL 16 (UTF-8 / scram-sha-256)..." -Step 2 -StepStatus "Inicializando..."
+        if (!(Test-Path $pgDataDir)) { [void][System.IO.Directory]::CreateDirectory($pgDataDir) }
+        & icacls.exe $pgInstallRoot /grant "*S-1-5-20:(OI)(CI)RX" "${env:USERNAME}:(OI)(CI)RX" 2>$null | Out-Null
         & icacls.exe $pgDataDir /grant "*S-1-5-20:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F" 2>$null | Out-Null
         $pwFile = Join-Path $env:TEMP ("isaac_pg_pw_" + [guid]::NewGuid().ToString("N") + ".tmp")
+        $initOutLog = Join-Path $env:TEMP "isaac_pg_initdb.log"
         try {
             $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
             [System.IO.File]::WriteAllText($pwFile, $effectiveDbPassword, $utf8NoBom)
+            & icacls.exe $pwFile /grant "${env:USERNAME}:R" 2>$null | Out-Null
             $initArgs = "-D `"$pgDataDir`" -U postgres --pwfile=`"$pwFile`" -E UTF8 --locale=C -A scram-sha-256"
-            $pInit = Start-Process -FilePath $initdbExe -ArgumentList $initArgs -WindowStyle Hidden -PassThru
+            $pInit = Start-Process -FilePath $initdbExe -ArgumentList $initArgs -WindowStyle Hidden -RedirectStandardError $initOutLog -PassThru
             $initExit = Wait-ProcessResponsive -Process $pInit -TimeoutSeconds 90 -OnTick {
                 param($sec)
                 Update-UiStatus -Progress 75 -Message "Creando cluster de datos PostgreSQL 16... (${sec}s)" -Step 2 -StepStatus "Cluster (${sec}s)" -SkipLog
             }
-            Write-InstallLog "initdb.exe directo ExitCode=$initExit"
+            Write-InstallLog "initdb.exe ExitCode=$initExit"
             if ($initExit -ne 0 -or !(Test-Path (Join-Path $pgDataDir "PG_VERSION"))) {
+                if (Test-Path $initOutLog) {
+                    Get-Content $initOutLog -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Write-InstallLog "INITDB-ERR: $_" }
+                }
                 Update-UiStatus -Progress 75 -Message "No se pudo inicializar el cluster PostgreSQL (código $initExit)." -Step 2 -StepStatus "Error ($initExit)" -StepColor "#EF4444"
                 Start-ResponsiveSleep -Milliseconds 3000
                 Release-InstallerResources
@@ -797,8 +789,13 @@ if ($null -eq $installedPg) {
         }
     }
 
+    # Limpiar ZIP temporal tras extracción e inicialización exitosas para liberar ~318 MB en disco
+    if ($downloadedZipTemp -and (Test-Path $downloadedZipTemp)) {
+        Remove-Item $downloadedZipTemp -Force -ErrorAction SilentlyContinue
+    }
+
     $installedFresh = $true
-    Update-UiStatus -Progress 78 -Message "Motor PostgreSQL 16 instalado con éxito." -Step 2 -StepStatus "Instalado" -StepColor "#34D399"
+    Update-UiStatus -Progress 78 -Message "Motor PostgreSQL 16 instalado y cluster creado con éxito." -Step 2 -StepStatus "Instalado" -StepColor "#34D399"
 } else {
     # Si los binarios ya estaban instalados de un intento previo incompleto pero falta data\PG_VERSION, inicializar cluster directo
     $existingBinDir = Split-Path $installedPg -Parent
@@ -813,7 +810,7 @@ if ($null -eq $installedPg) {
             $generatedRandomPassword = $effectiveDbPassword
         }
         Update-UiStatus -Progress 70 -Message "Completando inicialización de cluster PostgreSQL 16..." -Step 2 -StepStatus "Inicializando..."
-        if (!(Test-Path $existingDataDir)) { New-Item -Path $existingDataDir -ItemType Directory -Force | Out-Null }
+        if (!(Test-Path $existingDataDir)) { [void][System.IO.Directory]::CreateDirectory($existingDataDir) }
         & icacls.exe $existingDataDir /grant "*S-1-5-20:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F" 2>$null | Out-Null
         $pwFile = Join-Path $env:TEMP ("isaac_pg_pw_" + [guid]::NewGuid().ToString("N") + ".tmp")
         try {
@@ -896,7 +893,14 @@ if (-not $portOk -and $pgCtlExe -and (Test-Path (Join-Path $resolvedDataDir "PG_
 if ($portOk) {
     Update-UiStatus -Progress 90 -Message "Puerto 5432 en línea y listo para recibir peticiones." -Step 3 -StepStatus "Activo (5432)" -StepColor "#34D399"
 } else {
-    Update-UiStatus -Progress 90 -Message "Servicio configurado en modo automático." -Step 3 -StepStatus "Configurado" -StepColor "#34D399"
+    $pgServerLog = Join-Path $resolvedDataDir "server.log"
+    if (Test-Path $pgServerLog) {
+        Get-Content $pgServerLog -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Write-InstallLog "PG-SERVER-LOG: $_" }
+    }
+    Update-UiStatus -Progress 90 -Message "No se detectó puerto 5432 activo tras iniciar PostgreSQL." -Step 3 -StepStatus "Sin puerto" -StepColor "#EF4444"
+    Start-ResponsiveSleep -Milliseconds 2500
+    Release-InstallerResources
+    exit 1
 }
 
 # ------------------------------------------------------------------------------
@@ -911,8 +915,10 @@ if (!(Test-Path $createdb)) {
 
 if ($createdb -and (Test-Path $createdb)) {
     $env:PGPASSWORD = $effectiveDbPassword
-    & $createdb -U postgres -h 127.0.0.1 -p 5432 -E UTF8 americanpos 2>$null
+    $createDbOut = & $createdb -U postgres -h 127.0.0.1 -p 5432 -E UTF8 americanpos 2>&1
+    $createDbExit = $LASTEXITCODE
     $env:PGPASSWORD = ""
+    Write-InstallLog "createdb americanpos ExitCode=$createDbExit Out=$($createDbOut -join ' ')"
     Update-UiStatus -Progress 95 -Message "Base de datos 'americanpos' preparada con éxito." -Step 4 -StepStatus "Lista" -StepColor "#34D399"
 } else {
     Update-UiStatus -Progress 95 -Message "Cluster de datos listo para inicialización de esquemas." -Step 4 -StepStatus "Listo" -StepColor "#34D399"
@@ -937,7 +943,8 @@ try {
     netsh advfirewall firewall add rule name="Isaac POS - Express API" dir=in action=allow protocol=TCP localport=3005,5005,8080 remoteip=localsubnet profile=private 2>$null | Out-Null
 }
 
-# 2. Configurar postgresql.conf y pg_hba.conf (por defecto restringido si -LocalhostOnly, o LAN con scram-sha-256)
+# 2. Configurar postgresql.conf y pg_hba.conf en UTF-8 SIN BOM (evita errores de sintaxis en PostgreSQL)
+$utf8NoBomWriter = New-Object System.Text.UTF8Encoding($false)
 $dataDirs = @(
     "C:\Program Files\PostgreSQL\16\data",
     "C:\Program Files\PostgreSQL\17\data",
@@ -952,45 +959,71 @@ foreach ($dDir in $dataDirs) {
 
         if ($LocalhostOnly) {
             if (Test-Path $confFile) {
-                $confContent = Get-Content -Path $confFile -Raw -Encoding UTF8
+                $confContent = [System.IO.File]::ReadAllText($confFile, [System.Text.Encoding]::UTF8)
                 if ($confContent -match "listen_addresses\s*=\s*'\*'") {
                     $confContent = [regex]::Replace($confContent, "listen_addresses\s*=\s*'\*'", "listen_addresses = '127.0.0.1'")
-                    Set-Content -Path $confFile -Value $confContent -Encoding UTF8
+                    [System.IO.File]::WriteAllText($confFile, $confContent, $utf8NoBomWriter)
                     $needsRestart = $true
                 } elseif ($confContent -notmatch "(?m)^listen_addresses\s*=") {
-                    Add-Content -Path $confFile -Value "`nlisten_addresses = '127.0.0.1'`n" -Encoding UTF8
+                    $confContent = $confContent.TrimEnd() + "`nlisten_addresses = '127.0.0.1'`n"
+                    [System.IO.File]::WriteAllText($confFile, $confContent, $utf8NoBomWriter)
                     $needsRestart = $true
                 }
             }
         } else {
             # postgresql.conf -> listen_addresses = '*' únicamente cuando el nodo actúa como Hub multi-caja
             if (Test-Path $confFile) {
-                $confContent = Get-Content -Path $confFile -Raw -Encoding UTF8
-                if ($confContent -notmatch "listen_addresses\s*=\s*'\*'") {
-                    Add-Content -Path $confFile -Value "`nlisten_addresses = '*'`n" -Encoding UTF8
+                $confContent = [System.IO.File]::ReadAllText($confFile, [System.Text.Encoding]::UTF8)
+                if ($confContent -notmatch "(?m)^listen_addresses\s*=\s*'\*'") {
+                    $confContent = $confContent.TrimEnd() + "`nlisten_addresses = '*'`n"
+                    [System.IO.File]::WriteAllText($confFile, $confContent, $utf8NoBomWriter)
                     $needsRestart = $true
                 }
             }
 
             # pg_hba.conf -> permitir subredes privadas LAN con scram-sha-256
             if (Test-Path $hbaFile) {
-                $hbaContent = Get-Content -Path $hbaFile -Raw -Encoding UTF8
+                $hbaContent = [System.IO.File]::ReadAllText($hbaFile, [System.Text.Encoding]::UTF8)
                 if ($hbaContent -notmatch "192\.168\.0\.0/16") {
                     $lanRules = "`n# Isaac POS LAN Subnets`nhost    all             all             192.168.0.0/16          scram-sha-256`nhost    all             all             10.0.0.0/8              scram-sha-256`nhost    all             all             172.16.0.0/12           scram-sha-256`n"
-                    Add-Content -Path $hbaFile -Value $lanRules -Encoding UTF8
+                    [System.IO.File]::WriteAllText($hbaFile, ($hbaContent.TrimEnd() + $lanRules), $utf8NoBomWriter)
                     $needsRestart = $true
                 }
             }
         }
 
-        if ($needsRestart -and $activeService) {
-            Restart-Service -Name $activeService -Force -ErrorAction SilentlyContinue
+        if ($needsRestart) {
+            $svcObj = if ($activeService) { Get-Service -Name $activeService -ErrorAction SilentlyContinue } else { $null }
+            if ($svcObj -and $svcObj.Status -eq 'Running') {
+                Write-InstallLog "Reiniciando servicio Windows '$activeService' para aplicar configuración LAN..."
+                Restart-Service -Name $activeService -Force -ErrorAction SilentlyContinue
+            } elseif ($pgCtlExe -and (Test-Path $pgCtlExe)) {
+                Write-InstallLog "Reiniciando motor PostgreSQL vía pg_ctl restart (modo proceso directo)..."
+                $pgLogFile = Join-Path $dDir "server.log"
+                $pRestart = Start-Process -FilePath $pgCtlExe -ArgumentList "restart -D `"$dDir`" -l `"$pgLogFile`" -w -t 20" -WindowStyle Hidden -PassThru
+                $restartExit = Wait-ProcessResponsive -Process $pRestart -TimeoutSeconds 25
+                Write-InstallLog "pg_ctl restart ExitCode=$restartExit"
+            }
+
+            # Confirmar que el puerto 5432 siga respondiendo tras el reinicio
+            $postRestartOk = $false
+            for ($r = 1; $r -le 10; $r++) {
+                $postRestartOk = Test-LocalTcpPortFast -HostName "127.0.0.1" -Port 5432 -TimeoutMs 400
+                if ($postRestartOk) { break }
+                Start-ResponsiveSleep -Milliseconds 300
+            }
+            if (-not $postRestartOk -and $pgCtlExe -and (Test-Path $pgCtlExe)) {
+                Write-InstallLog "Puerto 5432 inactivo tras reinicio; levantando respaldo con pg_ctl start..."
+                $pgLogFile = Join-Path $dDir "server.log"
+                $pRecover = Start-Process -FilePath $pgCtlExe -ArgumentList "start -D `"$dDir`" -l `"$pgLogFile`" -w -t 20" -WindowStyle Hidden -PassThru
+                $null = Wait-ProcessResponsive -Process $pRecover -TimeoutSeconds 25
+            }
         }
         break
     }
 }
 
-# 3. Escribir configuración inicial de servidor en %AppData%\isaac-pos\db-config.json (cifrado con DPAPI en 1er arranque por DbConfigManager)
+# 3. Escribir configuración inicial de servidor en %AppData%\isaac-pos\db-config.json (UTF-8 SIN BOM; cifrado con DPAPI en 1er arranque por DbConfigManager)
 try {
     $appDataTarget = Join-Path $env:APPDATA "isaac-pos"
     if (!(Test-Path $appDataTarget)) { New-Item -Path $appDataTarget -ItemType Directory -Force 2>$null | Out-Null }
@@ -1005,7 +1038,8 @@ try {
             user = "postgres"
             password = $effectiveDbPassword
         }
-        $serverConfigObj | ConvertTo-Json | Set-Content -Path $cfgJsonPath -Encoding UTF8 2>$null
+        $cfgJsonText = $serverConfigObj | ConvertTo-Json
+        [System.IO.File]::WriteAllText($cfgJsonPath, $cfgJsonText, $utf8NoBomWriter)
         & icacls.exe $cfgJsonPath /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "${env:USERNAME}:F" 2>$null | Out-Null
         Write-InstallLog "db-config.json escrito en $cfgJsonPath (installedFresh=$installedFresh)"
     }
