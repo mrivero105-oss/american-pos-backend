@@ -38,13 +38,13 @@
   run_server_setup:
     DetailPrint "Configurando e instalando motor PostgreSQL 16..."
     
-    ; Localizar y ejecutar instalar_postgresql.ps1
+    ; Localizar y ejecutar instalar_postgresql.ps1 pasando la ruta exacta de AppData del usuario
     ${if} ${FileExists} "$INSTDIR\resources\scripts\instalar_postgresql.ps1"
-      nsExec::Exec 'powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\scripts\instalar_postgresql.ps1"'
+      nsExec::Exec 'powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\scripts\instalar_postgresql.ps1" -UserDataDir "$APPDATA\isaac-pos"'
     ${elseIf} ${FileExists} "$INSTDIR\resources\app.asar.unpacked\scripts\instalar_postgresql.ps1"
-      nsExec::Exec 'powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\app.asar.unpacked\scripts\instalar_postgresql.ps1"'
+      nsExec::Exec 'powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\app.asar.unpacked\scripts\instalar_postgresql.ps1" -UserDataDir "$APPDATA\isaac-pos"'
     ${elseIf} ${FileExists} "$INSTDIR\scripts\instalar_postgresql.ps1"
-      nsExec::Exec 'powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\scripts\instalar_postgresql.ps1"'
+      nsExec::Exec 'powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\scripts\instalar_postgresql.ps1" -UserDataDir "$APPDATA\isaac-pos"'
     ${endIf}
 
     ; Reglas de Firewall para Servidor Principal restringidas a subred local privada (Puertos 3005 y 5432)

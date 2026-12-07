@@ -6,25 +6,28 @@ const fs = require('fs');
 const recentVerifiedHosts = new Map(); // "host:port" -> timestamp ms
 const VERIFY_CACHE_TTL_MS = 15000;
 let activeInstallPromise = null;
+let activeStartPromise = null;
 let freshlyInstalledInSession = false;
 
 function escapePsSingleQuoted(str) {
     return String(str || '').replace(/'/g, "''");
 }
 
-function buildEncodedPowerShellLaunchCommand(scriptPath, { sourceDir = '' } = {}) {
+function buildEncodedPowerShellLaunchCommand(scriptPath, { sourceDir = '', userDataDir = '' } = {}) {
     const safeScript = escapePsSingleQuoted(scriptPath);
     const safeSource = escapePsSingleQuoted(sourceDir);
+    const safeUserData = escapePsSingleQuoted(userDataDir);
     const lines = [
         `$ErrorActionPreference = 'Stop'`,
         `$sp = '${safeScript}'`,
         `$argString = '-STA -NoProfile -ExecutionPolicy Bypass -File "' + $sp + '"'`,
         safeSource ? `$src = '${safeSource}'; $argString += ' -SourceDir "' + $src + '"'` : '',
+        safeUserData ? `$udd = '${safeUserData}'; $argString += ' -UserDataDir "' + $udd + '"'` : '',
         `$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`,
         `if ($isAdmin) {`,
-        `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argString -Wait -PassThru`,
+        `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argString -WindowStyle Hidden -Wait -PassThru`,
         `} else {`,
-        `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argString -Verb RunAs -Wait -PassThru`,
+        `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argString -Verb RunAs -WindowStyle Hidden -Wait -PassThru`,
         `}`,
         `if ($null -eq $p) { exit 1 }`,
         `exit $p.ExitCode`
@@ -257,6 +260,29 @@ function cleanStalePid(dataDir, opts = {}) {
  * @returns {Promise<boolean>}
  */
 async function ensurePostgresRunning(maxWaitSeconds = 25) {
+    if (activeStartPromise) {
+        return await activeStartPromise;
+    }
+    activeStartPromise = ensurePostgresRunningInternal(maxWaitSeconds).finally(() => {
+        activeStartPromise = null;
+    });
+    return await activeStartPromise;
+}
+
+function queryWindowsServiceState(serviceName) {
+    return new Promise((resolve) => {
+        exec(`sc.exe query "${serviceName}"`, { windowsHide: true, timeout: 2500 }, (err, stdout) => {
+            if (err && !stdout) return resolve('MISSING');
+            const out = String(stdout || '').toUpperCase();
+            if (out.includes('RUNNING')) return resolve('RUNNING');
+            if (out.includes('START_PENDING')) return resolve('START_PENDING');
+            if (out.includes('STOPPED')) return resolve('STOPPED');
+            return resolve('UNKNOWN');
+        });
+    });
+}
+
+async function ensurePostgresRunningInternal(maxWaitSeconds = 25) {
     let dbConfig = null;
     try {
         const DbConfigManager = require('../config/dbConfigManager');
@@ -352,7 +378,19 @@ async function ensurePostgresRunning(maxWaitSeconds = 25) {
                 }
 
                 const sourceDir = path.dirname(runScript);
-                const result = await runElevatedPowerShellScript(runScript, { sourceDir });
+                let targetUserDataDir = process.env.USER_DATA_PATH || '';
+                if (!targetUserDataDir) {
+                    try {
+                        const { app } = require('electron');
+                        if (app && typeof app.getPath === 'function') {
+                            targetUserDataDir = app.getPath('userData');
+                        }
+                    } catch (_) {}
+                }
+                const result = await runElevatedPowerShellScript(runScript, {
+                    sourceDir,
+                    userDataDir: targetUserDataDir
+                });
                 if (result.exitCode !== 0) {
                     const rawDetail = String(result.stderr || result.stdout || '').trim();
                     const cleanStderr = rawDetail.startsWith('#< CLIXML') ? '' : rawDetail.slice(0, 350);
@@ -407,56 +445,80 @@ async function ensurePostgresRunning(maxWaitSeconds = 25) {
         cleanStalePid(dataDir);
     }
 
-    // MÉTODO 1: Iniciar Servicio Nativo de Windows (Máxima estabilidad)
+    // MÉTODO 1: Iniciar Servicio Nativo de Windows (solo si existe; no quemar 25s si falló inmediatamente como en Windows Sandbox)
     const knownServices = ['postgresql-x64-16', 'postgresql-x64-17', 'postgresql-x64-15', 'postgresql-x64-14', 'postgresql'];
+    let detectedService = null;
     for (const sName of knownServices) {
-        try {
-            exec(`sc.exe config ${sName} start= auto`, { windowsHide: true }, () => {});
-            exec(`net start ${sName}`, { windowsHide: true }, () => {});
-            exec(`sc.exe start ${sName}`, { windowsHide: true }, () => {});
-        } catch (e) {}
-    }
-
-    // Esperar activamente a que el Servicio de Windows responda en el puerto
-    const startTime = Date.now();
-    const serviceWaitLimitMs = Math.max(maxWaitSeconds * 1000, 25000);
-    while (Date.now() - startTime < serviceWaitLimitMs) {
-        await new Promise(r => setTimeout(r, 600));
-        if (await isPortOpen(host, port, 500)) {
-            recentVerifiedHosts.set(cacheKey, Date.now());
-            const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-            console.log(`[PostgreSQL Launcher] ✅ PostgreSQL iniciado mediante Servicio de Windows en ${host}:${port} (${elapsed}s).`);
-            return true;
+        const state = await queryWindowsServiceState(sName);
+        if (state !== 'MISSING') {
+            detectedService = sName;
+            break;
         }
     }
 
-    // MÉTODO 2: Iniciar mediante pg_ctl oficial si el servicio de Windows no respondió
-    const pgCtl = findPgCtlExecutable();
-    if (pgCtl && dataDir) {
-        cleanStalePid(dataDir);
+    if (detectedService) {
         try {
-            const logDir = path.join(dataDir, 'log');
+            exec(`sc.exe config ${detectedService} start= auto`, { windowsHide: true }, () => {});
+            exec(`net start ${detectedService}`, { windowsHide: true }, () => {});
+            exec(`sc.exe start ${detectedService}`, { windowsHide: true }, () => {});
+        } catch (e) {}
+
+        // Esperar activamente a que el Servicio de Windows responda en el puerto; salir temprano si quedó STOPPED tras 3s
+        const startTime = Date.now();
+        const serviceWaitLimitMs = Math.max(maxWaitSeconds * 1000, 15000);
+        while (Date.now() - startTime < serviceWaitLimitMs) {
+            await new Promise(r => setTimeout(r, 500));
+            if (await isPortOpen(host, port, 400)) {
+                recentVerifiedHosts.set(cacheKey, Date.now());
+                const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+                console.log(`[PostgreSQL Launcher] ✅ PostgreSQL iniciado mediante Servicio de Windows en ${host}:${port} (${elapsed}s).`);
+                return true;
+            }
+            if ((Date.now() - startTime) >= 3000) {
+                const currentState = await queryWindowsServiceState(detectedService);
+                if (currentState === 'STOPPED' || currentState === 'MISSING') {
+                    console.log(`[PostgreSQL Launcher] ℹ️ Servicio ${detectedService} en estado ${currentState}; pasando a arranque directo oculto...`);
+                    break;
+                }
+            }
+        }
+    }
+
+    // MÉTODO 2: Iniciar postgres.exe DIRECTAMENTE oculto (evita pg_ctl.exe que invoca cmd.exe /c y abre una consola negra visible en Windows)
+    const effectivePgExe = pgExe || findPostgresExecutable();
+    const effectiveDataDir = dataDir || findPostgresDataDir();
+    if (effectivePgExe && effectiveDataDir) {
+        cleanStalePid(effectiveDataDir);
+        let logFd = null;
+        try {
+            const logDir = path.join(effectiveDataDir, 'log');
             if (!fs.existsSync(logDir)) {
                 try { fs.mkdirSync(logDir, { recursive: true }); } catch (e) {}
             }
             const logFile = path.join(logDir, 'server.log');
-            const pgChild = spawn(pgCtl, ['start', '-D', dataDir, '-l', logFile, '-w', '-t', '15'], {
+            logFd = fs.openSync(logFile, 'a');
+            const pgChild = spawn(effectivePgExe, ['-D', effectiveDataDir], {
+                cwd: path.dirname(effectivePgExe),
                 detached: true,
-                stdio: 'ignore',
+                stdio: ['ignore', logFd, logFd],
                 windowsHide: true
             });
             pgChild.unref();
+            try { fs.closeSync(logFd); logFd = null; } catch (_) {}
 
-            for (let i = 0; i < 15; i++) {
-                await new Promise(r => setTimeout(r, 1000));
-                if (await isPortOpen(host, port, 500)) {
+            for (let i = 0; i < 20; i++) {
+                await new Promise(r => setTimeout(r, 500));
+                if (await isPortOpen(host, port, 400)) {
                     recentVerifiedHosts.set(cacheKey, Date.now());
-                    console.log(`[PostgreSQL Launcher] ✅ PostgreSQL iniciado mediante pg_ctl en ${host}:${port}.`);
+                    console.log(`[PostgreSQL Launcher] ✅ PostgreSQL iniciado directamente en modo oculto en ${host}:${port}.`);
                     return true;
                 }
             }
         } catch (e) {
-            console.warn('[PostgreSQL Launcher] Aviso ejecutando pg_ctl:', e.message);
+            if (logFd !== null) {
+                try { fs.closeSync(logFd); } catch (_) {}
+            }
+            console.warn('[PostgreSQL Launcher] Aviso ejecutando postgres.exe directo:', e.message);
         }
     }
 

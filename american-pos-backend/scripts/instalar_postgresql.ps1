@@ -2,6 +2,7 @@
     [string]$SourceDir = "",
     [string]$DbPassword = "",
     [string]$ExpectedSha256 = "",
+    [string]$UserDataDir = "",
     [switch]$LocalhostOnly,
     [switch]$NoGui
 )
@@ -32,12 +33,14 @@ if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     if (-not [string]::IsNullOrWhiteSpace($DbPassword)) {
         $env:ISAAC_PG_BOOTSTRAP_PWD = $DbPassword
     }
+    $resolvedUserDataForElev = if (-not [string]::IsNullOrWhiteSpace($UserDataDir)) { $UserDataDir } else { Join-Path $env:APPDATA "isaac-pos" }
     $argList = "-STA -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     if ($SourceDir) { $argList += " -SourceDir `"$SourceDir`"" }
+    if ($resolvedUserDataForElev) { $argList += " -UserDataDir `"$resolvedUserDataForElev`"" }
     if ($LocalhostOnly) { $argList += " -LocalhostOnly" }
     if ($NoGui) { $argList += " -NoGui" }
     try {
-        $pElev = Start-Process powershell.exe -ArgumentList $argList -Verb RunAs -Wait -PassThru
+        $pElev = Start-Process powershell.exe -ArgumentList $argList -Verb RunAs -WindowStyle Hidden -Wait -PassThru
         exit $(if ($pElev) { $pElev.ExitCode } else { 1 })
     } catch {
         Write-InstallLog "Elevacion UAC cancelada o fallida: $($_.Exception.Message)"
@@ -760,6 +763,10 @@ if ($null -eq $installedPg) {
     if (!(Test-Path (Join-Path $pgDataDir "PG_VERSION"))) {
         Update-UiStatus -Progress 73 -Message "Inicializando cluster PostgreSQL 16 (UTF-8 / scram-sha-256)..." -Step 2 -StepStatus "Inicializando..."
         if (!(Test-Path $pgDataDir)) { [void][System.IO.Directory]::CreateDirectory($pgDataDir) }
+        $pgParentRoot = Split-Path $pgInstallRoot -Parent
+        if (Test-Path $pgParentRoot) {
+            & icacls.exe $pgParentRoot /grant "*S-1-5-20:(OI)(CI)RX" "${env:USERNAME}:(OI)(CI)RX" 2>$null | Out-Null
+        }
         & icacls.exe $pgInstallRoot /grant "*S-1-5-20:(OI)(CI)RX" "${env:USERNAME}:(OI)(CI)RX" 2>$null | Out-Null
         & icacls.exe $pgDataDir /grant "*S-1-5-20:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F" 2>$null | Out-Null
         $pwFile = Join-Path $env:TEMP ("isaac_pg_pw_" + [guid]::NewGuid().ToString("N") + ".tmp")
@@ -827,6 +834,139 @@ if ($null -eq $installedPg) {
     Update-UiStatus -Progress 78 -Message "PostgreSQL ya se encuentra presente y listo en el equipo." -Step 2 -StepStatus "Presente" -StepColor "#34D399"
 }
 
+# Helper: lanzar postgres.exe 100% oculto y desacoplado sin heredar handles (evita ventana cmd.exe de pg_ctl y evita bloqueo de nsExec::Exec)
+function Start-PostgresDirectHidden {
+    param(
+        [Parameter(Mandatory = $true)][string]$PostgresExe,
+        [Parameter(Mandatory = $true)][string]$DataDir
+    )
+    if (-not ("IsaacPgDetachedLauncher" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class IsaacPgDetachedLauncher {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct STARTUPINFO {
+        public int cb;
+        public string lpReserved;
+        public string lpDesktop;
+        public string lpTitle;
+        public int dwX;
+        public int dwY;
+        public int dwXSize;
+        public int dwYSize;
+        public int dwXCountChars;
+        public int dwYCountChars;
+        public int dwFillAttribute;
+        public int dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_INFORMATION {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public int dwProcessId;
+        public int dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CreateProcessW(
+        string lpApplicationName,
+        string lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string lpCurrentDirectory,
+        ref STARTUPINFO lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    public static int LaunchHiddenDetached(string exePath, string arguments, string workDir) {
+        STARTUPINFO si = new STARTUPINFO();
+        si.cb = Marshal.SizeOf(si);
+        si.dwFlags = 0x00000001; // STARTF_USESHOWWINDOW
+        si.wShowWindow = 0;      // SW_HIDE
+        PROCESS_INFORMATION pi;
+        string cmdLine = "\"" + exePath + "\" " + arguments;
+        uint flags = 0x08000000 | 0x00000200; // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        bool ok = CreateProcessW(exePath, cmdLine, IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, workDir, ref si, out pi);
+        if (!ok) {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+        int pid = pi.dwProcessId;
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        return pid;
+    }
+}
+"@
+    }
+    $binWorkDir = Split-Path $PostgresExe -Parent
+    return [IsaacPgDetachedLauncher]::LaunchHiddenDetached($PostgresExe, "-D `"$DataDir`"", $binWorkDir)
+}
+
+# Helper: configurar postgresql.conf y pg_hba.conf en UTF-8 SIN BOM ANTES del primer arranque (evita reinicio extra y BOM)
+$utf8NoBomWriter = New-Object System.Text.UTF8Encoding($false)
+function Configure-PostgresClusterFiles {
+    param(
+        [string]$DataDir,
+        [bool]$RestrictLocalhostOnly
+    )
+    $changed = $false
+    if (-not (Test-Path $DataDir)) { return $false }
+    $confFile = Join-Path $DataDir "postgresql.conf"
+    $hbaFile = Join-Path $DataDir "pg_hba.conf"
+
+    if (Test-Path $confFile) {
+        $confContent = [System.IO.File]::ReadAllText($confFile, [System.Text.Encoding]::UTF8)
+        $origConf = $confContent
+
+        if ($RestrictLocalhostOnly) {
+            if ($confContent -match "(?m)^listen_addresses\s*=\s*'\*'") {
+                $confContent = [regex]::Replace($confContent, "(?m)^listen_addresses\s*=\s*'\*'", "listen_addresses = '127.0.0.1'")
+            } elseif ($confContent -notmatch "(?m)^listen_addresses\s*=") {
+                $confContent = $confContent.TrimEnd() + "`nlisten_addresses = '127.0.0.1'`n"
+            }
+        } else {
+            if ($confContent -notmatch "(?m)^listen_addresses\s*=\s*'\*'") {
+                $confContent = $confContent.TrimEnd() + "`nlisten_addresses = '*'`n"
+            }
+        }
+
+        if ($confContent -notmatch "(?m)^logging_collector\s*=\s*on") {
+            $confContent = $confContent.TrimEnd() + "`nlogging_collector = on`nlog_directory = 'log'`nlog_filename = 'postgresql.log'`n"
+        }
+
+        if ($confContent -ne $origConf) {
+            [System.IO.File]::WriteAllText($confFile, $confContent, $utf8NoBomWriter)
+            $changed = $true
+        }
+    }
+
+    if (-not $RestrictLocalhostOnly -and (Test-Path $hbaFile)) {
+        $hbaContent = [System.IO.File]::ReadAllText($hbaFile, [System.Text.Encoding]::UTF8)
+        if ($hbaContent -notmatch "192\.168\.0\.0/16") {
+            $lanRules = "`n# Isaac POS LAN Subnets`nhost    all             all             192.168.0.0/16          scram-sha-256`nhost    all             all             10.0.0.0/8              scram-sha-256`nhost    all             all             172.16.0.0/12           scram-sha-256`n"
+            [System.IO.File]::WriteAllText($hbaFile, ($hbaContent.TrimEnd() + $lanRules), $utf8NoBomWriter)
+            $changed = $true
+        }
+    }
+
+    return $changed
+}
+
 # ------------------------------------------------------------------------------
 # PASO 3: CONFIGURAR SERVICIO DE WINDOWS Y VERIFICAR PUERTO 5432
 # ------------------------------------------------------------------------------
@@ -847,7 +987,15 @@ $pgCtlExe = "C:\Program Files\PostgreSQL\16\bin\pg_ctl.exe"
 if (!(Test-Path $pgCtlExe)) {
     $pgCtlExe = Get-ChildItem "C:\Program Files\PostgreSQL\*\bin\pg_ctl.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
 }
+$pgServerExe = if ($pgCtlExe) { Join-Path (Split-Path $pgCtlExe -Parent) "postgres.exe" } else { "C:\Program Files\PostgreSQL\16\bin\postgres.exe" }
 $resolvedDataDir = if ($pgCtlExe) { Join-Path (Split-Path (Split-Path $pgCtlExe -Parent) -Parent) "data" } else { "C:\Program Files\PostgreSQL\16\data" }
+
+# Aplicar postgresql.conf y pg_hba.conf ANTES del primer arranque (así arranca una sola vez ya listo para LAN)
+$configChangedBeforeStart = $false
+if (Test-Path (Join-Path $resolvedDataDir "PG_VERSION")) {
+    $configChangedBeforeStart = Configure-PostgresClusterFiles -DataDir $resolvedDataDir -RestrictLocalhostOnly ([bool]$LocalhostOnly)
+    Write-InstallLog "Configuracion pre-arranque aplicada en $resolvedDataDir (changed=$configChangedBeforeStart, localhostOnly=$([bool]$LocalhostOnly))"
+}
 
 if (-not $activeService -and $pgCtlExe -and (Test-Path (Join-Path $resolvedDataDir "PG_VERSION"))) {
     Write-InstallLog "Servicio postgresql-x64-16 no encontrado; registrando con pg_ctl register..."
@@ -857,45 +1005,68 @@ if (-not $activeService -and $pgCtlExe -and (Test-Path (Join-Path $resolvedDataD
     }
 }
 
+$portAlreadyUp = Test-LocalTcpPortFast -HostName "127.0.0.1" -Port 5432 -TimeoutMs 400
 if ($activeService) {
     # Inicio automático y autorecuperación
     sc.exe config $activeService start= auto 2>$null | Out-Null
     sc.exe failure $activeService reset= 86400 actions= restart/5000/restart/10000/restart/20000 2>$null | Out-Null
-    net start $activeService 2>$null | Out-Null
-    sc.exe start $activeService 2>$null | Out-Null
+    if ($portAlreadyUp -and $configChangedBeforeStart) {
+        $svcCheck = Get-Service -Name $activeService -ErrorAction SilentlyContinue
+        if ($svcCheck -and $svcCheck.Status -eq 'Running') {
+            Restart-Service -Name $activeService -Force -ErrorAction SilentlyContinue
+        }
+    } elseif (-not $portAlreadyUp) {
+        $netStartOut = & net start $activeService 2>&1
+        Write-InstallLog "net start $activeService ExitCode=$LASTEXITCODE Out=$($netStartOut -join ' ')"
+        if ($LASTEXITCODE -ne 0) {
+            sc.exe start $activeService 2>$null | Out-Null
+        }
+    }
 }
 
 # Comprobar disponibilidad de puerto 5432 usando TcpClient rápido (<400ms por intento, UI siempre viva)
 Update-UiStatus -Progress 85 -Message "Esperando disponibilidad en puerto de datos 5432..." -Step 3 -StepStatus "Verificando..."
 
 $portOk = $false
-for ($i = 1; $i -le 12; $i++) {
+for ($i = 1; $i -le 10; $i++) {
     $portOk = Test-LocalTcpPortFast -HostName "127.0.0.1" -Port 5432 -TimeoutMs 400
     if ($portOk) { break }
-    Start-ResponsiveSleep -Milliseconds 400
+    # Si el servicio ya quedó detenido (falló en Sandbox), no perder tiempo esperando los 10 ciclos
+    if ($i -ge 3 -and $activeService) {
+        $svcNow = Get-Service -Name $activeService -ErrorAction SilentlyContinue
+        if ($svcNow -and $svcNow.Status -eq 'Stopped') { break }
+    }
+    Start-ResponsiveSleep -Milliseconds 350
 }
 
-# Fallback directo con pg_ctl start si el servicio SCM no arrancó (ej. restricciones de NetworkService en Windows Sandbox)
-if (-not $portOk -and $pgCtlExe -and (Test-Path (Join-Path $resolvedDataDir "PG_VERSION"))) {
-    Write-InstallLog "Puerto 5432 inactivo tras servicio Windows; iniciando PostgreSQL directamente con pg_ctl start..."
-    Update-UiStatus -Progress 87 -Message "Iniciando motor PostgreSQL 16 directamente..." -Step 3 -StepStatus "Iniciando..."
-    $pgLogFile = Join-Path $resolvedDataDir "server.log"
-    $pCtl = Start-Process -FilePath $pgCtlExe -ArgumentList "start -D `"$resolvedDataDir`" -l `"$pgLogFile`" -w -t 20" -WindowStyle Hidden -PassThru
-    $ctlExit = Wait-ProcessResponsive -Process $pCtl -TimeoutSeconds 30
-    Write-InstallLog "pg_ctl start ExitCode=$ctlExit"
-    for ($j = 1; $j -le 10; $j++) {
+# Fallback directo 100% INVISIBLE con postgres.exe vía CreateProcessW (sin pg_ctl start -> CERO ventanas cmd.exe y CERO herencia de pipes NSIS)
+if (-not $portOk -and $pgServerExe -and (Test-Path $pgServerExe) -and (Test-Path (Join-Path $resolvedDataDir "PG_VERSION"))) {
+    Write-InstallLog "Puerto 5432 inactivo tras servicio Windows; iniciando postgres.exe directamente en modo oculto desacoplado..."
+    Update-UiStatus -Progress 87 -Message "Iniciando motor PostgreSQL 16 en segundo plano..." -Step 3 -StepStatus "Iniciando..."
+    try {
+        $directPid = Start-PostgresDirectHidden -PostgresExe $pgServerExe -DataDir $resolvedDataDir
+        Write-InstallLog "postgres.exe lanzado oculto/desacoplado con PID=$directPid"
+    } catch {
+        Write-InstallLog "Error lanzando postgres.exe directo: $($_.Exception.Message)"
+    }
+    for ($j = 1; $j -le 20; $j++) {
         $portOk = Test-LocalTcpPortFast -HostName "127.0.0.1" -Port 5432 -TimeoutMs 400
         if ($portOk) { break }
-        Start-ResponsiveSleep -Milliseconds 400
+        Start-ResponsiveSleep -Milliseconds 350
     }
 }
 
 if ($portOk) {
     Update-UiStatus -Progress 90 -Message "Puerto 5432 en línea y listo para recibir peticiones." -Step 3 -StepStatus "Activo (5432)" -StepColor "#34D399"
 } else {
-    $pgServerLog = Join-Path $resolvedDataDir "server.log"
-    if (Test-Path $pgServerLog) {
-        Get-Content $pgServerLog -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Write-InstallLog "PG-SERVER-LOG: $_" }
+    $pgLogCandidates = @(
+        (Join-Path $resolvedDataDir "log\postgresql.log"),
+        (Join-Path $resolvedDataDir "server.log")
+    )
+    foreach ($pgServerLog in $pgLogCandidates) {
+        if (Test-Path $pgServerLog) {
+            Get-Content $pgServerLog -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Write-InstallLog "PG-SERVER-LOG: $_" }
+        }
     }
     Update-UiStatus -Progress 90 -Message "No se detectó puerto 5432 activo tras iniciar PostgreSQL." -Step 3 -StepStatus "Sin puerto" -StepColor "#EF4444"
     Start-ResponsiveSleep -Milliseconds 2500
@@ -925,7 +1096,7 @@ if ($createdb -and (Test-Path $createdb)) {
 }
 
 # ------------------------------------------------------------------------------
-# PASO 5: CONFIGURAR ACCESO DE RED LOCAL (LAN) Y FIREWALL DE WINDOWS
+# PASO 5: CONFIGURAR ACCESO DE RED LOCAL (LAN), FIREWALL Y CREDENCIAL INICIAL
 # ------------------------------------------------------------------------------
 Update-UiStatus -Progress 96 -Message "Habilitando puertos en Firewall de Windows (perfil Privado)..."
 
@@ -943,89 +1114,40 @@ try {
     netsh advfirewall firewall add rule name="Isaac POS - Express API" dir=in action=allow protocol=TCP localport=3005,5005,8080 remoteip=localsubnet profile=private 2>$null | Out-Null
 }
 
-# 2. Configurar postgresql.conf y pg_hba.conf en UTF-8 SIN BOM (evita errores de sintaxis en PostgreSQL)
-$utf8NoBomWriter = New-Object System.Text.UTF8Encoding($false)
+# 2. Asegurar configuración LAN también en instalaciones preexistentes si no se aplicó antes
 $dataDirs = @(
+    $resolvedDataDir,
     "C:\Program Files\PostgreSQL\16\data",
     "C:\Program Files\PostgreSQL\17\data",
     "C:\Program Files\PostgreSQL\15\data"
-)
+) | Select-Object -Unique
 
 foreach ($dDir in $dataDirs) {
-    if (Test-Path $dDir) {
-        $confFile = Join-Path $dDir "postgresql.conf"
-        $hbaFile = Join-Path $dDir "pg_hba.conf"
-        $needsRestart = $false
-
-        if ($LocalhostOnly) {
-            if (Test-Path $confFile) {
-                $confContent = [System.IO.File]::ReadAllText($confFile, [System.Text.Encoding]::UTF8)
-                if ($confContent -match "listen_addresses\s*=\s*'\*'") {
-                    $confContent = [regex]::Replace($confContent, "listen_addresses\s*=\s*'\*'", "listen_addresses = '127.0.0.1'")
-                    [System.IO.File]::WriteAllText($confFile, $confContent, $utf8NoBomWriter)
-                    $needsRestart = $true
-                } elseif ($confContent -notmatch "(?m)^listen_addresses\s*=") {
-                    $confContent = $confContent.TrimEnd() + "`nlisten_addresses = '127.0.0.1'`n"
-                    [System.IO.File]::WriteAllText($confFile, $confContent, $utf8NoBomWriter)
-                    $needsRestart = $true
-                }
-            }
-        } else {
-            # postgresql.conf -> listen_addresses = '*' únicamente cuando el nodo actúa como Hub multi-caja
-            if (Test-Path $confFile) {
-                $confContent = [System.IO.File]::ReadAllText($confFile, [System.Text.Encoding]::UTF8)
-                if ($confContent -notmatch "(?m)^listen_addresses\s*=\s*'\*'") {
-                    $confContent = $confContent.TrimEnd() + "`nlisten_addresses = '*'`n"
-                    [System.IO.File]::WriteAllText($confFile, $confContent, $utf8NoBomWriter)
-                    $needsRestart = $true
-                }
-            }
-
-            # pg_hba.conf -> permitir subredes privadas LAN con scram-sha-256
-            if (Test-Path $hbaFile) {
-                $hbaContent = [System.IO.File]::ReadAllText($hbaFile, [System.Text.Encoding]::UTF8)
-                if ($hbaContent -notmatch "192\.168\.0\.0/16") {
-                    $lanRules = "`n# Isaac POS LAN Subnets`nhost    all             all             192.168.0.0/16          scram-sha-256`nhost    all             all             10.0.0.0/8              scram-sha-256`nhost    all             all             172.16.0.0/12           scram-sha-256`n"
-                    [System.IO.File]::WriteAllText($hbaFile, ($hbaContent.TrimEnd() + $lanRules), $utf8NoBomWriter)
-                    $needsRestart = $true
-                }
-            }
-        }
-
-        if ($needsRestart) {
+    if ($dDir -and (Test-Path (Join-Path $dDir "PG_VERSION"))) {
+        $needsLateRestart = Configure-PostgresClusterFiles -DataDir $dDir -RestrictLocalhostOnly ([bool]$LocalhostOnly)
+        if ($needsLateRestart) {
             $svcObj = if ($activeService) { Get-Service -Name $activeService -ErrorAction SilentlyContinue } else { $null }
             if ($svcObj -and $svcObj.Status -eq 'Running') {
                 Write-InstallLog "Reiniciando servicio Windows '$activeService' para aplicar configuración LAN..."
                 Restart-Service -Name $activeService -Force -ErrorAction SilentlyContinue
-            } elseif ($pgCtlExe -and (Test-Path $pgCtlExe)) {
-                Write-InstallLog "Reiniciando motor PostgreSQL vía pg_ctl restart (modo proceso directo)..."
-                $pgLogFile = Join-Path $dDir "server.log"
-                $pRestart = Start-Process -FilePath $pgCtlExe -ArgumentList "restart -D `"$dDir`" -l `"$pgLogFile`" -w -t 20" -WindowStyle Hidden -PassThru
-                $restartExit = Wait-ProcessResponsive -Process $pRestart -TimeoutSeconds 25
-                Write-InstallLog "pg_ctl restart ExitCode=$restartExit"
-            }
-
-            # Confirmar que el puerto 5432 siga respondiendo tras el reinicio
-            $postRestartOk = $false
-            for ($r = 1; $r -le 10; $r++) {
-                $postRestartOk = Test-LocalTcpPortFast -HostName "127.0.0.1" -Port 5432 -TimeoutMs 400
-                if ($postRestartOk) { break }
+            } elseif ($pgCtlExe -and (Test-Path $pgCtlExe) -and $pgServerExe -and (Test-Path $pgServerExe)) {
+                Write-InstallLog "Recargando motor PostgreSQL en modo oculto (pg_ctl stop + Start-PostgresDirectHidden)..."
+                & $pgCtlExe stop -D "$dDir" -m fast -w -t 15 2>$null | Out-Null
                 Start-ResponsiveSleep -Milliseconds 300
+                $null = Start-PostgresDirectHidden -PostgresExe $pgServerExe -DataDir $dDir
             }
-            if (-not $postRestartOk -and $pgCtlExe -and (Test-Path $pgCtlExe)) {
-                Write-InstallLog "Puerto 5432 inactivo tras reinicio; levantando respaldo con pg_ctl start..."
-                $pgLogFile = Join-Path $dDir "server.log"
-                $pRecover = Start-Process -FilePath $pgCtlExe -ArgumentList "start -D `"$dDir`" -l `"$pgLogFile`" -w -t 20" -WindowStyle Hidden -PassThru
-                $null = Wait-ProcessResponsive -Process $pRecover -TimeoutSeconds 25
+            for ($r = 1; $r -le 12; $r++) {
+                if (Test-LocalTcpPortFast -HostName "127.0.0.1" -Port 5432 -TimeoutMs 400) { break }
+                Start-ResponsiveSleep -Milliseconds 300
             }
         }
         break
     }
 }
 
-# 3. Escribir configuración inicial de servidor en %AppData%\isaac-pos\db-config.json (UTF-8 SIN BOM; cifrado con DPAPI en 1er arranque por DbConfigManager)
+# 3. Escribir configuración inicial de servidor en db-config.json (UTF-8 SIN BOM; cifrado con DPAPI en 1er arranque por DbConfigManager)
 try {
-    $appDataTarget = Join-Path $env:APPDATA "isaac-pos"
+    $appDataTarget = if (-not [string]::IsNullOrWhiteSpace($UserDataDir)) { $UserDataDir } else { Join-Path $env:APPDATA "isaac-pos" }
     if (!(Test-Path $appDataTarget)) { New-Item -Path $appDataTarget -ItemType Directory -Force 2>$null | Out-Null }
     $cfgJsonPath = Join-Path $appDataTarget "db-config.json"
     if (($installedFresh -or !(Test-Path $cfgJsonPath)) -and -not [string]::IsNullOrWhiteSpace($effectiveDbPassword)) {
@@ -1040,7 +1162,10 @@ try {
         }
         $cfgJsonText = $serverConfigObj | ConvertTo-Json
         [System.IO.File]::WriteAllText($cfgJsonPath, $cfgJsonText, $utf8NoBomWriter)
-        & icacls.exe $cfgJsonPath /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "${env:USERNAME}:F" 2>$null | Out-Null
+        # Si escribimos en el perfil del usuario actual (sin cambio de cuenta UAC), restringir permisos; si viene de otro perfil vía -UserDataDir, preservar acceso del dueño del directorio
+        if ([string]::IsNullOrWhiteSpace($UserDataDir) -or ($appDataTarget -like "$($env:APPDATA)*")) {
+            & icacls.exe $cfgJsonPath /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "${env:USERNAME}:F" 2>$null | Out-Null
+        }
         Write-InstallLog "db-config.json escrito en $cfgJsonPath (installedFresh=$installedFresh)"
     }
 } catch {

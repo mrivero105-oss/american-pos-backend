@@ -2006,9 +2006,9 @@ app.whenReady().then(async () => {
                 }
             };
 
-            // Resiliencia: si Postgres acaba de instalarse durante este arranque, reiniciar limpio para conectar
-            // con las credenciales recién generadas en db-config.json; si falló, mostrar Asistente de Servidor.
-            Promise.all([pgReadyPromise, dbInitPromise]).then(([pgOk, dbOk]) => {
+            // Resiliencia: si Postgres acaba de instalarse o ya quedó listo tras el arranque paralelo, reiniciar limpio
+            // para conectar con las credenciales activas en db-config.json; solo si sigue fallando mostrar Asistente.
+            Promise.all([pgReadyPromise, dbInitPromise]).then(async ([pgOk, dbOk]) => {
                 if (dbOk === false && !isQuittingAfterBackup && !gracefulShutdownPromise) {
                     let freshlyInstalled = false;
                     try {
@@ -2020,6 +2020,18 @@ app.whenReady().then(async () => {
                         app.relaunch();
                         app.exit(0);
                         return;
+                    }
+                    if (pgOk) {
+                        try {
+                            const DbConfigManager = require('./config/dbConfigManager');
+                            const probe = await DbConfigManager.testConnection();
+                            if (probe && probe.success) {
+                                log('[Resilient Startup] PostgreSQL ya responde tras arranque en paralelo; reiniciando Isaac POS para conectar automáticamente...');
+                                app.relaunch();
+                                app.exit(0);
+                                return;
+                            }
+                        } catch (_) {}
                     }
                     log(`[Resilient Startup] BD no disponible tras arranque paralelo; redirigiendo a Asistente de Servidor (puerto ${mainPort})...`);
                     loadServerSetupPage(mainPort);

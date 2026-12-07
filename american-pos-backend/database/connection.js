@@ -126,6 +126,12 @@ function initSequelize(customConfig = null) {
     ));
 }
 
+function buildDbConfigSignature(cfg) {
+    if (!cfg) return '';
+    return `${cfg.host || ''}|${cfg.port || ''}|${cfg.database || ''}|${cfg.user || ''}|${cfg.password || ''}`;
+}
+
+let activeSequelizeConfigSig = buildDbConfigSignature(activeDbConfig);
 let sequelize = initSequelize(activeDbConfig);
 
 const {
@@ -181,6 +187,19 @@ const connectDB = async () => {
             console.warn('[DB] Warning checking PostgreSQL launcher:', launcherErr.message);
         }
 
+        // Recargar configuración desde disco por si instalar_postgresql.ps1 acaba de generar db-config.json con contraseña nueva
+        try {
+            const latestCfg = DbConfigManager.getConfig();
+            const latestSig = buildDbConfigSignature(latestCfg);
+            if (latestSig && latestSig !== activeSequelizeConfigSig) {
+                console.log('[DB] Detectada nueva configuración en db-config.json; reconfigurando Sequelize antes de autenticar...');
+                try { await sequelize.close(); } catch (_) {}
+                reconfigureDB(latestCfg);
+            }
+        } catch (reloadCfgErr) {
+            console.warn('[DB] Aviso recargando db-config.json:', reloadCfgErr.message);
+        }
+
         try {
             await ensurePostgresDatabaseExists();
         } catch (dbExistErr) {
@@ -190,6 +209,7 @@ const connectDB = async () => {
         // Autenticación resiliente con reintentos durante el arranque de PostgreSQL (código 57P03)
         let authenticated = false;
         let authAttempts = 0;
+        let authReloadRetried = false;
         const maxAuthAttempts = 30;
         while (!authenticated && authAttempts < maxAuthAttempts) {
             try {
@@ -197,7 +217,33 @@ const connectDB = async () => {
                 authenticated = true;
             } catch (authErr) {
                 authAttempts++;
-                const isStartingUp = authErr.original?.code === '57P03' ||
+                const pgCode = authErr.original?.code || authErr.parent?.code || '';
+                const isAuthFailed = pgCode === '28P01' || pgCode === '28000' ||
+                    (authErr.message && /password authentication failed|autentificaci[oó]n password/i.test(authErr.message));
+                if (isAuthFailed && !authReloadRetried) {
+                    authReloadRetried = true;
+                    try {
+                        const refreshedCfg = DbConfigManager.getConfig();
+                        const refreshedSig = buildDbConfigSignature(refreshedCfg);
+                        if (refreshedSig && refreshedSig !== activeSequelizeConfigSig) {
+                            console.log('[DB] Reintentando autenticación con credenciales actualizadas de db-config.json...');
+                            try { await sequelize.close(); } catch (_) {}
+                            reconfigureDB(refreshedCfg);
+                            continue;
+                        }
+                    } catch (_) {}
+                }
+                if (isAuthFailed && authAttempts >= 2) {
+                    const targetHost = process.env.DB_HOST || '127.0.0.1';
+                    const targetPort = process.env.DB_PORT || 5432;
+                    const cleanErr = new Error(`No se pudo autenticar con PostgreSQL en ${targetHost}:${targetPort}. ${authErr.message}`);
+                    cleanErr.code = 'ERR_DB_UNREACHABLE';
+                    cleanErr.host = targetHost;
+                    cleanErr.port = targetPort;
+                    cleanErr.originalError = authErr;
+                    throw cleanErr;
+                }
+                const isStartingUp = pgCode === '57P03' ||
                     (authErr.message && (authErr.message.includes('iniciándose') || authErr.message.includes('starting up') || authErr.message.includes('ECONNREFUSED')));
                 if (authAttempts < maxAuthAttempts && isStartingUp) {
                     console.log(`[DB] Esperando inicialización del motor PostgreSQL (${authAttempts}/${maxAuthAttempts})...`);
@@ -237,7 +283,9 @@ const connectDB = async () => {
 };
 
 function reconfigureDB(customConfig) {
-    sequelize = initSequelize(customConfig);
+    const resolved = customConfig ? { ...customConfig } : DbConfigManager.getConfig();
+    activeSequelizeConfigSig = buildDbConfigSignature(resolved);
+    sequelize = initSequelize(resolved);
     module.exports.sequelize = sequelize;
     return attachTenantRlsConnectionHook(sequelize);
 }
