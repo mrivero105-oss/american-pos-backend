@@ -17,6 +17,16 @@ try {
     $OutputEncoding = [System.Text.Encoding]::UTF8
 } catch {}
 
+$script:InstallLogPath = Join-Path $env:TEMP "isaac_pg_install.log"
+function Write-InstallLog {
+    param([string]$Text)
+    try {
+        $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        Add-Content -Path $script:InstallLogPath -Value "[$ts] $Text" -Encoding UTF8 -ErrorAction SilentlyContinue
+    } catch {}
+}
+Write-InstallLog "=== Inicio instalar_postgresql.ps1 (User=$env:USERNAME, Admin=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)), SourceDir=$SourceDir) ==="
+
 # 2. Requerir elevación de Administrador
 if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole] "Administrator")) {
     if (-not [string]::IsNullOrWhiteSpace($DbPassword)) {
@@ -217,6 +227,10 @@ function Update-UiStatus {
         [string]$StepColor = "#38BDF8"
     )
 
+    if ($Message) {
+        Write-InstallLog "[$Progress%] (Step $Step $StepStatus) $Message"
+    }
+
     if ($useWpf -and $window) {
         if ($Progress -ge 0) {
             $progressBar.Value = $Progress
@@ -309,7 +323,7 @@ if ($null -eq $installedPg) {
 # ------------------------------------------------------------------------------
 Update-UiStatus -Progress 10 -Message "Verificando librerías del sistema C++..." -Step 1 -StepStatus "Verificando..."
 
-$hasVCRuntime = (Test-Path "C:\Windows\System32\vcruntime140.dll") -and (Test-Path "C:\Windows\System32\msvcp140.dll")
+$hasVCRuntime = (Test-Path "C:\Windows\System32\vcruntime140.dll") -and (Test-Path "C:\Windows\System32\vcruntime140_1.dll") -and (Test-Path "C:\Windows\System32\msvcp140.dll")
 
 if ($hasVCRuntime) {
     Update-UiStatus -Progress 25 -Message "Librerías C++ verificadas correctamente." -Step 1 -StepStatus "Verificado" -StepColor "#34D399"
@@ -344,10 +358,11 @@ if ($hasVCRuntime) {
                 $msiWait++
             }
             
+            $hasVCRuntime = (Test-Path "C:\Windows\System32\vcruntime140.dll") -and (Test-Path "C:\Windows\System32\vcruntime140_1.dll") -and (Test-Path "C:\Windows\System32\msvcp140.dll")
             Update-UiStatus -Progress 25 -Message "Librerías C++ configuradas con éxito." -Step 1 -StepStatus "Instalado" -StepColor "#34D399"
         }
     } else {
-        Update-UiStatus -Progress 25 -Message "Librerías C++ listas." -Step 1 -StepStatus "Omitido" -StepColor "#34D399"
+        Update-UiStatus -Progress 25 -Message "Librerías C++ se instalarán junto con PostgreSQL 16." -Step 1 -StepStatus "Integrado" -StepColor "#34D399"
     }
 }
 
@@ -355,6 +370,7 @@ if ($hasVCRuntime) {
 # PASO 2: INSTALAR POSTGRESQL 16 & PGADMIN 4 (SI NO ESTÁ INSTALADO)
 # ------------------------------------------------------------------------------
 $generatedRandomPassword = $null
+$installedFresh = $false
 $effectiveDbPassword = if (-not [string]::IsNullOrWhiteSpace($DbPassword)) { $DbPassword } else { "" }
 
 if ($null -eq $installedPg) {
@@ -374,49 +390,105 @@ if ($null -eq $installedPg) {
     $installerExe = $localInstaller
 
     if (-not $localInstaller) {
-        Update-UiStatus -Progress 32 -Message "Descargando instalador oficial de PostgreSQL 16..." -Step 2 -StepStatus "Descargando..."
-        $downloadUrl = "https://get.enterprisedb.com/postgresql/postgresql-16.15-3-windows-x64.exe"
+        Update-UiStatus -Progress 32 -Message "Descargando instalador oficial de PostgreSQL 16 (~350 MB)..." -Step 2 -StepStatus "Descargando..."
+        $candidateUrls = @(
+            "https://get.enterprisedb.com/postgresql/postgresql-16.15-3-windows-x64.exe"
+        )
+        # Descubrimiento dinámico de respaldo si EnterpriseDB actualiza la versión menor 16.x
+        try {
+            $prevPref = $ProgressPreference
+            $ProgressPreference = 'SilentlyContinue'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $edbHtml = (Invoke-WebRequest -Uri "https://www.enterprisedb.com/downloads/postgres-postgresql-downloads" -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop).Content
+            $ProgressPreference = $prevPref
+            $m = [regex]::Match($edbHtml, 'https://get\.enterprisedb\.com/postgresql/postgresql-16\.\d+-\d+-windows-x64\.exe')
+            if ($m.Success -and ($candidateUrls -notcontains $m.Value)) {
+                $candidateUrls += $m.Value
+            }
+        } catch {}
+
         $installerExe = Join-Path $env:TEMP "postgresql-16-installer.exe"
-
         $downloadSuccess = $false
-        if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
-            try {
-                & curl.exe -L -o "$installerExe" "$downloadUrl" --silent
-                if ((Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
-                    $downloadSuccess = $true
+
+        foreach ($downloadUrl in $candidateUrls) {
+            if ($downloadSuccess) { break }
+            Write-InstallLog "Intentando descarga desde: $downloadUrl"
+            if (Test-Path $installerExe) { Remove-Item $installerExe -Force -ErrorAction SilentlyContinue }
+
+            if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+                try {
+                    & curl.exe --fail -L --retry 2 --connect-timeout 25 -o "$installerExe" "$downloadUrl" --silent --show-error 2>&1 | ForEach-Object { Write-InstallLog "curl: $_" }
+                    if ((Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
+                        $downloadSuccess = $true
+                        break
+                    }
+                } catch {
+                    Write-InstallLog "curl fallo: $($_.Exception.Message)"
                 }
-            } catch {}
+            }
+
+            if (-not $downloadSuccess) {
+                try {
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                    $wc = New-Object System.Net.WebClient
+                    $wc.DownloadFile($downloadUrl, $installerExe)
+                    if ((Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
+                        $downloadSuccess = $true
+                        break
+                    }
+                } catch {
+                    Write-InstallLog "WebClient fallo: $($_.Exception.Message)"
+                }
+            }
+
+            if (-not $downloadSuccess) {
+                try {
+                    $prevPref = $ProgressPreference
+                    $ProgressPreference = 'SilentlyContinue'
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                    Invoke-WebRequest -Uri $downloadUrl -OutFile $installerExe -UseBasicParsing -TimeoutSec 300
+                    $ProgressPreference = $prevPref
+                    if ((Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
+                        $downloadSuccess = $true
+                        break
+                    }
+                } catch {
+                    $ProgressPreference = 'Continue'
+                    Write-InstallLog "Invoke-WebRequest fallo: $($_.Exception.Message)"
+                }
+            }
         }
 
         if (-not $downloadSuccess) {
-            try {
-                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                Invoke-WebRequest -Uri $downloadUrl -OutFile $installerExe -UseBasicParsing
-                if ((Test-Path $installerExe) -and ((Get-Item $installerExe).Length -gt 100000000)) {
-                    $downloadSuccess = $true
-                }
-            } catch {}
-        }
-
-        if (-not $downloadSuccess) {
-            Update-UiStatus -Progress 30 -Message "Error al descargar PostgreSQL. Verifique su conexión." -Step 2 -StepStatus "Error" -StepColor "#EF4444"
+            Update-UiStatus -Progress 30 -Message "Error al descargar PostgreSQL. Verifique su conexión a internet." -Step 2 -StepStatus "Error" -StepColor "#EF4444"
             Start-Sleep -Seconds 3
             if ($useWpf -and $window) { $window.Close() }
             exit 1
         }
     }
 
+    # Detectar entorno de Windows Sandbox
+    $isSandbox = ($env:USERNAME -eq "WDAGUtilityAccount") -or (Test-Path "C:\Users\WDAGUtilityAccount")
+
     # Verificar firma Authenticode digital, emisor EnterpriseDB y SHA-256 esperado del binario antes de ejecutarlo
     try {
         $sig = Get-AuthenticodeSignature -FilePath $installerExe
         $hashInfo = Get-FileHash -Path $installerExe -Algorithm SHA256
-        if ($sig.Status -ne 'Valid') {
+        $signerSubject = if ($sig.SignerCertificate) { [string]($sig.SignerCertificate.Subject) } else { "" }
+        Write-InstallLog "Authenticode Status=$($sig.Status) | Signer=$signerSubject | SHA256=$($hashInfo.Hash)"
+
+        $sigAllowed = ($sig.Status -eq 'Valid') -or (
+            $isSandbox -and
+            $sig.SignerCertificate -and
+            ($sig.Status -notin @('HashMismatch', 'NotSigned', 'NotTrusted')) -and
+            ($signerSubject -match 'EnterpriseDB|PostgreSQL')
+        )
+        if (-not $sigAllowed) {
             Update-UiStatus -Progress 32 -Message "Firma digital inválida en instalador PostgreSQL ($($sig.Status)). Abortado por seguridad." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
             Start-Sleep -Seconds 3
             if ($useWpf -and $window) { $window.Close() }
             exit 1
         }
-        $signerSubject = [string]($sig.SignerCertificate.Subject)
         if ($signerSubject -notmatch 'EnterpriseDB|PostgreSQL') {
             Update-UiStatus -Progress 32 -Message "Firmante inesperado en instalador PostgreSQL ($signerSubject). Abortado por seguridad." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
             Start-Sleep -Seconds 3
@@ -431,6 +503,7 @@ if ($null -eq $installedPg) {
         }
         Update-UiStatus -Progress 40 -Message "Firma digital verificada ($($signerSubject.Split(',')[0])) | SHA256: $($hashInfo.Hash.Substring(0,12))..."
     } catch {
+        Write-InstallLog "Excepcion verificando firma: $($_.Exception.Message)"
         Update-UiStatus -Progress 32 -Message "No se pudo validar integridad digital de PostgreSQL. Abortado." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
         Start-Sleep -Seconds 3
         if ($useWpf -and $window) { $window.Close() }
@@ -447,19 +520,20 @@ if ($null -eq $installedPg) {
         $effectiveDbPassword = $DbPassword
     }
 
-    # Detectar entorno de Windows Sandbox
-    $isSandbox = ($env:USERNAME -eq "WDAGUtilityAccount") -or (Test-Path "C:\Users\WDAGUtilityAccount")
-    
-    Update-UiStatus -Progress 45 -Message "Instalando servidor PostgreSQL 16 y pgAdmin 4... (Esto toma 1-2 min)" -Step 2 -StepStatus "Instalando..."
+    Update-UiStatus -Progress 45 -Message "Instalando servidor PostgreSQL 16 y pgAdmin 4... (Esto toma 1-3 min)" -Step 2 -StepStatus "Instalando..."
 
-    # Argumentos limpios y optimizados:
-    # --install_runtimes 0 es CRUCIAL para evitar error 1618 de colisión con vcredist
+    # Solo omitir runtimes C++ si ya están presentes (evita error 1618 si ya existen, y evita fallo initdb en Sandbox/PC limpia si faltan)
+    $installRuntimesFlag = if ($hasVCRuntime) { "0" } else { "1" }
+    Write-InstallLog "Ejecutando instalador EDB (isSandbox=$isSandbox, hasVCRuntime=$hasVCRuntime, install_runtimes=$installRuntimesFlag)"
+
     $pgArgs = @(
         "--mode", "unattended",
         "--unattendedmodeui", "none",
+        "--superaccount", "postgres",
         "--superpassword", $effectiveDbPassword,
         "--serverport", "5432",
-        "--install_runtimes", "0",
+        "--disable-components", "stackbuilder",
+        "--install_runtimes", $installRuntimesFlag,
         "--enable_acls", "1"
     )
 
@@ -469,23 +543,27 @@ if ($null -eq $installedPg) {
 
     $argString = $pgArgs -join " "
     $proc = Start-Process -FilePath $installerExe -ArgumentList $argString -Wait -PassThru
+    Write-InstallLog "Intento 1 PostgreSQL ExitCode=$($proc.ExitCode)"
 
     # Reintento con cuenta alternativa si el código de salida no es 0 ni 3010
     if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
         Update-UiStatus -Progress 55 -Message "Reintentando configuración de servicio alternativo..." -Step 2 -StepStatus "Reintentando..."
         $altArgs = if ($isSandbox) {
-            "--mode unattended --unattendedmodeui none --superpassword $effectiveDbPassword --serverport 5432 --install_runtimes 0"
+            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components stackbuilder --install_runtimes $installRuntimesFlag"
         } else {
-            "--mode unattended --unattendedmodeui none --superpassword $effectiveDbPassword --serverport 5432 --install_runtimes 0 --serviceaccount LocalSystem"
+            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components stackbuilder --install_runtimes $installRuntimesFlag --serviceaccount LocalSystem"
         }
         $proc2 = Start-Process -FilePath $installerExe -ArgumentList $altArgs -Wait -PassThru
+        Write-InstallLog "Intento 2 PostgreSQL ExitCode=$($proc2.ExitCode)"
 
         if ($proc2.ExitCode -ne 0 -and $proc2.ExitCode -ne 3010) {
             Update-UiStatus -Progress 50 -Message "Abriendo asistente de configuración asistido..." -Step 2 -StepStatus "Asistido" -StepColor "#F59E0B"
-            Start-Process -FilePath $installerExe -Wait
+            $proc3 = Start-Process -FilePath $installerExe -Wait -PassThru
+            Write-InstallLog "Intento 3 (asistido) PostgreSQL ExitCode=$($proc3.ExitCode)"
         }
     }
 
+    $installedFresh = $true
     Update-UiStatus -Progress 75 -Message "PostgreSQL 16 y pgAdmin 4 instalados con éxito." -Step 2 -StepStatus "Instalado" -StepColor "#34D399"
 } else {
     Update-UiStatus -Progress 75 -Message "PostgreSQL ya se encuentra presente en el equipo." -Step 2 -StepStatus "Presente" -StepColor "#34D399"
@@ -622,12 +700,12 @@ foreach ($dDir in $dataDirs) {
     }
 }
 
-# 3. Escribir configuración inicial de servidor en %AppData%\isaac-pos\db-config.json solo si no existe (cifrado con DPAPI en 1er arranque por DbConfigManager)
+# 3. Escribir configuración inicial de servidor en %AppData%\isaac-pos\db-config.json (cifrado con DPAPI en 1er arranque por DbConfigManager)
 try {
     $appDataTarget = Join-Path $env:APPDATA "isaac-pos"
     if (!(Test-Path $appDataTarget)) { New-Item -Path $appDataTarget -ItemType Directory -Force 2>$null | Out-Null }
     $cfgJsonPath = Join-Path $appDataTarget "db-config.json"
-    if (!(Test-Path $cfgJsonPath) -and -not [string]::IsNullOrWhiteSpace($effectiveDbPassword)) {
+    if (($installedFresh -or !(Test-Path $cfgJsonPath)) -and -not [string]::IsNullOrWhiteSpace($effectiveDbPassword)) {
         $serverConfigObj = [PSCustomObject]@{
             mode = "server"
             dialect = "postgres"
@@ -639,8 +717,11 @@ try {
         }
         $serverConfigObj | ConvertTo-Json | Set-Content -Path $cfgJsonPath -Encoding UTF8 2>$null
         & icacls.exe $cfgJsonPath /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "${env:USERNAME}:F" 2>$null | Out-Null
+        Write-InstallLog "db-config.json escrito en $cfgJsonPath (installedFresh=$installedFresh)"
     }
-} catch { }
+} catch {
+    Write-InstallLog "Aviso escribiendo db-config.json: $($_.Exception.Message)"
+}
 
 
 

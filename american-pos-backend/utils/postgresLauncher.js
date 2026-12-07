@@ -5,6 +5,62 @@ const fs = require('fs');
 
 const recentVerifiedHosts = new Map(); // "host:port" -> timestamp ms
 const VERIFY_CACHE_TTL_MS = 15000;
+let activeInstallPromise = null;
+let freshlyInstalledInSession = false;
+
+function escapePsSingleQuoted(str) {
+    return String(str || '').replace(/'/g, "''");
+}
+
+function buildEncodedPowerShellLaunchCommand(scriptPath, { sourceDir = '' } = {}) {
+    const safeScript = escapePsSingleQuoted(scriptPath);
+    const safeSource = escapePsSingleQuoted(sourceDir);
+    const lines = [
+        `$ErrorActionPreference = 'Stop'`,
+        `$sp = '${safeScript}'`,
+        `$argString = '-STA -NoProfile -ExecutionPolicy Bypass -File "' + $sp + '"'`,
+        safeSource ? `$src = '${safeSource}'; $argString += ' -SourceDir "' + $src + '"'` : '',
+        `$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`,
+        `if ($isAdmin) {`,
+        `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argString -Wait -PassThru`,
+        `} else {`,
+        `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argString -Verb RunAs -Wait -PassThru`,
+        `}`,
+        `if ($null -eq $p) { exit 1 }`,
+        `exit $p.ExitCode`
+    ].filter(Boolean);
+    const psScript = lines.join('\r\n');
+    return Buffer.from(psScript, 'utf16le').toString('base64');
+}
+
+function runElevatedPowerShellScript(scriptPath, options = {}) {
+    return new Promise((resolve) => {
+        const encoded = buildEncodedPowerShellLaunchCommand(scriptPath, options);
+        let stdout = '';
+        let stderr = '';
+        let child;
+        try {
+            child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+                windowsHide: true,
+                stdio: ['ignore', 'pipe', 'pipe']
+            });
+        } catch (spawnErr) {
+            return resolve({ exitCode: 1, stdout: '', stderr: spawnErr?.message || String(spawnErr) });
+        }
+        if (child.stdout) child.stdout.on('data', (d) => { stdout += d.toString(); });
+        if (child.stderr) child.stderr.on('data', (d) => { stderr += d.toString(); });
+        child.on('error', (err) => {
+            resolve({ exitCode: 1, stdout, stderr: stderr || err?.message || String(err) });
+        });
+        child.on('close', (code) => {
+            resolve({ exitCode: typeof code === 'number' ? code : 1, stdout, stderr });
+        });
+    });
+}
+
+function wasPostgresFreshlyInstalled() {
+    return freshlyInstalledInSession;
+}
 
 /**
  * Checks if a TCP port is open and accepting connections
@@ -245,10 +301,13 @@ async function ensurePostgresRunning(maxWaitSeconds = 25) {
     const pgExe = findPostgresExecutable();
     const dataDir = findPostgresDataDir();
 
-    // Si NO está instalado en absoluto, ofrecer descarga e instalación desatendida
+    // Si NO está instalado en absoluto, ofrecer descarga e instalación desatendida (con mutex anti-duplicado)
     if (!pgExe && !dataDir) {
+        if (activeInstallPromise) {
+            return await activeInstallPromise;
+        }
         console.warn('[PostgreSQL Launcher] ⚠️ No se detectó ninguna instalación de PostgreSQL.');
-        
+
         let shouldInstall = true;
         try {
             const { dialog } = require('electron');
@@ -266,40 +325,67 @@ async function ensurePostgresRunning(maxWaitSeconds = 25) {
         } catch (e) { }
 
         if (shouldInstall) {
-            console.log('[PostgreSQL Launcher] 🚀 Iniciando instalador automatizado de PostgreSQL...');
-            try {
-                const scriptCandidates = [
-                    path.join(process.resourcesPath || '', 'scripts', 'instalar_postgresql.ps1'),
-                    path.join(process.resourcesPath || '', 'app.asar.unpacked', 'scripts', 'instalar_postgresql.ps1'),
-                    path.join(__dirname, '..', 'scripts', 'instalar_postgresql.ps1'),
-                    path.join(__dirname, '..', '..', 'scripts', 'instalar_postgresql.ps1'),
-                    path.join(__dirname, '..', '..', 'instalar_postgresql.ps1')
-                ];
-                
-                let runScript = null;
-                for (const sc of scriptCandidates) {
-                    if (sc && fs.existsSync(sc)) {
-                        runScript = sc;
-                        break;
-                    }
-                }
+            activeInstallPromise = (async () => {
+                console.log('[PostgreSQL Launcher] 🚀 Iniciando instalador automatizado de PostgreSQL...');
+                try {
+                    const scriptCandidates = [
+                        path.join(process.resourcesPath || '', 'scripts', 'instalar_postgresql.ps1'),
+                        path.join(process.resourcesPath || '', 'app.asar.unpacked', 'scripts', 'instalar_postgresql.ps1'),
+                        path.join(__dirname, '..', 'scripts', 'instalar_postgresql.ps1'),
+                        path.join(__dirname, '..', '..', 'scripts', 'instalar_postgresql.ps1'),
+                        path.join(__dirname, '..', '..', 'instalar_postgresql.ps1')
+                    ];
 
-                const { execSync } = require('child_process');
-                if (!runScript) {
-                    throw new Error('No se encontró scripts/instalar_postgresql.ps1 en la instalación para instalar PostgreSQL de forma verificada.');
-                }
-                execSync(`powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process powershell.exe -ArgumentList \\"-NoProfile -ExecutionPolicy Bypass -File \\\\\`"${runScript}\\\\\`"\\" -Verb RunAs -Wait"`);
-
-                // Poll for port 5432
-                for (let i = 0; i < 40; i++) {
-                    await new Promise(r => setTimeout(r, 1000));
-                    if (await isPortOpen(host, port, 1000)) {
-                        console.log(`[PostgreSQL Launcher] ✅ PostgreSQL instalado y listo en ${host}:${port}`);
-                        return true;
+                    let runScript = null;
+                    for (const sc of scriptCandidates) {
+                        if (sc && fs.existsSync(sc)) {
+                            runScript = sc;
+                            break;
+                        }
                     }
+
+                    if (!runScript) {
+                        throw new Error('No se encontró scripts/instalar_postgresql.ps1 en la instalación para instalar PostgreSQL de forma verificada.');
+                    }
+
+                    const sourceDir = path.dirname(runScript);
+                    const result = await runElevatedPowerShellScript(runScript, { sourceDir });
+                    if (result.exitCode !== 0) {
+                        const detail = (result.stderr || result.stdout || '').trim().slice(0, 400);
+                        throw new Error(`El instalador de PostgreSQL finalizó con código ${result.exitCode}.${detail ? `\n\nDetalle: ${detail}` : ''}\n\nRevisa el registro en %TEMP%\\isaac_pg_install.log`);
+                    }
+
+                    // Poll for port 5432
+                    for (let i = 0; i < 40; i++) {
+                        await new Promise(r => setTimeout(r, 1000));
+                        if (await isPortOpen(host, port, 1000)) {
+                            freshlyInstalledInSession = true;
+                            recentVerifiedHosts.set(cacheKey, Date.now());
+                            console.log(`[PostgreSQL Launcher] ✅ PostgreSQL instalado y listo en ${host}:${port}`);
+                            return true;
+                        }
+                    }
+                    return false;
+                } catch (instErr) {
+                    console.error('[PostgreSQL Launcher] Error ejecutando instalador:', instErr.message);
+                    try {
+                        const { dialog } = require('electron');
+                        if (dialog && typeof dialog.showErrorBox === 'function') {
+                            dialog.showErrorBox(
+                                'No se pudo instalar PostgreSQL 16',
+                                `${instErr.message}\n\nTambién puedes ejecutar instalar_postgresql.bat como Administrador o instalar PostgreSQL 16 manualmente.`
+                            );
+                        }
+                    } catch (_) {}
+                    return false;
+                } finally {
+                    activeInstallPromise = null;
                 }
-            } catch (instErr) {
-                console.error('[PostgreSQL Launcher] Error ejecutando instalador:', instErr.message);
+            })();
+
+            const installedOk = await activeInstallPromise;
+            if (installedOk) {
+                return true;
             }
         }
     }
@@ -379,5 +465,8 @@ module.exports = {
     findPostgresDataDir,
     isPostgresPidAlive,
     cleanStalePid,
-    ensurePostgresRunning
+    ensurePostgresRunning,
+    buildEncodedPowerShellLaunchCommand,
+    runElevatedPowerShellScript,
+    wasPostgresFreshlyInstalled
 };

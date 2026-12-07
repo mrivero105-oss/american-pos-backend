@@ -2006,9 +2006,21 @@ app.whenReady().then(async () => {
                 }
             };
 
-            // Resiliencia: si Postgres y el pipeline de BD fallan al arrancar, redirigir al asistente de configuración
-            Promise.all([pgReadyPromise, dbInitPromise]).then(([, dbOk]) => {
+            // Resiliencia: si Postgres acaba de instalarse durante este arranque, reiniciar limpio para conectar
+            // con las credenciales recién generadas en db-config.json; si falló, mostrar Asistente de Servidor.
+            Promise.all([pgReadyPromise, dbInitPromise]).then(([pgOk, dbOk]) => {
                 if (dbOk === false && !isQuittingAfterBackup && !gracefulShutdownPromise) {
+                    let freshlyInstalled = false;
+                    try {
+                        const { wasPostgresFreshlyInstalled } = require('./utils/postgresLauncher');
+                        freshlyInstalled = Boolean(pgOk && typeof wasPostgresFreshlyInstalled === 'function' && wasPostgresFreshlyInstalled());
+                    } catch (_) {}
+                    if (freshlyInstalled) {
+                        log('[Resilient Startup] PostgreSQL 16 recién instalado; reiniciando Isaac POS para conectar automáticamente...');
+                        app.relaunch();
+                        app.exit(0);
+                        return;
+                    }
                     log(`[Resilient Startup] BD no disponible tras arranque paralelo; redirigiendo a Asistente de Servidor (puerto ${mainPort})...`);
                     loadServerSetupPage(mainPort);
                 }
