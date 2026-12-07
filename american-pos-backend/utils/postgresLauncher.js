@@ -40,7 +40,7 @@ function runElevatedPowerShellScript(scriptPath, options = {}) {
         let stderr = '';
         let child;
         try {
-            child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+            child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-OutputFormat', 'Text', '-EncodedCommand', encoded], {
                 windowsHide: true,
                 stdio: ['ignore', 'pipe', 'pipe']
             });
@@ -354,8 +354,19 @@ async function ensurePostgresRunning(maxWaitSeconds = 25) {
                 const sourceDir = path.dirname(runScript);
                 const result = await runElevatedPowerShellScript(runScript, { sourceDir });
                 if (result.exitCode !== 0) {
-                    const detail = (result.stderr || result.stdout || '').trim().slice(0, 400);
-                    throw new Error(`El instalador de PostgreSQL finalizó con código ${result.exitCode}.${detail ? `\n\nDetalle: ${detail}` : ''}\n\nRevisa el registro en %TEMP%\\isaac_pg_install.log`);
+                    const rawDetail = String(result.stderr || result.stdout || '').trim();
+                    const cleanStderr = rawDetail.startsWith('#< CLIXML') ? '' : rawDetail.slice(0, 350);
+                    let logTail = '';
+                    try {
+                        const os = require('os');
+                        const logPath = path.join(os.tmpdir(), 'isaac_pg_install.log');
+                        if (fs.existsSync(logPath)) {
+                            const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean);
+                            logTail = lines.slice(-3).join('\n');
+                        }
+                    } catch (_) {}
+                    const detail = logTail || cleanStderr;
+                    throw new Error(`El instalador de PostgreSQL finalizó con código ${result.exitCode}.${detail ? `\n\nÚltimo estado:\n${detail}` : ''}\n\nRegistro completo: %TEMP%\\isaac_pg_install.log`);
                 }
 
                 // Poll rápido para puerto 5432

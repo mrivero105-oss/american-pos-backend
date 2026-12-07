@@ -530,9 +530,22 @@ if ($null -eq $installedPg) {
             }
         } catch {}
 
-        $installerExe = Join-Path $env:TEMP "postgresql-16-installer.exe"
+        $installerExe = Join-Path $env:TEMP "postgresql-16-windows-x64-installer.exe"
         $downloadSuccess = $false
         $expectedApproxBytes = 365000000.0
+        # Reutilizar binario ya descargado previamente en %TEMP% si existe y supera 100 MB (se valida su firma Authenticode abajo)
+        foreach ($cachedPath in @($installerExe, (Join-Path $env:TEMP "postgresql-16-installer.exe"))) {
+            if ((Test-Path $cachedPath) -and ((Get-Item $cachedPath -ErrorAction SilentlyContinue).Length -gt 100000000)) {
+                $cachedSig = Get-AuthenticodeSignature -FilePath $cachedPath -ErrorAction SilentlyContinue
+                if ($cachedSig -and $cachedSig.SignerCertificate -and ([string]$cachedSig.SignerCertificate.Subject -match 'EnterpriseDB|PostgreSQL') -and ($cachedSig.Status -notin @('HashMismatch', 'NotSigned', 'NotTrusted'))) {
+                    $installerExe = $cachedPath
+                    $downloadSuccess = $true
+                    Write-InstallLog "Reutilizando instalador verificado en cache TEMP: $cachedPath"
+                    Update-UiStatus -Progress 60 -Message "Instalador PostgreSQL 16 encontrado en caché local, verificando..." -Step 2 -StepStatus "En caché"
+                    break
+                }
+            }
+        }
 
         foreach ($downloadUrl in $candidateUrls) {
             if ($downloadSuccess) { break }
@@ -674,7 +687,7 @@ if ($null -eq $installedPg) {
         "--superaccount", "postgres",
         "--superpassword", $effectiveDbPassword,
         "--serverport", "5432",
-        "--disable-components", "pgadmin,stackbuilder",
+        "--disable-components", "pgAdmin,stackbuilder",
         "--install_runtimes", $installRuntimesFlag,
         "--enable_acls", "1"
     )
@@ -696,9 +709,9 @@ if ($null -eq $installedPg) {
     if ($exit1 -ne 0 -and $exit1 -ne 3010) {
         Update-UiStatus -Progress 68 -Message "Reintentando configuración de servicio alternativo..." -Step 2 -StepStatus "Reintentando..."
         $altArgs = if ($isSandbox) {
-            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components pgadmin,stackbuilder --install_runtimes $installRuntimesFlag"
+            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components pgAdmin,stackbuilder --install_runtimes $installRuntimesFlag"
         } else {
-            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components pgadmin,stackbuilder --install_runtimes $installRuntimesFlag --serviceaccount LocalSystem"
+            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components pgAdmin,stackbuilder --install_runtimes $installRuntimesFlag --serviceaccount LocalSystem"
         }
         $proc2 = Start-Process -FilePath $installerExe -ArgumentList $altArgs -PassThru
         $exit2 = Wait-ProcessResponsive -Process $proc2 -TimeoutSeconds 480 -OnTick {
