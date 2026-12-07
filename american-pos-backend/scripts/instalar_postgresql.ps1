@@ -460,9 +460,47 @@ if ($hasVCRuntime) {
         }
     }
 
+    if (-not $vcRedist) {
+        Update-UiStatus -Progress 12 -Message "Descargando Microsoft Visual C++ 2015-2022 (24 MB)..." -Step 1 -StepStatus "Descargando..."
+        $vcUrl = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+        $vcTemp = Join-Path $env:TEMP "vc_redist.x64.exe"
+        if ((Test-Path $vcTemp) -and ((Get-Item $vcTemp -ErrorAction SilentlyContinue).Length -gt 10000000)) {
+            $vcRedist = $vcTemp
+        } else {
+            try {
+                if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+                    $pVcDl = Start-Process -FilePath "curl.exe" -ArgumentList "--fail -L --retry 2 --connect-timeout 20 --silent -o `"$vcTemp`" `"$vcUrl`"" -WindowStyle Hidden -PassThru
+                    $vcDlExit = Wait-ProcessResponsive -Process $pVcDl -TimeoutSeconds 120 -OnTick {
+                        param($sec)
+                        Update-UiStatus -Progress 14 -Message "Descargando Visual C++ Runtime... (${sec}s)" -Step 1 -StepStatus "Descargando" -SkipLog
+                    }
+                    if ($vcDlExit -eq 0 -and (Test-Path $vcTemp) -and ((Get-Item $vcTemp).Length -gt 10000000)) {
+                        $vcRedist = $vcTemp
+                    }
+                }
+                if (-not $vcRedist) {
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                    $wcVc = New-Object System.Net.WebClient
+                    $vcTask = $wcVc.DownloadFileTaskAsync([Uri]$vcUrl, $vcTemp)
+                    while (-not $vcTask.IsCompleted) { Invoke-WpfDoEvents; Start-Sleep -Milliseconds 100 }
+                    if (-not $vcTask.IsFaulted -and (Test-Path $vcTemp) -and ((Get-Item $vcTemp).Length -gt 10000000)) {
+                        $vcRedist = $vcTemp
+                    }
+                }
+            } catch {
+                Write-InstallLog "Aviso descargando vc_redist.x64.exe: $($_.Exception.Message)"
+            }
+        }
+    }
+
+    $isSandboxStep1 = ($env:USERNAME -eq "WDAGUtilityAccount") -or (Test-Path "C:\Users\WDAGUtilityAccount")
     if ($vcRedist) {
         $vcSig = Get-AuthenticodeSignature -FilePath $vcRedist -ErrorAction SilentlyContinue
-        if (-not $vcSig -or $vcSig.Status -ne 'Valid' -or ([string]$vcSig.SignerCertificate.Subject) -notmatch 'Microsoft') {
+        $vcSubject = if ($vcSig -and $vcSig.SignerCertificate) { [string]$vcSig.SignerCertificate.Subject } else { "" }
+        $vcSigOk = $vcSig -and ($vcSubject -match 'Microsoft') -and (
+            ($vcSig.Status -eq 'Valid') -or ($isSandboxStep1 -and ($vcSig.Status -notin @('HashMismatch', 'NotSigned', 'NotTrusted')))
+        )
+        if (-not $vcSigOk) {
             Update-UiStatus -Progress 25 -Message "Firma digital inválida en vc_redist.x64.exe ($($vcSig.Status)). Omitido por seguridad." -Step 1 -StepStatus "Bloqueado" -StepColor "#EF4444"
         } else {
             Update-UiStatus -Progress 15 -Message "Instalando Microsoft Visual C++ verificado de forma silenciosa..." -Step 1 -StepStatus "Instalando..."
@@ -676,14 +714,16 @@ if ($null -eq $installedPg) {
 
     Update-UiStatus -Progress 65 -Message "Instalando motor PostgreSQL 16 (sin pgAdmin, ~45 seg)..." -Step 2 -StepStatus "Instalando..."
 
-    # Solo omitir runtimes C++ si ya están presentes (evita error 1618 si ya existen, y evita fallo initdb en Sandbox/PC limpia si faltan)
-    # Desactivar pgadmin y stackbuilder reduce la instalación de ~6 min (18,000 archivos Python) a ~40 segundos
+    # Nunca usar --serviceaccount LocalSystem (PostgreSQL 16 rechaza initdb bajo LocalSystem).
+    # Forzar --installer-language en y --locale C evita bloqueos de getlocales.exe/initcluster.vbs en Windows en español y Sandbox.
     $installRuntimesFlag = if ($hasVCRuntime) { "0" } else { "1" }
     Write-InstallLog "Ejecutando instalador EDB (isSandbox=$isSandbox, hasVCRuntime=$hasVCRuntime, install_runtimes=$installRuntimesFlag)"
 
     $pgArgs = @(
         "--mode", "unattended",
         "--unattendedmodeui", "none",
+        "--installer-language", "en",
+        "--locale", "C",
         "--superaccount", "postgres",
         "--superpassword", $effectiveDbPassword,
         "--serverport", "5432",
@@ -692,46 +732,102 @@ if ($null -eq $installedPg) {
         "--enable_acls", "1"
     )
 
-    if ($isSandbox) {
-        $pgArgs += @("--serviceaccount", "LocalSystem")
-    }
-
     $argString = $pgArgs -join " "
     $proc = Start-Process -FilePath $installerExe -ArgumentList $argString -PassThru
-    $exit1 = Wait-ProcessResponsive -Process $proc -TimeoutSeconds 480 -OnTick {
+    $exit1 = Wait-ProcessResponsive -Process $proc -TimeoutSeconds 180 -OnTick {
         param($sec)
-        $pctUi = [math]::Min(74, 65 + [int]($sec / 8))
+        $pctUi = [math]::Min(74, 65 + [int]($sec / 10))
         Update-UiStatus -Progress $pctUi -Message "Instalando servidor PostgreSQL 16... (${sec}s)" -Step 2 -StepStatus "Instalando (${sec}s)" -SkipLog
     }
-    Write-InstallLog "Intento 1 PostgreSQL ExitCode=$exit1"
+    Write-InstallLog "Instalador EDB ExitCode=$exit1"
 
-    # Reintento con cuenta alternativa si el código de salida no es 0 ni 3010
+    # Registrar las últimas líneas del log nativo de EDB si no salió con 0 ni 3010
     if ($exit1 -ne 0 -and $exit1 -ne 3010) {
-        Update-UiStatus -Progress 68 -Message "Reintentando configuración de servicio alternativo..." -Step 2 -StepStatus "Reintentando..."
-        $altArgs = if ($isSandbox) {
-            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components pgAdmin,stackbuilder --install_runtimes $installRuntimesFlag"
-        } else {
-            "--mode unattended --unattendedmodeui none --superaccount postgres --superpassword $effectiveDbPassword --serverport 5432 --disable-components pgAdmin,stackbuilder --install_runtimes $installRuntimesFlag --serviceaccount LocalSystem"
+        $edbLog = Join-Path $env:TEMP "install-postgresql.log"
+        if (Test-Path $edbLog) {
+            try {
+                $tailLines = Get-Content -Path $edbLog -Tail 12 -ErrorAction SilentlyContinue
+                foreach ($tl in $tailLines) { Write-InstallLog "EDB-LOG: $tl" }
+            } catch {}
         }
-        $proc2 = Start-Process -FilePath $installerExe -ArgumentList $altArgs -PassThru
-        $exit2 = Wait-ProcessResponsive -Process $proc2 -TimeoutSeconds 480 -OnTick {
-            param($sec)
-            Update-UiStatus -Progress 71 -Message "Reintentando PostgreSQL 16... (${sec}s)" -Step 2 -StepStatus "Reintento (${sec}s)" -SkipLog
-        }
-        Write-InstallLog "Intento 2 PostgreSQL ExitCode=$exit2"
+    }
 
-        if ($exit2 -ne 0 -and $exit2 -ne 3010) {
-            Update-UiStatus -Progress 70 -Message "Error instalando PostgreSQL (código $exit2). Revisa %TEMP%\isaac_pg_install.log" -Step 2 -StepStatus "Error ($exit2)" -StepColor "#EF4444"
-            Start-ResponsiveSleep -Milliseconds 3000
-            Release-InstallerResources
-            exit 1
+    # Verificar si los binarios de PostgreSQL 16 ya están presentes en disco (aunque initcluster.vbs haya fallado en Sandbox)
+    $pgBinDir = "C:\Program Files\PostgreSQL\16\bin"
+    if (!(Test-Path (Join-Path $pgBinDir "initdb.exe"))) {
+        $foundBin = Get-ChildItem "C:\Program Files\PostgreSQL\*\bin\initdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($foundBin) { $pgBinDir = $foundBin.DirectoryName }
+    }
+    $initdbExe = Join-Path $pgBinDir "initdb.exe"
+
+    if (!(Test-Path $initdbExe)) {
+        Update-UiStatus -Progress 70 -Message "Error instalando PostgreSQL 16 (código $exit1). Revisa %TEMP%\isaac_pg_install.log" -Step 2 -StepStatus "Error ($exit1)" -StepColor "#EF4444"
+        Start-ResponsiveSleep -Milliseconds 3000
+        Release-InstallerResources
+        exit 1
+    }
+
+    # Auto-recuperación directa sin VBScript: si initcluster.vbs falló y falta data\PG_VERSION, inicializar cluster directo con initdb.exe (~4s)
+    $pgRootDir = Split-Path $pgBinDir -Parent
+    $pgDataDir = Join-Path $pgRootDir "data"
+    if (!(Test-Path (Join-Path $pgDataDir "PG_VERSION"))) {
+        Update-UiStatus -Progress 73 -Message "Inicializando cluster PostgreSQL 16 directamente..." -Step 2 -StepStatus "Inicializando..."
+        Write-InstallLog "data\PG_VERSION ausente tras EDB; ejecutando initdb.exe directo en $pgDataDir"
+        if (!(Test-Path $pgDataDir)) { New-Item -Path $pgDataDir -ItemType Directory -Force | Out-Null }
+        & icacls.exe $pgDataDir /grant "*S-1-5-20:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F" 2>$null | Out-Null
+        $pwFile = Join-Path $env:TEMP ("isaac_pg_pw_" + [guid]::NewGuid().ToString("N") + ".tmp")
+        try {
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($pwFile, $effectiveDbPassword, $utf8NoBom)
+            $initArgs = "-D `"$pgDataDir`" -U postgres --pwfile=`"$pwFile`" -E UTF8 --locale=C -A scram-sha-256"
+            $pInit = Start-Process -FilePath $initdbExe -ArgumentList $initArgs -WindowStyle Hidden -PassThru
+            $initExit = Wait-ProcessResponsive -Process $pInit -TimeoutSeconds 90 -OnTick {
+                param($sec)
+                Update-UiStatus -Progress 75 -Message "Creando cluster de datos PostgreSQL 16... (${sec}s)" -Step 2 -StepStatus "Cluster (${sec}s)" -SkipLog
+            }
+            Write-InstallLog "initdb.exe directo ExitCode=$initExit"
+            if ($initExit -ne 0 -or !(Test-Path (Join-Path $pgDataDir "PG_VERSION"))) {
+                Update-UiStatus -Progress 75 -Message "No se pudo inicializar el cluster PostgreSQL (código $initExit)." -Step 2 -StepStatus "Error ($initExit)" -StepColor "#EF4444"
+                Start-ResponsiveSleep -Milliseconds 3000
+                Release-InstallerResources
+                exit 1
+            }
+        } finally {
+            if (Test-Path $pwFile) { Remove-Item $pwFile -Force -ErrorAction SilentlyContinue }
         }
     }
 
     $installedFresh = $true
     Update-UiStatus -Progress 78 -Message "Motor PostgreSQL 16 instalado con éxito." -Step 2 -StepStatus "Instalado" -StepColor "#34D399"
 } else {
-    Update-UiStatus -Progress 75 -Message "PostgreSQL ya se encuentra presente en el equipo." -Step 2 -StepStatus "Presente" -StepColor "#34D399"
+    # Si los binarios ya estaban instalados de un intento previo incompleto pero falta data\PG_VERSION, inicializar cluster directo
+    $existingBinDir = Split-Path $installedPg -Parent
+    $existingRootDir = Split-Path $existingBinDir -Parent
+    $existingDataDir = Join-Path $existingRootDir "data"
+    $existingInitdb = Join-Path $existingBinDir "initdb.exe"
+    if ((Test-Path $existingInitdb) -and !(Test-Path (Join-Path $existingDataDir "PG_VERSION"))) {
+        if ([string]::IsNullOrWhiteSpace($effectiveDbPassword)) {
+            $rngBytes = New-Object byte[] 18
+            [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($rngBytes)
+            $effectiveDbPassword = [Convert]::ToBase64String($rngBytes).Replace('+', 'A').Replace('/', 'B').Replace('=', '')
+            $generatedRandomPassword = $effectiveDbPassword
+        }
+        Update-UiStatus -Progress 70 -Message "Completando inicialización de cluster PostgreSQL 16..." -Step 2 -StepStatus "Inicializando..."
+        if (!(Test-Path $existingDataDir)) { New-Item -Path $existingDataDir -ItemType Directory -Force | Out-Null }
+        & icacls.exe $existingDataDir /grant "*S-1-5-20:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F" 2>$null | Out-Null
+        $pwFile = Join-Path $env:TEMP ("isaac_pg_pw_" + [guid]::NewGuid().ToString("N") + ".tmp")
+        try {
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($pwFile, $effectiveDbPassword, $utf8NoBom)
+            $pInit = Start-Process -FilePath $existingInitdb -ArgumentList "-D `"$existingDataDir`" -U postgres --pwfile=`"$pwFile`" -E UTF8 --locale=C -A scram-sha-256" -WindowStyle Hidden -PassThru
+            $initExit = Wait-ProcessResponsive -Process $pInit -TimeoutSeconds 90
+            Write-InstallLog "initdb.exe recuperacion ExitCode=$initExit"
+            if ($initExit -eq 0) { $installedFresh = $true }
+        } finally {
+            if (Test-Path $pwFile) { Remove-Item $pwFile -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    Update-UiStatus -Progress 78 -Message "PostgreSQL ya se encuentra presente y listo en el equipo." -Step 2 -StepStatus "Presente" -StepColor "#34D399"
 }
 
 # ------------------------------------------------------------------------------
@@ -750,6 +846,20 @@ foreach ($s in $serviceNames) {
     }
 }
 
+$pgCtlExe = "C:\Program Files\PostgreSQL\16\bin\pg_ctl.exe"
+if (!(Test-Path $pgCtlExe)) {
+    $pgCtlExe = Get-ChildItem "C:\Program Files\PostgreSQL\*\bin\pg_ctl.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+}
+$resolvedDataDir = if ($pgCtlExe) { Join-Path (Split-Path (Split-Path $pgCtlExe -Parent) -Parent) "data" } else { "C:\Program Files\PostgreSQL\16\data" }
+
+if (-not $activeService -and $pgCtlExe -and (Test-Path (Join-Path $resolvedDataDir "PG_VERSION"))) {
+    Write-InstallLog "Servicio postgresql-x64-16 no encontrado; registrando con pg_ctl register..."
+    & $pgCtlExe register -N "postgresql-x64-16" -D "$resolvedDataDir" -U "NT AUTHORITY\NetworkService" -S auto 2>&1 | ForEach-Object { Write-InstallLog "pg_ctl register: $_" }
+    if (Get-Service -Name "postgresql-x64-16" -ErrorAction SilentlyContinue) {
+        $activeService = "postgresql-x64-16"
+    }
+}
+
 if ($activeService) {
     # Inicio automático y autorecuperación
     sc.exe config $activeService start= auto 2>$null | Out-Null
@@ -762,10 +872,25 @@ if ($activeService) {
 Update-UiStatus -Progress 85 -Message "Esperando disponibilidad en puerto de datos 5432..." -Step 3 -StepStatus "Verificando..."
 
 $portOk = $false
-for ($i = 1; $i -le 30; $i++) {
+for ($i = 1; $i -le 12; $i++) {
     $portOk = Test-LocalTcpPortFast -HostName "127.0.0.1" -Port 5432 -TimeoutMs 400
     if ($portOk) { break }
-    Start-ResponsiveSleep -Milliseconds 500
+    Start-ResponsiveSleep -Milliseconds 400
+}
+
+# Fallback directo con pg_ctl start si el servicio SCM no arrancó (ej. restricciones de NetworkService en Windows Sandbox)
+if (-not $portOk -and $pgCtlExe -and (Test-Path (Join-Path $resolvedDataDir "PG_VERSION"))) {
+    Write-InstallLog "Puerto 5432 inactivo tras servicio Windows; iniciando PostgreSQL directamente con pg_ctl start..."
+    Update-UiStatus -Progress 87 -Message "Iniciando motor PostgreSQL 16 directamente..." -Step 3 -StepStatus "Iniciando..."
+    $pgLogFile = Join-Path $resolvedDataDir "server.log"
+    $pCtl = Start-Process -FilePath $pgCtlExe -ArgumentList "start -D `"$resolvedDataDir`" -l `"$pgLogFile`" -w -t 20" -WindowStyle Hidden -PassThru
+    $ctlExit = Wait-ProcessResponsive -Process $pCtl -TimeoutSeconds 30
+    Write-InstallLog "pg_ctl start ExitCode=$ctlExit"
+    for ($j = 1; $j -le 10; $j++) {
+        $portOk = Test-LocalTcpPortFast -HostName "127.0.0.1" -Port 5432 -TimeoutMs 400
+        if ($portOk) { break }
+        Start-ResponsiveSleep -Milliseconds 400
+    }
 }
 
 if ($portOk) {
