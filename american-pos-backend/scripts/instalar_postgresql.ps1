@@ -802,6 +802,28 @@ if ($null -eq $installedPg) {
     }
 
     $installedFresh = $true
+    # Persistir db-config.json inmediatamente tras crear el cluster para nunca perder la credencial aleatoria
+    try {
+        $utf8NoBomEarly = New-Object System.Text.UTF8Encoding($false)
+        $earlyAppData = if (-not [string]::IsNullOrWhiteSpace($UserDataDir)) { $UserDataDir } else { Join-Path $env:APPDATA "isaac-pos" }
+        if (!(Test-Path $earlyAppData)) { New-Item -Path $earlyAppData -ItemType Directory -Force 2>$null | Out-Null }
+        $earlyCfgPath = Join-Path $earlyAppData "db-config.json"
+        if (-not [string]::IsNullOrWhiteSpace($effectiveDbPassword)) {
+            $earlyObj = [PSCustomObject]@{
+                mode = "server"
+                dialect = "postgres"
+                host = "127.0.0.1"
+                port = 5432
+                database = "americanpos"
+                user = "postgres"
+                password = $effectiveDbPassword
+            }
+            [System.IO.File]::WriteAllText($earlyCfgPath, ($earlyObj | ConvertTo-Json), $utf8NoBomEarly)
+            Write-InstallLog "db-config.json inicializado inmediatamente tras initdb en $earlyCfgPath"
+        }
+    } catch {
+        Write-InstallLog "Aviso persistiendo db-config.json temprano: $($_.Exception.Message)"
+    }
     Update-UiStatus -Progress 78 -Message "Motor PostgreSQL 16 instalado y cluster creado con éxito." -Step 2 -StepStatus "Instalado" -StepColor "#34D399"
 } else {
     # Si los binarios ya estaban instalados de un intento previo incompleto pero falta data\PG_VERSION, inicializar cluster directo
@@ -834,20 +856,41 @@ if ($null -eq $installedPg) {
     Update-UiStatus -Progress 78 -Message "PostgreSQL ya se encuentra presente y listo en el equipo." -Step 2 -StepStatus "Presente" -StepColor "#34D399"
 }
 
-# Helper: lanzar postgres.exe 100% oculto y desacoplado sin heredar handles (evita ventana cmd.exe de pg_ctl y evita bloqueo de nsExec::Exec)
+# Helper: lanzar postgres.exe 100% oculto, desacoplado Y con token restringido sin privilegios de Administrador
+# (PostgreSQL en Windows rechaza correr como Administrador/WDAGUtilityAccount; CreateRestrictedToken + CreateProcessAsUserW
+# replica src/common/restricted_token.c de PostgreSQL pero lanzando postgres.exe directo -> CERO cmd.exe y CERO bloqueo de pipes NSIS)
 function Start-PostgresDirectHidden {
     param(
         [Parameter(Mandatory = $true)][string]$PostgresExe,
         [Parameter(Mandatory = $true)][string]$DataDir
     )
-    if (-not ("IsaacPgDetachedLauncher" -as [type])) {
+    if (-not ("IsaacPgRestrictedLauncher" -as [type])) {
         Add-Type -TypeDefinition @"
 using System;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 
-public static class IsaacPgDetachedLauncher {
+public static class IsaacPgRestrictedLauncher {
+    private const uint TOKEN_ASSIGN_PRIMARY = 0x0001;
+    private const uint TOKEN_DUPLICATE = 0x0002;
+    private const uint TOKEN_QUERY = 0x0008;
+    private const uint TOKEN_ADJUST_DEFAULT = 0x0080;
+    private const uint TOKEN_ADJUST_SESSIONID = 0x0100;
+    private const uint DISABLE_MAX_PRIVILEGE = 0x1;
+    private const uint CREATE_NO_WINDOW = 0x08000000;
+    private const uint CREATE_NEW_PROCESS_GROUP = 0x00000200;
+    private const int STARTF_USESHOWWINDOW = 0x00000001;
+    private const short SW_HIDE = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SID_AND_ATTRIBUTES {
+        public IntPtr Sid;
+        public uint Attributes;
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public struct STARTUPINFO {
+    private struct STARTUPINFO {
         public int cb;
         public string lpReserved;
         public string lpDesktop;
@@ -869,12 +912,46 @@ public static class IsaacPgDetachedLauncher {
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct PROCESS_INFORMATION {
+    private struct PROCESS_INFORMATION {
         public IntPtr hProcess;
         public IntPtr hThread;
         public int dwProcessId;
         public int dwThreadId;
     }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool CreateRestrictedToken(
+        IntPtr ExistingTokenHandle,
+        uint Flags,
+        uint DisableSidCount,
+        [In] SID_AND_ATTRIBUTES[] SidsToDisable,
+        uint DeletePrivilegeCount,
+        IntPtr PrivilegesToDelete,
+        uint RestrictedSidCount,
+        IntPtr SidsToRestrict,
+        out IntPtr NewTokenHandle
+    );
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CreateProcessAsUserW(
+        IntPtr hToken,
+        string lpApplicationName,
+        string lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string lpCurrentDirectory,
+        ref STARTUPINFO lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation
+    );
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool CreateProcessW(
@@ -893,28 +970,70 @@ public static class IsaacPgDetachedLauncher {
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
 
-    public static int LaunchHiddenDetached(string exePath, string arguments, string workDir) {
+    public static string LaunchHiddenDetached(string exePath, string arguments, string workDir) {
         STARTUPINFO si = new STARTUPINFO();
         si.cb = Marshal.SizeOf(si);
-        si.dwFlags = 0x00000001; // STARTF_USESHOWWINDOW
-        si.wShowWindow = 0;      // SW_HIDE
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
         PROCESS_INFORMATION pi;
         string cmdLine = "\"" + exePath + "\" " + arguments;
-        uint flags = 0x08000000 | 0x00000200; // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
-        bool ok = CreateProcessW(exePath, cmdLine, IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, workDir, ref si, out pi);
-        if (!ok) {
-            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        uint flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+
+        IntPtr hToken = IntPtr.Zero;
+        IntPtr hRestricted = IntPtr.Zero;
+        IntPtr adminSidPtr = IntPtr.Zero;
+        IntPtr powerSidPtr = IntPtr.Zero;
+        int restrictedErr = 0;
+        try {
+            uint access = TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+            if (OpenProcessToken(GetCurrentProcess(), access, out hToken)) {
+                SecurityIdentifier adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+                byte[] adminBytes = new byte[adminSid.BinaryLength];
+                adminSid.GetBinaryForm(adminBytes, 0);
+                adminSidPtr = Marshal.AllocHGlobal(adminBytes.Length);
+                Marshal.Copy(adminBytes, 0, adminSidPtr, adminBytes.Length);
+
+                SecurityIdentifier powerSid = new SecurityIdentifier(WellKnownSidType.BuiltinPowerUsersSid, null);
+                byte[] powerBytes = new byte[powerSid.BinaryLength];
+                powerSid.GetBinaryForm(powerBytes, 0);
+                powerSidPtr = Marshal.AllocHGlobal(powerBytes.Length);
+                Marshal.Copy(powerBytes, 0, powerSidPtr, powerBytes.Length);
+
+                SID_AND_ATTRIBUTES[] disableSids = new SID_AND_ATTRIBUTES[2];
+                disableSids[0] = new SID_AND_ATTRIBUTES { Sid = adminSidPtr, Attributes = 0 };
+                disableSids[1] = new SID_AND_ATTRIBUTES { Sid = powerSidPtr, Attributes = 0 };
+
+                if (CreateRestrictedToken(hToken, DISABLE_MAX_PRIVILEGE, (uint)disableSids.Length, disableSids, 0, IntPtr.Zero, 0, IntPtr.Zero, out hRestricted)) {
+                    if (CreateProcessAsUserW(hRestricted, exePath, cmdLine, IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, workDir, ref si, out pi)) {
+                        int rPid = pi.dwProcessId;
+                        CloseHandle(pi.hThread);
+                        CloseHandle(pi.hProcess);
+                        return "RESTRICTED_PID=" + rPid;
+                    }
+                    restrictedErr = Marshal.GetLastWin32Error();
+                } else {
+                    restrictedErr = Marshal.GetLastWin32Error();
+                }
+            }
+            if (!CreateProcessW(exePath, cmdLine, IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, workDir, ref si, out pi)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            int pid = pi.dwProcessId;
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return "DIRECT_PID=" + pid + "(restrictedErr=" + restrictedErr + ")";
+        } finally {
+            if (adminSidPtr != IntPtr.Zero) Marshal.FreeHGlobal(adminSidPtr);
+            if (powerSidPtr != IntPtr.Zero) Marshal.FreeHGlobal(powerSidPtr);
+            if (hRestricted != IntPtr.Zero) CloseHandle(hRestricted);
+            if (hToken != IntPtr.Zero) CloseHandle(hToken);
         }
-        int pid = pi.dwProcessId;
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        return pid;
     }
 }
 "@
     }
     $binWorkDir = Split-Path $PostgresExe -Parent
-    return [IsaacPgDetachedLauncher]::LaunchHiddenDetached($PostgresExe, "-D `"$DataDir`"", $binWorkDir)
+    return [IsaacPgRestrictedLauncher]::LaunchHiddenDetached($PostgresExe, "-D `"$DataDir`"", $binWorkDir)
 }
 
 # Helper: configurar postgresql.conf y pg_hba.conf en UTF-8 SIN BOM ANTES del primer arranque (evita reinicio extra y BOM)
@@ -999,7 +1118,7 @@ if (Test-Path (Join-Path $resolvedDataDir "PG_VERSION")) {
 
 if (-not $activeService -and $pgCtlExe -and (Test-Path (Join-Path $resolvedDataDir "PG_VERSION"))) {
     Write-InstallLog "Servicio postgresql-x64-16 no encontrado; registrando con pg_ctl register..."
-    & $pgCtlExe register -N "postgresql-x64-16" -D "$resolvedDataDir" -U "NT AUTHORITY\NetworkService" -S auto 2>&1 | ForEach-Object { Write-InstallLog "pg_ctl register: $_" }
+    & $pgCtlExe register -N "postgresql-x64-16" -D "$resolvedDataDir" -U "NT AUTHORITY\NetworkService" -P "" -S auto 2>&1 | ForEach-Object { Write-InstallLog "pg_ctl register: $_" }
     if (Get-Service -Name "postgresql-x64-16" -ErrorAction SilentlyContinue) {
         $activeService = "postgresql-x64-16"
     }

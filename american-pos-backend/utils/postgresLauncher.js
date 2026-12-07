@@ -13,6 +13,98 @@ function escapePsSingleQuoted(str) {
     return String(str || '').replace(/'/g, "''");
 }
 
+function buildUnprivilegedPostgresStartCommand(pgExe, dataDir) {
+    const safeExe = escapePsSingleQuoted(pgExe);
+    const safeData = escapePsSingleQuoted(dataDir);
+    const safeWorkDir = escapePsSingleQuoted(path.dirname(pgExe));
+    const psScript = [
+        `$ErrorActionPreference = 'Stop'`,
+        `Add-Type -TypeDefinition @"`,
+        `using System;`,
+        `using System.ComponentModel;`,
+        `using System.Runtime.InteropServices;`,
+        `using System.Security.Principal;`,
+        `public static class IsaacNodePgLauncher {`,
+        `  [StructLayout(LayoutKind.Sequential)] private struct SID_AND_ATTRIBUTES { public IntPtr Sid; public uint Attributes; }`,
+        `  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct STARTUPINFO { public int cb; public string lpReserved; public string lpDesktop; public string lpTitle; public int dwX; public int dwY; public int dwXSize; public int dwYSize; public int dwXCountChars; public int dwYCountChars; public int dwFillAttribute; public int dwFlags; public short wShowWindow; public short cbReserved2; public IntPtr lpReserved2; public IntPtr hStdInput; public IntPtr hStdOutput; public IntPtr hStdError; }`,
+        `  [StructLayout(LayoutKind.Sequential)] private struct PROCESS_INFORMATION { public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId; }`,
+        `  [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr GetCurrentProcess();`,
+        `  [DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(IntPtr h, uint a, out IntPtr t);`,
+        `  [DllImport("advapi32.dll", SetLastError = true)] private static extern bool CreateRestrictedToken(IntPtr e, uint f, uint dc, [In] SID_AND_ATTRIBUTES[] ds, uint pc, IntPtr dp, uint rc, IntPtr rs, out IntPtr nt);`,
+        `  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool CreateProcessAsUserW(IntPtr tok, string app, string cmd, IntPtr pa, IntPtr ta, bool inh, uint fl, IntPtr env, string wd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);`,
+        `  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool CreateProcessW(string app, string cmd, IntPtr pa, IntPtr ta, bool inh, uint fl, IntPtr env, string wd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);`,
+        `  [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr h);`,
+        `  public static string Launch(string exePath, string args, string workDir) {`,
+        `    var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si); si.dwFlags = 1; si.wShowWindow = 0;`,
+        `    PROCESS_INFORMATION pi; string cmd = "\\"" + exePath + "\\" " + args; uint fl = 0x08000000 | 0x00000200;`,
+        `    IntPtr hTok = IntPtr.Zero, hRes = IntPtr.Zero, aPtr = IntPtr.Zero, pPtr = IntPtr.Zero;`,
+        `    try {`,
+        `      if (OpenProcessToken(GetCurrentProcess(), 0x018B, out hTok)) {`,
+        `        var aSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null); byte[] ab = new byte[aSid.BinaryLength]; aSid.GetBinaryForm(ab, 0); aPtr = Marshal.AllocHGlobal(ab.Length); Marshal.Copy(ab, 0, aPtr, ab.Length);`,
+        `        var pSid = new SecurityIdentifier(WellKnownSidType.BuiltinPowerUsersSid, null); byte[] pb = new byte[pSid.BinaryLength]; pSid.GetBinaryForm(pb, 0); pPtr = Marshal.AllocHGlobal(pb.Length); Marshal.Copy(pb, 0, pPtr, pb.Length);`,
+        `        var sids = new SID_AND_ATTRIBUTES[] { new SID_AND_ATTRIBUTES { Sid = aPtr, Attributes = 0 }, new SID_AND_ATTRIBUTES { Sid = pPtr, Attributes = 0 } };`,
+        `        if (CreateRestrictedToken(hTok, 0x1, 2, sids, 0, IntPtr.Zero, 0, IntPtr.Zero, out hRes) && CreateProcessAsUserW(hRes, exePath, cmd, IntPtr.Zero, IntPtr.Zero, false, fl, IntPtr.Zero, workDir, ref si, out pi)) {`,
+        `          int rpid = pi.dwProcessId; CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return "RESTRICTED:" + rpid;`,
+        `        }`,
+        `      }`,
+        `      if (!CreateProcessW(exePath, cmd, IntPtr.Zero, IntPtr.Zero, false, fl, IntPtr.Zero, workDir, ref si, out pi)) { throw new Win32Exception(Marshal.GetLastWin32Error()); }`,
+        `      int pid = pi.dwProcessId; CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return "DIRECT:" + pid;`,
+        `    } finally {`,
+        `      if (aPtr != IntPtr.Zero) Marshal.FreeHGlobal(aPtr);`,
+        `      if (pPtr != IntPtr.Zero) Marshal.FreeHGlobal(pPtr);`,
+        `      if (hRes != IntPtr.Zero) CloseHandle(hRes);`,
+        `      if (hTok != IntPtr.Zero) CloseHandle(hTok);`,
+        `    }`,
+        `  }`,
+        `}`,
+        `"@`,
+        `$res = [IsaacNodePgLauncher]::Launch('${safeExe}', '-D "${safeData}"', '${safeWorkDir}')`,
+        `Write-Output $res`,
+        `exit 0`
+    ].join('\r\n');
+    return Buffer.from(psScript, 'utf16le').toString('base64');
+}
+
+function launchPostgresHiddenUnprivileged(pgExe, dataDir) {
+    return new Promise((resolve) => {
+        if (process.platform !== 'win32') {
+            try {
+                const c = spawn(pgExe, ['-D', dataDir], { detached: true, stdio: 'ignore' });
+                c.unref();
+                return resolve({ ok: true, detail: `POSIX:${c.pid}` });
+            } catch (e) {
+                return resolve({ ok: false, detail: e.message });
+            }
+        }
+        const encoded = buildUnprivilegedPostgresStartCommand(pgExe, dataDir);
+        let out = '';
+        let err = '';
+        let child;
+        try {
+            child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-OutputFormat', 'Text', '-EncodedCommand', encoded], {
+                windowsHide: true,
+                stdio: ['ignore', 'pipe', 'pipe']
+            });
+        } catch (spawnErr) {
+            return resolve({ ok: false, detail: spawnErr?.message || String(spawnErr) });
+        }
+        if (child.stdout) child.stdout.on('data', (d) => { out += d.toString(); });
+        if (child.stderr) child.stderr.on('data', (d) => { err += d.toString(); });
+        const timer = setTimeout(() => {
+            try { child.kill(); } catch (_) {}
+            resolve({ ok: false, detail: 'timeout' });
+        }, 12000);
+        child.on('error', (e) => {
+            clearTimeout(timer);
+            resolve({ ok: false, detail: e.message });
+        });
+        child.on('close', (code) => {
+            clearTimeout(timer);
+            resolve({ ok: code === 0, detail: (out || err || `exit=${code}`).trim() });
+        });
+    });
+}
+
 function buildEncodedPowerShellLaunchCommand(scriptPath, { sourceDir = '', userDataDir = '' } = {}) {
     const safeScript = escapePsSingleQuoted(scriptPath);
     const safeSource = escapePsSingleQuoted(sourceDir);
@@ -484,27 +576,39 @@ async function ensurePostgresRunningInternal(maxWaitSeconds = 25) {
         }
     }
 
-    // MÉTODO 2: Iniciar postgres.exe DIRECTAMENTE oculto (evita pg_ctl.exe que invoca cmd.exe /c y abre una consola negra visible en Windows)
+    // MÉTODO 2: Iniciar postgres.exe DIRECTAMENTE oculto con token restringido sin privilegios de Administrador
+    // (PostgreSQL en Windows rechaza correr como Administrador/Windows Sandbox; CreateRestrictedToken + CreateProcessAsUserW
+    // evita el rechazo check_root() Y evita pg_ctl.exe que abría la ventana negra cmd.exe)
     const effectivePgExe = pgExe || findPostgresExecutable();
     const effectiveDataDir = dataDir || findPostgresDataDir();
     if (effectivePgExe && effectiveDataDir) {
         cleanStalePid(effectiveDataDir);
-        let logFd = null;
         try {
-            const logDir = path.join(effectiveDataDir, 'log');
-            if (!fs.existsSync(logDir)) {
-                try { fs.mkdirSync(logDir, { recursive: true }); } catch (e) {}
+            const launchRes = await launchPostgresHiddenUnprivileged(effectivePgExe, effectiveDataDir);
+            console.log(`[PostgreSQL Launcher] Arranque oculto directo: ok=${launchRes.ok} (${launchRes.detail})`);
+
+            if (!launchRes.ok) {
+                // Fallback a spawn directo si PowerShell no estuvo disponible
+                let logFd = null;
+                try {
+                    const logDir = path.join(effectiveDataDir, 'log');
+                    if (!fs.existsSync(logDir)) {
+                        try { fs.mkdirSync(logDir, { recursive: true }); } catch (e) {}
+                    }
+                    logFd = fs.openSync(path.join(logDir, 'server.log'), 'a');
+                    const pgChild = spawn(effectivePgExe, ['-D', effectiveDataDir], {
+                        cwd: path.dirname(effectivePgExe),
+                        detached: true,
+                        stdio: ['ignore', logFd, logFd],
+                        windowsHide: true
+                    });
+                    pgChild.unref();
+                } finally {
+                    if (logFd !== null) {
+                        try { fs.closeSync(logFd); } catch (_) {}
+                    }
+                }
             }
-            const logFile = path.join(logDir, 'server.log');
-            logFd = fs.openSync(logFile, 'a');
-            const pgChild = spawn(effectivePgExe, ['-D', effectiveDataDir], {
-                cwd: path.dirname(effectivePgExe),
-                detached: true,
-                stdio: ['ignore', logFd, logFd],
-                windowsHide: true
-            });
-            pgChild.unref();
-            try { fs.closeSync(logFd); logFd = null; } catch (_) {}
 
             for (let i = 0; i < 20; i++) {
                 await new Promise(r => setTimeout(r, 500));
@@ -515,9 +619,6 @@ async function ensurePostgresRunningInternal(maxWaitSeconds = 25) {
                 }
             }
         } catch (e) {
-            if (logFd !== null) {
-                try { fs.closeSync(logFd); } catch (_) {}
-            }
             console.warn('[PostgreSQL Launcher] Aviso ejecutando postgres.exe directo:', e.message);
         }
     }
@@ -542,6 +643,8 @@ module.exports = {
     cleanStalePid,
     ensurePostgresRunning,
     buildEncodedPowerShellLaunchCommand,
+    buildUnprivilegedPostgresStartCommand,
+    launchPostgresHiddenUnprivileged,
     runElevatedPowerShellScript,
     wasPostgresFreshlyInstalled
 };
