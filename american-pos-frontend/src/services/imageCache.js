@@ -670,6 +670,62 @@ export const cacheAllProductImages = async (products, options = {}) => {
     }
 };
 
+/**
+ * Purga total de todas las capas de caché de imágenes (memoria RAM, colas en vuelo,
+ * CacheStorage del WebView y tabla legacy `imageCache` en SQLite/IndexedDB).
+ * Usado al cambiar o desvincular un comercio en dispositivos reutilizados.
+ */
+export const clearAllImageCaches = async () => {
+    for (const val of memoryCache.values()) {
+        revokeBlobUrlSafe(val);
+    }
+    while (pendingBlobRevocations.length > 0) {
+        revokeBlobUrlSafe(pendingBlobRevocations.shift());
+    }
+    memoryCache.clear();
+    inFlightFetches.clear();
+    failedFetchCooldown.clear();
+    backgroundQueue = [];
+    backgroundQueuedKeys.clear();
+    backgroundActiveWorkers = 0;
+    networkBackoffUntil = 0;
+    lanFastCircuitOpenUntil = 0;
+    sqliteImageCacheEmptyChecked = false;
+    sqliteImageCacheHasRows = false;
+    clearLanImagesUnreachable();
+    cacheInstance = null;
+
+    if (typeof window !== 'undefined' && 'caches' in window && typeof window.caches?.delete === 'function') {
+        try {
+            await window.caches.delete(CACHE_NAME);
+        } catch {
+            // Ignorar si CacheStorage no está disponible en este origen
+        }
+    } else if (typeof caches !== 'undefined' && typeof caches.delete === 'function') {
+        try {
+            await caches.delete(CACHE_NAME);
+        } catch {
+            // Ignorar
+        }
+    }
+
+    try {
+        if (db && typeof db.clear === 'function') {
+            await db.clear('imageCache');
+        }
+    } catch {
+        // Ignorar si el store no existe
+    }
+
+    try {
+        if (localDb?.imageCache && typeof localDb.imageCache.clear === 'function') {
+            await localDb.imageCache.clear();
+        }
+    } catch {
+        // Ignorar
+    }
+};
+
 export const resetImageCacheRuntimeForTests = () => {
     for (const val of memoryCache.values()) {
         revokeBlobUrlSafe(val);

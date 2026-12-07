@@ -113,7 +113,27 @@ router.get('/cloud-config', requirePermission('canManageSettings'), (_req, res) 
  */
 router.put('/cloud-config', requirePermission('canManageSettings'), async (req, res) => {
     try {
-        const { supabaseUrl, anonKey, serviceKey, branchId } = req.body || {};
+        const { supabaseUrl, anonKey, serviceKey, branchId, claimOwnership } = req.body || {};
+        if (!SupabaseSyncService._isIsolatedEnv()) {
+            SupabaseSyncService.refreshCredentials();
+            const candidateServiceKey = String(serviceKey || '').trim() || SupabaseSyncService.serviceKey;
+            if (supabaseUrl && candidateServiceKey) {
+                const ownership = await SupabaseSyncService.verifyProjectOwnership({
+                    supabaseUrl,
+                    serviceKey: candidateServiceKey,
+                    claimIfMissing: true,
+                    forceClaim: Boolean(claimOwnership)
+                });
+                if (ownership?.conflict) {
+                    return res.status(409).json({
+                        error: ownership.message,
+                        code: ownership.code,
+                        ownershipConflict: ownership
+                    });
+                }
+            }
+        }
+
         const saved = SupabaseSyncService.saveClientConfig({
             supabaseUrl,
             anonKey,
@@ -139,7 +159,9 @@ router.put('/cloud-config', requirePermission('canManageSettings'), async (req, 
 
         return res.json({
             success: true,
-            message: 'Configuración de nube Supabase guardada y cifrada en esta PC.',
+            message: claimOwnership
+                ? 'Propiedad del proyecto Supabase transferida a esta PC y configuración cifrada guardada.'
+                : 'Configuración de nube Supabase guardada, bloqueada a este comercio y cifrada en esta PC.',
             ...saved.admin,
             clientConfig: saved.client
         });

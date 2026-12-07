@@ -391,8 +391,35 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
             }
         } else {
             const previousFp = getPairedServerFingerprint();
-            const nextFp = String(telemetry?.serverFingerprint || '').trim();
-            const switchingTenant = Boolean(previousFp && nextFp && previousFp !== nextFp);
+            const rawPrevUrl = String(api?.defaults?.baseURL || localStorage.getItem('isaac_pos_server_ip') || '').trim();
+            const previousBaseUrl = rawPrevUrl
+                ? String(formatServerUrl(rawPrevUrl) || '').trim().toLowerCase().replace(/\/+$/, '')
+                : '';
+            const nextBaseUrl = String(formatServerUrl(cleanIp) || '')
+                .trim()
+                .toLowerCase()
+                .replace(/\/+$/, '');
+
+            let nextFp = String(telemetry?.serverFingerprint || '').trim();
+            if (!nextFp && nextBaseUrl) {
+                try {
+                    const helloRes = await axios.get(`${nextBaseUrl}/hello`, { timeout: 2200 });
+                    nextFp = String(helloRes?.data?.serverFingerprint || '').trim();
+                } catch {
+                    // Si el servidor destino está temporalmente inalcanzable, evaluar por cambio de origen
+                }
+            }
+
+            const sameServerByFingerprint = Boolean(previousFp && nextFp && previousFp === nextFp);
+            const differentServerByFingerprint = Boolean(previousFp && nextFp && previousFp !== nextFp);
+            const originChangedWithoutSameFp = Boolean(
+                previousBaseUrl &&
+                nextBaseUrl &&
+                previousBaseUrl !== nextBaseUrl &&
+                !sameServerByFingerprint
+            );
+            const switchingTenant = differentServerByFingerprint || originChangedWithoutSameFp;
+
             if (switchingTenant) {
                 const resetRes = await resetLocalTenantWorkspace({ force: false });
                 if (!resetRes.cleared && resetRes.reason === 'PENDING_OPERATIONS') {

@@ -1,4 +1,6 @@
 const axios = require('axios');
+const crypto = require('crypto');
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
@@ -7,6 +9,10 @@ const SyncOutbox = require('../database/models/SyncOutbox');
 const { sequelize } = require('../database/connection');
 const { runWithTenantContext } = require('../database/tenantContext');
 const { readJson, getUserSettings, normalizeCompanyId } = require('../utils/helpers');
+
+const OWNER_LOCK_ROW_ID = 'owner_lock';
+const OWNER_LOCK_MARKER = 'OWNER_LOCK_V1';
+const OWNERSHIP_CACHE_TTL_MS = 10 * 60 * 1000;
 
 const REQUIRED_CLOUD_TABLES = [
     'cloud_configuracion',
@@ -90,7 +96,222 @@ class SupabaseSyncService {
         this.branchId = process.env.POS_BRANCH_ID || 'principal';
         this.isSyncing = false;
         this.timer = null;
+        this._verifiedOwnershipCache = null;
+        this._ownershipConflict = null;
+        this._ephemeralOwnerFingerprint = '';
         this.refreshCredentials();
+    }
+
+    getLocalOwnerFingerprint() {
+        const envOverride = String(process.env.CLOUD_OWNER_FINGERPRINT || '').trim();
+        if (envOverride) return envOverride;
+
+        if (!this._isIsolatedEnv()) {
+            try {
+                const SecretVault = require('../config/secretVault');
+                const stored = String(SecretVault.getSecret('CLOUD_OWNER_FINGERPRINT') || '').trim();
+                if (stored) return stored;
+
+                const companyId = String(process.env.DEFAULT_COMPANY_ID || process.env.COMPANY_ID || '2');
+                const seedSecret = String(process.env.SYNC_SECRET_KEY || process.env.JWT_SECRET || crypto.randomBytes(16).toString('hex'));
+                const generated = crypto
+                    .createHash('sha256')
+                    .update(`${os.hostname()}|${companyId}|${seedSecret.slice(0, 16)}`)
+                    .digest('hex')
+                    .slice(0, 24);
+                SecretVault.setSecret('CLOUD_OWNER_FINGERPRINT', generated);
+                return generated;
+            } catch (_) {
+                // Fallback a huella en memoria si el vault no está accesible
+            }
+        }
+
+        if (!this._ephemeralOwnerFingerprint) {
+            const companyId = String(process.env.DEFAULT_COMPANY_ID || process.env.COMPANY_ID || '2');
+            const seedSecret = String(process.env.SYNC_SECRET_KEY || process.env.JWT_SECRET || os.hostname());
+            this._ephemeralOwnerFingerprint = crypto
+                .createHash('sha256')
+                .update(`${os.hostname()}|${companyId}|${seedSecret.slice(0, 16)}`)
+                .digest('hex')
+                .slice(0, 24);
+        }
+        return this._ephemeralOwnerFingerprint;
+    }
+
+    _getLocalBusinessLabel() {
+        try {
+            const paths = require('../config/paths');
+            const settings = readJson(paths.SETTINGS_FILE) || {};
+            const companyKey = normalizeCompanyId(process.env.COMPANY_ID || '2');
+            const comp = getUserSettings(settings, companyKey) || {};
+            const name = String(comp.businessInfo?.name || comp.businessName || '').trim();
+            if (name) return name.slice(0, 120);
+        } catch (_) {}
+        return `Comercio POS (${os.hostname()})`;
+    }
+
+    /**
+     * Verifica (y opcionalmente reclama) el candado de propiedad del proyecto Supabase (`id = 'owner_lock'` en
+     * `cloud_configuracion`, invisible para `anon`/`authenticated` por RLS `USING (id = 'general')`).
+     * Impide que dos PCs/comercios distintos escriban o se sobrescriban por error en el mismo proyecto Supabase.
+     */
+    async verifyProjectOwnership({ supabaseUrl, serviceKey, claimIfMissing = false, forceClaim = false } = {}) {
+        const targetUrl = validateSupabaseUrl(supabaseUrl || this.supabaseUrl);
+        const targetServiceKey = String(serviceKey || '').trim() || this.serviceKey;
+        if (!targetServiceKey) {
+            return { ok: false, error: 'Falta Service Role Key para verificar propiedad del proyecto.' };
+        }
+
+        const localFp = this.getLocalOwnerFingerprint();
+        const localBusiness = this._getLocalBusinessLabel();
+        const localHost = String(os.hostname() || 'PC-POS').slice(0, 120);
+        const headers = {
+            apikey: targetServiceKey,
+            Authorization: `Bearer ${targetServiceKey}`,
+            'Content-Type': 'application/json'
+        };
+
+        let existingRow = null;
+        try {
+            const res = await axios.get(
+                `${targetUrl}/rest/v1/cloud_configuracion?id=eq.${OWNER_LOCK_ROW_ID}&select=id,rif_cedula,nombre_negocio,direccion,modo_moneda,actualizado_el&limit=1`,
+                { headers, timeout: 8000, validateStatus: () => true }
+            );
+            if (res.status === 404 || res.data?.code === 'PGRST205' || res.data?.code === '42P01') {
+                return { ok: true, conflict: false, status: 'table_missing', localFingerprintPrefix: localFp.slice(0, 8) };
+            }
+            if (res.status < 200 || res.status >= 300) {
+                return {
+                    ok: false,
+                    conflict: false,
+                    transientError: true,
+                    status: 'remote_error',
+                    error: res.data?.message || `HTTP ${res.status}`
+                };
+            }
+            existingRow = Array.isArray(res.data) && res.data.length > 0 ? res.data[0] : null;
+        } catch (err) {
+            return {
+                ok: false,
+                conflict: false,
+                transientError: true,
+                status: 'network_error',
+                error: err?.message || 'Error de red verificando propiedad del proyecto Supabase'
+            };
+        }
+
+        const remoteFp = String(existingRow?.rif_cedula || '').trim();
+        if (remoteFp && remoteFp === localFp) {
+            this._verifiedOwnershipCache = { key: `${targetUrl}|${localFp}`, verifiedAt: Date.now() };
+            this._ownershipConflict = null;
+            return {
+                ok: true,
+                conflict: false,
+                status: 'owned_by_this_pc',
+                ownerBusinessName: existingRow.nombre_negocio || localBusiness,
+                ownerHost: existingRow.direccion || localHost,
+                ownerFingerprintPrefix: remoteFp.slice(0, 8),
+                localFingerprintPrefix: localFp.slice(0, 8),
+                lockedAt: existingRow.actualizado_el || null
+            };
+        }
+
+        if (remoteFp && remoteFp !== localFp && !forceClaim) {
+            const ownerBusinessName = String(existingRow?.nombre_negocio || 'Otro comercio').trim();
+            const ownerHost = String(existingRow?.direccion || 'otra PC').trim();
+            const conflictInfo = {
+                ok: false,
+                conflict: true,
+                code: 'CLOUD_PROJECT_OWNED_BY_ANOTHER_STORE',
+                status: 'owned_by_another_store',
+                ownerBusinessName,
+                ownerHost,
+                ownerFingerprintPrefix: remoteFp.slice(0, 8),
+                localFingerprintPrefix: localFp.slice(0, 8),
+                lockedAt: existingRow?.actualizado_el || null,
+                message: `Este proyecto Supabase ya pertenece a otro comercio ("${ownerBusinessName}" en ${ownerHost}). Crea un proyecto Supabase independiente para este cliente para evitar cruzar o sobrescribir datos.`
+            };
+            if (targetUrl === this.supabaseUrl) {
+                this._ownershipConflict = conflictInfo;
+                this._verifiedOwnershipCache = null;
+            }
+            return conflictInfo;
+        }
+
+        if (claimIfMissing || forceClaim) {
+            const lockPayload = {
+                id: OWNER_LOCK_ROW_ID,
+                tasa_cambio: 1.0,
+                nombre_negocio: localBusiness,
+                rif_cedula: localFp,
+                direccion: localHost,
+                modo_moneda: OWNER_LOCK_MARKER,
+                iva_porcentaje: 0,
+                igtf_porcentaje: 0,
+                actualizado_el: new Date().toISOString()
+            };
+            const writeRes = await axios.post(
+                `${targetUrl}/rest/v1/cloud_configuracion`,
+                [lockPayload],
+                {
+                    headers: { ...headers, Prefer: 'resolution=merge-duplicates' },
+                    timeout: 8000,
+                    validateStatus: () => true
+                }
+            );
+            if (writeRes.status < 200 || writeRes.status >= 300) {
+                return {
+                    ok: false,
+                    conflict: false,
+                    transientError: true,
+                    status: 'claim_failed',
+                    error: writeRes.data?.message || `HTTP ${writeRes.status}`
+                };
+            }
+            this._verifiedOwnershipCache = { key: `${targetUrl}|${localFp}`, verifiedAt: Date.now() };
+            this._ownershipConflict = null;
+            return {
+                ok: true,
+                conflict: false,
+                status: forceClaim ? 'ownership_transferred' : 'claimed',
+                ownerBusinessName: localBusiness,
+                ownerHost: localHost,
+                ownerFingerprintPrefix: localFp.slice(0, 8),
+                localFingerprintPrefix: localFp.slice(0, 8)
+            };
+        }
+
+        return {
+            ok: true,
+            conflict: false,
+            status: 'unclaimed',
+            localFingerprintPrefix: localFp.slice(0, 8)
+        };
+    }
+
+    async _ensureOwnershipForSync() {
+        if (!this.supabaseUrl || !this.serviceKey) return false;
+        const localFp = this.getLocalOwnerFingerprint();
+        const cacheKey = `${this.supabaseUrl}|${localFp}`;
+        if (
+            this._verifiedOwnershipCache &&
+            this._verifiedOwnershipCache.key === cacheKey &&
+            (Date.now() - this._verifiedOwnershipCache.verifiedAt) < OWNERSHIP_CACHE_TTL_MS
+        ) {
+            return true;
+        }
+
+        const check = await this.verifyProjectOwnership({
+            supabaseUrl: this.supabaseUrl,
+            serviceKey: this.serviceKey,
+            claimIfMissing: true,
+            forceClaim: false
+        });
+        if (check.conflict) {
+            console.error(`[SUPABASE OWNERSHIP LOCK] 🛑 Sincronización bloqueada: ${check.message}`);
+            return false;
+        }
+        return Boolean(check.ok);
     }
 
     refreshCredentials(options = {}) {
@@ -203,7 +424,9 @@ class SupabaseSyncService {
             hasServiceKey,
             serviceKeyMasked: hasServiceKey ? maskKeyTail(this.serviceKey) : '',
             branchId: this.branchId || 'principal',
-            isSyncing: Boolean(this.isSyncing)
+            isSyncing: Boolean(this.isSyncing),
+            ownerFingerprintPrefix: this.getLocalOwnerFingerprint().slice(0, 8),
+            ownershipConflict: this._ownershipConflict || null
         };
     }
 
@@ -232,6 +455,8 @@ class SupabaseSyncService {
         this.branchId = cleanBranch;
         this._lastConfigSignature = null;
         this._configNextRetryAt = 0;
+        this._verifiedOwnershipCache = null;
+        this._ownershipConflict = null;
 
         return {
             admin: this.getAdminConfig(),
@@ -253,6 +478,8 @@ class SupabaseSyncService {
         this.branchId = 'principal';
         this._lastConfigSignature = null;
         this._configNextRetryAt = 0;
+        this._verifiedOwnershipCache = null;
+        this._ownershipConflict = null;
 
         return {
             admin: this.getAdminConfig(),
@@ -372,9 +599,17 @@ class SupabaseSyncService {
             authFunctionError = err?.message || 'Error consultando Edge Function pos-cloud-auth';
         }
 
+        const ownership = await this.verifyProjectOwnership({
+            supabaseUrl: normalizedUrl,
+            serviceKey: targetServiceKey,
+            claimIfMissing: false,
+            forceClaim: false
+        });
+
         const allTablesOk = tables.every((t) => t.ok);
         const cloudV2Ready = allTablesOk && extendedProductsSchemaOk && authFunctionOk;
-        const ok = cloudV2Ready && bucketOk && (!anonCheck.tested || anonCheck.ok);
+        const ownershipBlocked = Boolean(ownership?.conflict);
+        const ok = !ownershipBlocked && cloudV2Ready && bucketOk && (!anonCheck.tested || anonCheck.ok);
 
         return {
             ok,
@@ -385,6 +620,8 @@ class SupabaseSyncService {
             authFunction: { name: 'pos-cloud-auth', ok: authFunctionOk, status: authFunctionStatus, error: authFunctionError },
             bucket: { name: 'product-images', ok: bucketOk, error: bucketError },
             anonCheck,
+            ownership,
+            ...(ownershipBlocked ? { code: ownership.code, error: ownership.message, ownershipConflict: ownership } : {}),
             missingTables: tables.filter((t) => !t.ok).map((t) => t.name)
         };
     }
@@ -482,6 +719,15 @@ class SupabaseSyncService {
         }
 
         if (this.isSyncing) return { success: false, message: 'Sincronización en curso' };
+        const ownershipOk = await this._ensureOwnershipForSync();
+        if (!ownershipOk) {
+            return {
+                success: false,
+                blocked: true,
+                code: this._ownershipConflict?.code || 'CLOUD_OWNERSHIP_CHECK_FAILED',
+                message: this._ownershipConflict?.message || 'No se pudo verificar propiedad exclusiva del proyecto Supabase.'
+            };
+        }
         this.isSyncing = true;
 
         return await runWithTenantContext({ companyId: '', userId: 'system-supabase-sync', isSuperAdmin: true }, async () => {
@@ -702,6 +948,10 @@ class SupabaseSyncService {
         if (!this.serviceKey || !this.supabaseUrl) return;
         const now = Date.now();
         if (!force && this._configNextRetryAt && now < this._configNextRetryAt) {
+            return;
+        }
+        const ownershipOk = await this._ensureOwnershipForSync();
+        if (!ownershipOk) {
             return;
         }
         try {
@@ -1002,6 +1252,15 @@ class SupabaseSyncService {
         if (!this.supabaseUrl || !this.serviceKey) {
             return { success: false, skipped: true, reason: 'not_configured' };
         }
+        const ownershipOk = await this._ensureOwnershipForSync();
+        if (!ownershipOk) {
+            return {
+                success: false,
+                blocked: true,
+                code: this._ownershipConflict?.code || 'CLOUD_OWNERSHIP_CHECK_FAILED',
+                error: this._ownershipConflict?.message || 'Proyecto Supabase bloqueado por pertenecer a otro comercio.'
+            };
+        }
         if (this._fullSyncInFlight) {
             return this._fullSyncInFlight;
         }
@@ -1279,6 +1538,16 @@ class SupabaseSyncService {
         }
         if (!this.supabaseUrl || !this.serviceKey) {
             return { success: false, skipped: true, imported: 0, errors: 0 };
+        }
+        const ownershipOk = await this._ensureOwnershipForSync();
+        if (!ownershipOk) {
+            return {
+                success: false,
+                blocked: true,
+                code: this._ownershipConflict?.code || 'CLOUD_OWNERSHIP_CHECK_FAILED',
+                imported: 0,
+                errors: 0
+            };
         }
         if (this._isPullingMobileSales) {
             return { success: false, skipped: true, reason: 'in_flight', imported: 0, errors: 0 };

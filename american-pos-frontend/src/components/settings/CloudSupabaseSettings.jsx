@@ -37,6 +37,8 @@ export default function CloudSupabaseSettings() {
     const [showServiceKey, setShowServiceKey] = useState(false);
 
     const [testResult, setTestResult] = useState(null);
+    const [ownershipConflict, setOwnershipConflict] = useState(null);
+    const [confirmTransferOwnership, setConfirmTransferOwnership] = useState(false);
     const [schemaSql, setSchemaSql] = useState('');
     const [showSqlPreview, setShowSqlPreview] = useState(false);
     const [loadingSql, setLoadingSql] = useState(false);
@@ -52,6 +54,8 @@ export default function CloudSupabaseSettings() {
             setSupabaseUrl(data?.supabaseUrl || '');
             setAnonKey(data?.anonKey || '');
             setBranchId(data?.branchId || 'principal');
+            setOwnershipConflict(data?.ownershipConflict || null);
+            setConfirmTransferOwnership(false);
             setServiceKey('');
         } catch (err) {
             toast.error(err?.response?.data?.error || 'No se pudo cargar la configuración de Nube Supabase');
@@ -82,8 +86,12 @@ export default function CloudSupabaseSettings() {
                 anonKey: anonKey.trim() || undefined
             });
             setTestResult(data);
-            if (data?.ok) {
-                toast.success('Conexión verificada: todas las tablas cloud_* y Storage están listos.');
+            setOwnershipConflict(data?.ownershipConflict || null);
+            setConfirmTransferOwnership(false);
+            if (data?.ownershipConflict) {
+                toast.error(data.ownershipConflict.message || 'Este proyecto Supabase ya pertenece a otro comercio.');
+            } else if (data?.ok) {
+                toast.success('Conexión verificada: todas las tablas cloud_*, Storage y candado de comercio están listos.');
             } else if (Array.isArray(data?.missingTables) && data.missingTables.length > 0) {
                 toast.error(`Faltan ${data.missingTables.length} tabla(s) en tu Supabase. Usa "Copiar SQL de Instalación".`);
             } else {
@@ -114,18 +122,25 @@ export default function CloudSupabaseSettings() {
                 supabaseUrl: supabaseUrl.trim(),
                 anonKey: anonKey.trim(),
                 serviceKey: serviceKey.trim() || undefined,
-                branchId: branchId.trim() || 'principal'
+                branchId: branchId.trim() || 'principal',
+                ...(confirmTransferOwnership ? { claimOwnership: true } : {})
             });
             setConfigured(Boolean(data?.configured));
             setClientRealtimeConfigured(Boolean(data?.clientRealtimeConfigured));
             setHasServiceKey(Boolean(data?.hasServiceKey));
             setServiceKeyMasked(data?.serviceKeyMasked || '');
+            setOwnershipConflict(null);
+            setConfirmTransferOwnership(false);
             setServiceKey('');
             if (data?.clientConfig) {
                 setRuntimeCloudConfig(data.clientConfig, api?.defaults?.baseURL || getBaseUrl());
             }
-            toast.success('Nube Supabase guardada cifrada (DPAPI) y propagada a los terminales.');
+            toast.success(data?.message || 'Nube Supabase guardada cifrada (DPAPI) y propagada a los terminales.');
         } catch (err) {
+            if (err?.response?.status === 409 && err?.response?.data?.ownershipConflict) {
+                setOwnershipConflict(err.response.data.ownershipConflict);
+                setConfirmTransferOwnership(false);
+            }
             toast.error(err?.response?.data?.error || err?.message || 'Error guardando configuración');
         } finally {
             setSaving(false);
@@ -145,6 +160,8 @@ export default function CloudSupabaseSettings() {
             setServiceKey('');
             setBranchId('principal');
             setTestResult(null);
+            setOwnershipConflict(null);
+            setConfirmTransferOwnership(false);
             setConfirmDisconnect(false);
             clearRuntimeCloudConfig();
             toast.success('Nube Supabase desconectada. Este local opera ahora 100% en modo local.');
@@ -390,6 +407,35 @@ export default function CloudSupabaseSettings() {
                             )
                         )}
                     </div>
+
+                    {/* Alerta crítica: Conflicto de propiedad de proyecto Supabase (anti-cruce entre clientes) */}
+                    {ownershipConflict && (
+                        <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-300 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-100 space-y-2">
+                            <div className="flex items-start gap-2 font-extrabold">
+                                <AlertTriangle size={17} className="shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                                <div className="space-y-1">
+                                    <p>Proyecto Supabase bloqueado por pertenecer a otro comercio</p>
+                                    <p className="font-medium text-[11px] leading-relaxed">
+                                        {ownershipConflict.message}
+                                    </p>
+                                    <p className="font-mono text-[10px] opacity-80">
+                                        Propietario actual: {ownershipConflict.ownerBusinessName} ({ownershipConflict.ownerHost}) · ID {ownershipConflict.ownerFingerprintPrefix}… vs esta PC {ownershipConflict.localFingerprintPrefix}…
+                                    </p>
+                                </div>
+                            </div>
+                            <label className="flex items-start gap-2 pt-1 text-[11px] font-bold text-rose-800 dark:text-rose-200 cursor-pointer select-none">
+                                <input
+                                    type="checkbox"
+                                    checked={confirmTransferOwnership}
+                                    onChange={(e) => setConfirmTransferOwnership(e.target.checked)}
+                                    className="mt-0.5 rounded border-rose-400"
+                                />
+                                <span>
+                                    Solo si reemplazaste la PC física del MISMO negocio: autorizo transferir la propiedad de este proyecto Supabase a esta PC al pulsar «Guardar y Activar Nube».
+                                </span>
+                            </label>
+                        </div>
+                    )}
 
                     {/* Resultado de diagnóstico de conexión */}
                     {testResult && (

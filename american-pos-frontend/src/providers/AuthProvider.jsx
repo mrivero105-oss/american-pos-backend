@@ -11,7 +11,7 @@ import { normalizeTerminalId, validateLicenseKeyLocally } from '../utils/clientL
 import { IDLE_LOCK_CHANGED_EVENT, getIdleLockTimeoutMs } from '../utils/idleLockSettings';
 import { db as primaryDb } from '../services/db';
 import localDb from '../db/localDb';
-import { resetLocalTenantWorkspace, countPendingLocalOperations } from '../utils/mobileResilience';
+import { reconcileTenantBoundaryOnOnlineLogin } from '../utils/mobileResilience';
 
 const OFFLINE_VERIFIERS_KEY = 'isaac_pos_offline_verifiers';
 const LEGACY_OFFLINE_BIO_HASHES_KEY = 'isaac_pos_offline_bio_hashes';
@@ -19,106 +19,10 @@ const OFFLINE_LOGIN_LOCKOUT_KEY = 'isaac_pos_offline_login_attempts';
 const SESSION_REVOKED_KEY = 'isaac_pos_session_revoked';
 const EXPLICIT_LOGOUT_KEY = 'isaac_pos_explicit_logout';
 const LAST_ONLINE_AUTH_KEY = 'isaac_pos_last_online_auth_at';
-const LAST_TENANT_KEY = 'isaac_pos_last_tenant_key';
 const MAX_OFFLINE_SESSION_MS = 24 * 60 * 60 * 1000;
 const MAX_OFFLINE_LOGIN_ATTEMPTS = 5;
 const OFFLINE_LOGIN_LOCK_MS = 5 * 60 * 1000;
 let memoryOfflineAttempts = { count: 0, lockUntil: 0 };
-
-async function clearNonFinancialTenantCaches() {
-    const cacheStores = ['products', 'categories', 'customers', 'suppliers', 'promotions', 'variants', 'imageCache'];
-    for (const storeName of cacheStores) {
-        if (primaryDb && typeof primaryDb.clear === 'function') {
-            await primaryDb.clear(storeName).catch(() => {});
-        }
-    }
-    const localCacheTables = ['products', 'customers', 'suppliers', 'variants'];
-    for (const tbl of localCacheTables) {
-        if (localDb && localDb[tbl] && typeof localDb[tbl].clear === 'function') {
-            await localDb[tbl].clear().catch(() => {});
-        }
-    }
-    if (typeof localStorage !== 'undefined') {
-        const ephemeralKeys = [
-            'isaac_mobile_active_cart_v1',
-            'pos_mobile_current_shift',
-            'pos_held_sales',
-            'pos_held_orders',
-            'pos_business_settings',
-            'pos_cached_business_info',
-            'pos_tax_settings',
-            'pos_exchange_rate',
-            'pos_cached_exchange_rate',
-            'pos_euro_rate',
-            'pos_binance_rate',
-            'pos_payment_methods',
-            'pos_categories',
-            'isaac_pos_products_last_sync',
-            'isaac_pos_products_delta_since',
-            'pos_mobile_products_last_sync',
-            'isaac_pos_cached_cashiers'
-        ];
-        for (const key of ephemeralKeys) {
-            try {
-                localStorage.removeItem(key);
-            } catch (err) {
-                console.warn('[Auth] Error limpiando caché tenant:', err?.message || err);
-            }
-        }
-    }
-}
-
-function normalizeTenantCompanyId(rawCompany) {
-    const clean = String(rawCompany || '').trim();
-    const lower = clean.toLowerCase();
-    if (!clean || lower === 'default' || lower === 'admin' || lower === 'null' || lower === 'undefined') {
-        return '2';
-    }
-    return clean;
-}
-
-async function reconcileTenantBoundaryOnOnlineLogin(userData) {
-    if (!userData || typeof localStorage === 'undefined') return;
-    const rawNextCompany = String(userData.companyId || '').trim();
-    if (!rawNextCompany) return;
-    const nextCompany = normalizeTenantCompanyId(rawNextCompany);
-    const rawBranch = userData.activeBranchId || userData.branchId || 'global';
-    const nextBranch = String(rawBranch).trim() || 'global';
-    const nextTenantKey = `${nextCompany}:${nextBranch}`;
-
-    const prevTenantKey = String(localStorage.getItem(LAST_TENANT_KEY) || '').trim();
-    const rawPrevCompany = prevTenantKey
-        ? prevTenantKey.split(':')[0]
-        : String(localStorage.getItem('companyId') || '').trim();
-    const prevCompany = rawPrevCompany ? normalizeTenantCompanyId(rawPrevCompany) : '';
-
-    const companyChanged = Boolean(prevCompany && prevCompany !== nextCompany);
-    const prevBranch = prevTenantKey ? (prevTenantKey.split(':')[1] || 'global') : '';
-    const tenantChanged = Boolean(prevTenantKey && (companyChanged || (prevBranch && prevBranch !== nextBranch)));
-
-    if (companyChanged || tenantChanged) {
-        const pending = await countPendingLocalOperations().catch(() => ({ total: 0 }));
-        if (companyChanged && pending.total === 0) {
-            await resetLocalTenantWorkspace({ force: false, keepAuthToken: true }).catch((err) => {
-                console.warn('[Auth] Error reseteando workspace multi-tenant:', err?.message || err);
-            });
-        } else {
-            await clearNonFinancialTenantCaches();
-            if (companyChanged && pending.total > 0 && typeof window !== 'undefined') {
-                console.warn(`[Auth] Cambio de empresa (${prevCompany} -> ${nextCompany}) con ${pending.total} operaciones pendientes aisladas.`);
-                window.dispatchEvent(new CustomEvent('isaac-tenant-pending-ops', {
-                    detail: { previousCompanyId: prevCompany, nextCompanyId: nextCompany, pendingCount: pending.total }
-                }));
-            }
-        }
-    }
-
-    try {
-        localStorage.setItem(LAST_TENANT_KEY, nextTenantKey);
-    } catch (err) {
-        console.warn('[Auth] Error guardando tenant key:', err?.message || err);
-    }
-}
 
 function markOnlineAuthSuccess() {
     try {
@@ -1486,7 +1390,7 @@ export const AuthProvider = ({ children }) => {
             const cloudRes = await cloudAuthAndDataService.loginWithSupabaseCloud(cleanUsername, password);
             if (cloudRes?.success && cloudRes.user) {
                 const cloudUser = { ...cloudRes.user, isCloudMode: true, isOfflineMode: true };
-                await reconcileTenantBoundaryOnOnlineLogin(cloudUser);
+                await reconcileTenantBoundaryOnOnlineLogin(cloudUser, { isCloudLogin: true });
                 sessionExpiredRef.current = false;
                 markOnlineAuthSuccess();
                 saveOfflineLoginLockState({ count: 0, lockUntil: 0 });
@@ -1555,7 +1459,7 @@ export const AuthProvider = ({ children }) => {
                 secureMobileStorage.setToken(token);
             }
             if (userData) {
-                await reconcileTenantBoundaryOnOnlineLogin(userData);
+                await reconcileTenantBoundaryOnOnlineLogin(userData, { serverOrigin: api?.defaults?.baseURL || getBaseUrl() });
             }
             sessionExpiredRef.current = false;
             markOnlineAuthSuccess();
@@ -1727,7 +1631,7 @@ export const AuthProvider = ({ children }) => {
                 secureMobileStorage.setToken(token);
             }
             if (userData) {
-                await reconcileTenantBoundaryOnOnlineLogin(userData);
+                await reconcileTenantBoundaryOnOnlineLogin(userData, { serverOrigin: api?.defaults?.baseURL || getBaseUrl() });
             }
             sessionExpiredRef.current = false;
             markOnlineAuthSuccess();
