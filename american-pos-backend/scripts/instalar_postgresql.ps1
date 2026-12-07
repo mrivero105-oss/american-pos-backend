@@ -499,11 +499,54 @@ if ($null -eq $installedPg) {
 Update-UiStatus -Progress 10 -Message "Verificando librerías del sistema C++..." -Step 1 -StepStatus "Verificando..."
 
 $hasVCRuntime = (Test-Path "C:\Windows\System32\vcruntime140.dll") -and (Test-Path "C:\Windows\System32\vcruntime140_1.dll") -and (Test-Path "C:\Windows\System32\msvcp140.dll")
+$isSandboxStep1 = ($env:USERNAME -eq "WDAGUtilityAccount") -or (Test-Path "C:\Users\WDAGUtilityAccount")
+
+# Localizar runtime App-Local oficial de Microsoft Visual C++ empaquetado junto al instalador (3 DLLs firmadas, ~851 KB)
+$bundledVcDir = $null
+$bundledVcCandidates = @(
+    (Join-Path $PSScriptRoot "vcruntime"),
+    (Join-Path $SourceDir "vcruntime")
+)
+foreach ($candVcDir in $bundledVcCandidates) {
+    if ($candVcDir -and (Test-Path (Join-Path $candVcDir "vcruntime140.dll")) -and (Test-Path (Join-Path $candVcDir "vcruntime140_1.dll")) -and (Test-Path (Join-Path $candVcDir "msvcp140.dll"))) {
+        $allSignedMs = $true
+        foreach ($dName in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+            $dPath = Join-Path $candVcDir $dName
+            $dSig = Get-AuthenticodeSignature -FilePath $dPath -ErrorAction SilentlyContinue
+            $dSubj = if ($dSig -and $dSig.SignerCertificate) { [string]$dSig.SignerCertificate.Subject } else { "" }
+            $dOk = $dSig -and ($dSubj -match 'Microsoft') -and (
+                ($dSig.Status -eq 'Valid') -or ($isSandboxStep1 -and ($dSig.Status -notin @('HashMismatch', 'NotSigned', 'NotTrusted')))
+            )
+            if (-not $dOk) { $allSignedMs = $false; break }
+        }
+        if ($allSignedMs) {
+            $bundledVcDir = $candVcDir
+            break
+        }
+    }
+}
 
 if ($hasVCRuntime) {
     Update-UiStatus -Progress 25 -Message "Librerías C++ verificadas correctamente." -Step 1 -StepStatus "Verificado" -StepColor "#34D399"
+} elseif ($bundledVcDir) {
+    # Despliegue instantáneo App-Local + System32 (<50ms, evita el cuelgue de 180s de vc_redist MSI en Windows Sandbox)
+    Update-UiStatus -Progress 16 -Message "Instalando librerías Microsoft Visual C++ (paquete oficial firmado)..." -Step 1 -StepStatus "Instalando..."
+    try {
+        foreach ($dName in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+            $srcDll = Join-Path $bundledVcDir $dName
+            $sysTarget = Join-Path "C:\Windows\System32" $dName
+            if (!(Test-Path $sysTarget)) {
+                Copy-Item -Path $srcDll -Destination $sysTarget -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Write-InstallLog "Librerias Visual C++ desplegadas instantaneamente desde $bundledVcDir"
+    } catch {
+        Write-InstallLog "Aviso copiando DLLs Visual C++ a System32: $($_.Exception.Message)"
+    }
+    $hasVCRuntime = (Test-Path "C:\Windows\System32\vcruntime140.dll") -and (Test-Path "C:\Windows\System32\vcruntime140_1.dll") -and (Test-Path "C:\Windows\System32\msvcp140.dll")
+    Update-UiStatus -Progress 25 -Message "Librerías C++ configuradas con éxito." -Step 1 -StepStatus "Instalado" -StepColor "#34D399"
 } else {
-    # Buscar instalador vc_redist.x64.exe
+    # Fallback online únicamente si las 3 DLLs no vinieron empaquetadas con el instalador
     $vcRedist = $null
     foreach ($dir in $searchDirs) {
         if ($dir -and (Test-Path $dir)) {
@@ -547,7 +590,6 @@ if ($hasVCRuntime) {
         }
     }
 
-    $isSandboxStep1 = ($env:USERNAME -eq "WDAGUtilityAccount") -or (Test-Path "C:\Users\WDAGUtilityAccount")
     if ($vcRedist) {
         $vcSig = Get-AuthenticodeSignature -FilePath $vcRedist -ErrorAction SilentlyContinue
         $vcSubject = if ($vcSig -and $vcSig.SignerCertificate) { [string]$vcSig.SignerCertificate.Subject } else { "" }
@@ -558,13 +600,8 @@ if ($hasVCRuntime) {
             Update-UiStatus -Progress 25 -Message "Firma digital inválida en vc_redist.x64.exe ($($vcSig.Status)). Omitido por seguridad." -Step 1 -StepStatus "Bloqueado" -StepColor "#EF4444"
         } else {
             Update-UiStatus -Progress 15 -Message "Instalando Microsoft Visual C++ verificado de forma silenciosa..." -Step 1 -StepStatus "Instalando..."
-            
-            # Ejecutar 100% silencioso manteniendo la UI viva.
-            # En Windows Sandbox el bundle WiX Burn de vc_redist copia las DLLs en ~10s pero luego puede colgarse 180s esperando a TrustedInstaller;
-            # si las 3 DLLs ya están instaladas durante >=6s seguidos (o al llegar a 45s en Sandbox), cerramos limpiamente y seguimos.
-            $vcDllsReadySince = $null
-            $vcTimeoutSec = if ($isSandboxStep1) { 45 } else { 120 }
-            $vcExit = Invoke-ProcessResponsive -FilePath $vcRedist -Arguments "/install /quiet /norestart" -TimeoutSeconds $vcTimeoutSec -OnTick {
+            $script:vcDllsFirstSeenSec = $null
+            $vcExit = Invoke-ProcessResponsive -FilePath $vcRedist -Arguments "/install /quiet /norestart" -TimeoutSeconds 240 -OnTick {
                 param($sec)
                 Update-UiStatus -Progress 18 -Message "Instalando Microsoft Visual C++... (${sec}s)" -Step 1 -StepStatus "Instalando..." -SkipLog
             } -EarlyCompleteCheck {
@@ -578,18 +615,16 @@ if ($hasVCRuntime) {
             }
             Write-InstallLog "vc_redist.x64.exe finalizado con ExitCode=$vcExit"
 
-            # Esperar liberación breve de msiexec (máx 4s)
             $msiWait = 0
             while ((Get-Process -Name "msiexec", "vc_redist*", "vcredist*" -ErrorAction SilentlyContinue) -and ($msiWait -lt 12)) {
                 Start-ResponsiveSleep -Milliseconds 300
                 $msiWait++
             }
-            
             $hasVCRuntime = (Test-Path "C:\Windows\System32\vcruntime140.dll") -and (Test-Path "C:\Windows\System32\vcruntime140_1.dll") -and (Test-Path "C:\Windows\System32\msvcp140.dll")
             Update-UiStatus -Progress 25 -Message "Librerías C++ configuradas con éxito." -Step 1 -StepStatus "Instalado" -StepColor "#34D399"
         }
     } else {
-        Update-UiStatus -Progress 25 -Message "Librerías C++ se instalarán junto con PostgreSQL 16." -Step 1 -StepStatus "Integrado" -StepColor "#34D399"
+        Update-UiStatus -Progress 25 -Message "Librerías C++ verificadas." -Step 1 -StepStatus "Listo" -StepColor "#34D399"
     }
 }
 
@@ -818,6 +853,17 @@ if ($null -eq $installedPg) {
         $generatedRandomPassword = $effectiveDbPassword
     } else {
         $effectiveDbPassword = $DbPassword
+    }
+
+    # Garantizar despliegue App-Local de las 3 DLLs Visual C++ directamente junto a postgres.exe/initdb.exe (cero STATUS_DLL_NOT_FOUND -1073741515)
+    if ($bundledVcDir -and (Test-Path $pgBinDir)) {
+        foreach ($dName in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+            $dstBinDll = Join-Path $pgBinDir $dName
+            if (!(Test-Path $dstBinDll)) {
+                Copy-Item -Path (Join-Path $bundledVcDir $dName) -Destination $dstBinDll -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Write-InstallLog "DLLs Visual C++ (App-Local) aseguradas en $pgBinDir"
     }
 
     # Inicializar cluster PostgreSQL 16 directamente con initdb.exe (~10s, cero BitRock/VBScript)

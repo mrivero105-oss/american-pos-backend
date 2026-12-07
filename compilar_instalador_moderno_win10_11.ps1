@@ -33,6 +33,21 @@ if (Test-Path "$backendDir\dist_modern") {
     Remove-Item "$backendDir\dist_modern\*.blockmap" -Force -ErrorAction SilentlyContinue
 }
 
+# 2.5 Preparar runtime App-Local oficial de Microsoft Visual C++ (3 DLLs firmadas, ~851 KB) para PostgreSQL 16 sin colgar MSI/vc_redist en Sandbox o Windows limpios
+$vcStageDir = "$backendDir\scripts\vcruntime"
+if (!(Test-Path $vcStageDir)) {
+    New-Item -ItemType Directory -Path $vcStageDir -Force | Out-Null
+}
+foreach ($dllName in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+    $sysDll = Join-Path "C:\Windows\System32" $dllName
+    if (Test-Path $sysDll) {
+        $dllSig = Get-AuthenticodeSignature -FilePath $sysDll -ErrorAction SilentlyContinue
+        if ($dllSig -and $dllSig.Status -eq "Valid" -and ($dllSig.SignerCertificate.Subject -match "Microsoft")) {
+            Copy-Item -Path $sysDll -Destination (Join-Path $vcStageDir $dllName) -Force
+        }
+    }
+}
+
 # 3. Compilar instalador NSIS con electron-builder apuntando a configuración moderna
 Write-Host "`n[2/3] Compilando instalador NSIS con motor Electron 45.4.1 + Electron Fuses..." -ForegroundColor Yellow
 Push-Location $backendDir

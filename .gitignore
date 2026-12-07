@@ -117,6 +117,7 @@ test-results/
 blob-report/
 **/blob-report/
 prerequisites/
+american-pos-backend/scripts/vcruntime/
 *.tmp
 *.temp
 dom_output.html
