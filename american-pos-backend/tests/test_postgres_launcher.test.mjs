@@ -93,6 +93,7 @@ test('launchPostgresHiddenUnprivileged arranca postgres.exe con CreateRestricted
         const launchRes = await launchPostgresHiddenUnprivileged(pgExe, dataDir);
         assert.equal(launchRes.ok, true, `launchPostgresHiddenUnprivileged falló: ${launchRes.detail}`);
         assert.ok(launchRes.detail.startsWith('RESTRICTED:'), `Debe iniciar vía CreateRestrictedToken + CreateProcessAsUserW, obtuvo: ${launchRes.detail}`);
+        assert.ok(launchRes.detail.includes('DACL=True'), `Debe actualizar TokenDefaultDacl (AddUserToTokenDacl), obtuvo: ${launchRes.detail}`);
 
         let open = false;
         for (let i = 0; i < 20; i++) {

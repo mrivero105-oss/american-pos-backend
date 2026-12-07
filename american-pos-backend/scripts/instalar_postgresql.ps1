@@ -1053,119 +1053,108 @@ if ($null -eq $installedPg) {
     Update-UiStatus -Progress 78 -Message "PostgreSQL ya se encuentra presente y listo en el equipo." -Step 2 -StepStatus "Presente" -StepColor "#34D399"
 }
 
-# Helper: lanzar postgres.exe 100% oculto, desacoplado Y con token restringido sin privilegios de Administrador
-# (PostgreSQL en Windows rechaza correr como Administrador/WDAGUtilityAccount; CreateRestrictedToken + CreateProcessAsUserW
-# replica src/common/restricted_token.c de PostgreSQL pero lanzando postgres.exe directo -> CERO cmd.exe y CERO bloqueo de pipes NSIS)
+# Helper: lanzar postgres.exe 100% oculto, desacoplado Y con token restringido + AddUserToTokenDacl
+# (En Windows Sandbox / cuentas Admin elevadas, TokenDefaultDacl solo incluye Administrators y SYSTEM; al deshabilitar Administrators
+# con CreateRestrictedToken, postgres.exe muere con 0xC0000022 STATUS_ACCESS_DENIED a menos que añadamos el UserSid al TokenDefaultDacl,
+# exactamente como hace src/common/restricted_token.c de PostgreSQL — pero lanzando postgres.exe directo -> CERO cmd.exe)
 function Start-PostgresDirectHidden {
     param(
         [Parameter(Mandatory = $true)][string]$PostgresExe,
         [Parameter(Mandatory = $true)][string]$DataDir
     )
-    if (-not ("IsaacPgRestrictedLauncher" -as [type])) {
+    if (-not ("IsaacPgRestrictedLauncherV2" -as [type])) {
         Add-Type -TypeDefinition @"
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 
-public static class IsaacPgRestrictedLauncher {
-    private const uint TOKEN_ASSIGN_PRIMARY = 0x0001;
-    private const uint TOKEN_DUPLICATE = 0x0002;
-    private const uint TOKEN_QUERY = 0x0008;
-    private const uint TOKEN_ADJUST_DEFAULT = 0x0080;
-    private const uint TOKEN_ADJUST_SESSIONID = 0x0100;
+public static class IsaacPgRestrictedLauncherV2 {
+    private const uint TOKEN_ALL_ACCESS = 0xF01FF;
+    private const uint TOKEN_FALLBACK_ACCESS = 0x0001 | 0x0002 | 0x0008 | 0x0080 | 0x0100;
     private const uint DISABLE_MAX_PRIVILEGE = 0x1;
     private const uint CREATE_NO_WINDOW = 0x08000000;
     private const uint CREATE_NEW_PROCESS_GROUP = 0x00000200;
     private const int STARTF_USESHOWWINDOW = 0x00000001;
     private const short SW_HIDE = 0;
+    private const int TokenUser = 1;
+    private const int TokenDefaultDacl = 6;
+    private const int GENERIC_ALL = 0x10000000;
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct SID_AND_ATTRIBUTES {
-        public IntPtr Sid;
-        public uint Attributes;
-    }
+    [StructLayout(LayoutKind.Sequential)] private struct SID_AND_ATTRIBUTES { public IntPtr Sid; public uint Attributes; }
+    [StructLayout(LayoutKind.Sequential)] private struct TOKEN_USER { public SID_AND_ATTRIBUTES User; }
+    [StructLayout(LayoutKind.Sequential)] private struct TOKEN_DEFAULT_DACL { public IntPtr DefaultDacl; }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct STARTUPINFO {
-        public int cb;
-        public string lpReserved;
-        public string lpDesktop;
-        public string lpTitle;
-        public int dwX;
-        public int dwY;
-        public int dwXSize;
-        public int dwYSize;
-        public int dwXCountChars;
-        public int dwYCountChars;
-        public int dwFillAttribute;
-        public int dwFlags;
-        public short wShowWindow;
-        public short cbReserved2;
-        public IntPtr lpReserved2;
-        public IntPtr hStdInput;
-        public IntPtr hStdOutput;
-        public IntPtr hStdError;
+        public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+        public int dwX; public int dwY; public int dwXSize; public int dwYSize;
+        public int dwXCountChars; public int dwYCountChars; public int dwFillAttribute;
+        public int dwFlags; public short wShowWindow; public short cbReserved2;
+        public IntPtr lpReserved2; public IntPtr hStdInput; public IntPtr hStdOutput; public IntPtr hStdError;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct PROCESS_INFORMATION {
-        public IntPtr hProcess;
-        public IntPtr hThread;
-        public int dwProcessId;
-        public int dwThreadId;
+    private struct PROCESS_INFORMATION { public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId; }
+
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr GetCurrentProcess();
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool OpenProcessToken(IntPtr h, uint a, out IntPtr t);
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool CreateRestrictedToken(IntPtr e, uint f, uint dc, [In] SID_AND_ATTRIBUTES[] ds, uint pc, IntPtr dp, uint rc, IntPtr rs, out IntPtr nt);
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool GetTokenInformation(IntPtr tok, int infoClass, IntPtr info, uint len, out uint retLen);
+    [DllImport("advapi32.dll", SetLastError = true)] private static extern bool SetTokenInformation(IntPtr tok, int infoClass, IntPtr info, uint len);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool CreateProcessAsUserW(IntPtr tok, string app, string cmd, IntPtr pa, IntPtr ta, bool inh, uint fl, IntPtr env, string wd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool CreateProcessW(string app, string cmd, IntPtr pa, IntPtr ta, bool inh, uint fl, IntPtr env, string wd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr h);
+
+    private static bool AddUserToTokenDacl(IntPtr hToken) {
+        IntPtr userBuf = IntPtr.Zero, daclBuf = IntPtr.Zero, newAclPtr = IntPtr.Zero, newDaclStructPtr = IntPtr.Zero;
+        try {
+            uint needed = 0;
+            GetTokenInformation(hToken, TokenUser, IntPtr.Zero, 0, out needed);
+            if (needed == 0) return false;
+            userBuf = Marshal.AllocHGlobal((int)needed);
+            if (!GetTokenInformation(hToken, TokenUser, userBuf, needed, out needed)) return false;
+            TOKEN_USER tu = (TOKEN_USER)Marshal.PtrToStructure(userBuf, typeof(TOKEN_USER));
+            SecurityIdentifier userSid = new SecurityIdentifier(tu.User.Sid);
+
+            needed = 0;
+            GetTokenInformation(hToken, TokenDefaultDacl, IntPtr.Zero, 0, out needed);
+            if (needed == 0) return false;
+            daclBuf = Marshal.AllocHGlobal((int)needed);
+            if (!GetTokenInformation(hToken, TokenDefaultDacl, daclBuf, needed, out needed)) return false;
+            TOKEN_DEFAULT_DACL tdd = (TOKEN_DEFAULT_DACL)Marshal.PtrToStructure(daclBuf, typeof(TOKEN_DEFAULT_DACL));
+
+            DiscretionaryAcl dacl;
+            if (tdd.DefaultDacl != IntPtr.Zero) {
+                int aclSize = (int)(ushort)Marshal.ReadInt16(tdd.DefaultDacl, 2);
+                byte[] existingBytes = new byte[aclSize];
+                Marshal.Copy(tdd.DefaultDacl, existingBytes, 0, aclSize);
+                RawAcl raw = new RawAcl(existingBytes, 0);
+                dacl = new DiscretionaryAcl(false, false, raw);
+            } else {
+                dacl = new DiscretionaryAcl(false, false, 1);
+            }
+
+            dacl.AddAccess(AccessControlType.Allow, userSid, GENERIC_ALL, InheritanceFlags.None, PropagationFlags.None);
+            byte[] newAclBytes = new byte[dacl.BinaryLength];
+            dacl.GetBinaryForm(newAclBytes, 0);
+
+            newAclPtr = Marshal.AllocHGlobal(newAclBytes.Length);
+            Marshal.Copy(newAclBytes, 0, newAclPtr, newAclBytes.Length);
+            TOKEN_DEFAULT_DACL newTdd = new TOKEN_DEFAULT_DACL { DefaultDacl = newAclPtr };
+            int structSize = Marshal.SizeOf(typeof(TOKEN_DEFAULT_DACL));
+            newDaclStructPtr = Marshal.AllocHGlobal(structSize);
+            Marshal.StructureToPtr(newTdd, newDaclStructPtr, false);
+
+            return SetTokenInformation(hToken, TokenDefaultDacl, newDaclStructPtr, (uint)structSize);
+        } finally {
+            if (newDaclStructPtr != IntPtr.Zero) Marshal.FreeHGlobal(newDaclStructPtr);
+            if (newAclPtr != IntPtr.Zero) Marshal.FreeHGlobal(newAclPtr);
+            if (daclBuf != IntPtr.Zero) Marshal.FreeHGlobal(daclBuf);
+            if (userBuf != IntPtr.Zero) Marshal.FreeHGlobal(userBuf);
+        }
     }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr GetCurrentProcess();
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    private static extern bool CreateRestrictedToken(
-        IntPtr ExistingTokenHandle,
-        uint Flags,
-        uint DisableSidCount,
-        [In] SID_AND_ATTRIBUTES[] SidsToDisable,
-        uint DeletePrivilegeCount,
-        IntPtr PrivilegesToDelete,
-        uint RestrictedSidCount,
-        IntPtr SidsToRestrict,
-        out IntPtr NewTokenHandle
-    );
-
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern bool CreateProcessAsUserW(
-        IntPtr hToken,
-        string lpApplicationName,
-        string lpCommandLine,
-        IntPtr lpProcessAttributes,
-        IntPtr lpThreadAttributes,
-        bool bInheritHandles,
-        uint dwCreationFlags,
-        IntPtr lpEnvironment,
-        string lpCurrentDirectory,
-        ref STARTUPINFO lpStartupInfo,
-        out PROCESS_INFORMATION lpProcessInformation
-    );
-
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern bool CreateProcessW(
-        string lpApplicationName,
-        string lpCommandLine,
-        IntPtr lpProcessAttributes,
-        IntPtr lpThreadAttributes,
-        bool bInheritHandles,
-        uint dwCreationFlags,
-        IntPtr lpEnvironment,
-        string lpCurrentDirectory,
-        ref STARTUPINFO lpStartupInfo,
-        out PROCESS_INFORMATION lpProcessInformation
-    );
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr hObject);
 
     public static string LaunchHiddenDetached(string exePath, string arguments, string workDir) {
         STARTUPINFO si = new STARTUPINFO();
@@ -1176,14 +1165,12 @@ public static class IsaacPgRestrictedLauncher {
         string cmdLine = "\"" + exePath + "\" " + arguments;
         uint flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
 
-        IntPtr hToken = IntPtr.Zero;
-        IntPtr hRestricted = IntPtr.Zero;
-        IntPtr adminSidPtr = IntPtr.Zero;
-        IntPtr powerSidPtr = IntPtr.Zero;
+        IntPtr hToken = IntPtr.Zero, hRestricted = IntPtr.Zero, adminSidPtr = IntPtr.Zero, powerSidPtr = IntPtr.Zero;
         int restrictedErr = 0;
         try {
-            uint access = TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
-            if (OpenProcessToken(GetCurrentProcess(), access, out hToken)) {
+            bool opened = OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, out hToken);
+            if (!opened) opened = OpenProcessToken(GetCurrentProcess(), TOKEN_FALLBACK_ACCESS, out hToken);
+            if (opened) {
                 SecurityIdentifier adminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
                 byte[] adminBytes = new byte[adminSid.BinaryLength];
                 adminSid.GetBinaryForm(adminBytes, 0);
@@ -1201,11 +1188,12 @@ public static class IsaacPgRestrictedLauncher {
                 disableSids[1] = new SID_AND_ATTRIBUTES { Sid = powerSidPtr, Attributes = 0 };
 
                 if (CreateRestrictedToken(hToken, DISABLE_MAX_PRIVILEGE, (uint)disableSids.Length, disableSids, 0, IntPtr.Zero, 0, IntPtr.Zero, out hRestricted)) {
+                    bool daclOk = AddUserToTokenDacl(hRestricted);
                     if (CreateProcessAsUserW(hRestricted, exePath, cmdLine, IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, workDir, ref si, out pi)) {
                         int rPid = pi.dwProcessId;
                         CloseHandle(pi.hThread);
                         CloseHandle(pi.hProcess);
-                        return "RESTRICTED_PID=" + rPid;
+                        return "RESTRICTED_PID=" + rPid + "|DACL=" + daclOk;
                     }
                     restrictedErr = Marshal.GetLastWin32Error();
                 } else {
@@ -1230,7 +1218,7 @@ public static class IsaacPgRestrictedLauncher {
 "@
     }
     $binWorkDir = Split-Path $PostgresExe -Parent
-    return [IsaacPgRestrictedLauncher]::LaunchHiddenDetached($PostgresExe, "-D `"$DataDir`"", $binWorkDir)
+    return [IsaacPgRestrictedLauncherV2]::LaunchHiddenDetached($PostgresExe, "-D `"$DataDir`"", $binWorkDir)
 }
 
 # Helper: configurar postgresql.conf y pg_hba.conf en UTF-8 SIN BOM ANTES del primer arranque (evita reinicio extra y BOM)
@@ -1315,7 +1303,14 @@ if (Test-Path (Join-Path $resolvedDataDir "PG_VERSION")) {
 
 if (-not $activeService -and $pgCtlExe -and (Test-Path (Join-Path $resolvedDataDir "PG_VERSION"))) {
     Write-InstallLog "Servicio postgresql-x64-16 no encontrado; registrando con pg_ctl register..."
-    & $pgCtlExe register -N "postgresql-x64-16" -D "$resolvedDataDir" -U "NT AUTHORITY\NetworkService" -P "" -S auto 2>&1 | ForEach-Object { Write-InstallLog "pg_ctl register: $_" }
+    # Nota: NO pasar -P "" en PowerShell 5.1 porque omite argumentos vacíos y desplaza -S auto causando error en pg_ctl
+    & $pgCtlExe register -N "postgresql-x64-16" -D "$resolvedDataDir" -U "NT AUTHORITY\NetworkService" -S auto 2>&1 | ForEach-Object { Write-InstallLog "pg_ctl register: $_" }
+    if (-not (Get-Service -Name "postgresql-x64-16" -ErrorAction SilentlyContinue)) {
+        Write-InstallLog "Intentando registro de servicio con sc.exe create..."
+        $scBinPath = "`"$pgCtlExe`" runservice -N `"postgresql-x64-16`" -D `"$resolvedDataDir`" -w"
+        $scOut = & sc.exe create "postgresql-x64-16" "binPath= $scBinPath" "obj= NT AUTHORITY\NetworkService" "start= auto" 2>&1
+        Write-InstallLog "sc.exe create ExitCode=$LASTEXITCODE Out=$($scOut -join ' ')"
+    }
     if (Get-Service -Name "postgresql-x64-16" -ErrorAction SilentlyContinue) {
         $activeService = "postgresql-x64-16"
     }
@@ -1375,14 +1370,9 @@ if (-not $portOk -and $pgServerExe -and (Test-Path $pgServerExe) -and (Test-Path
 if ($portOk) {
     Update-UiStatus -Progress 90 -Message "Puerto 5432 en línea y listo para recibir peticiones." -Step 3 -StepStatus "Activo (5432)" -StepColor "#34D399"
 } else {
-    $pgLogCandidates = @(
-        (Join-Path $resolvedDataDir "log\postgresql.log"),
-        (Join-Path $resolvedDataDir "server.log")
-    )
-    foreach ($pgServerLog in $pgLogCandidates) {
-        if (Test-Path $pgServerLog) {
-            Get-Content $pgServerLog -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Write-InstallLog "PG-SERVER-LOG: $_" }
-        }
+    $pgLogFiles = @(Get-ChildItem -Path $resolvedDataDir -Recurse -Filter "*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 2)
+    foreach ($pgServerLog in $pgLogFiles) {
+        Get-Content $pgServerLog.FullName -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Write-InstallLog "PG-SERVER-LOG($($pgServerLog.Name)): $_" }
     }
     Update-UiStatus -Progress 90 -Message "No se detectó puerto 5432 activo tras iniciar PostgreSQL." -Step 3 -StepStatus "Sin puerto" -StepColor "#EF4444"
     Start-ResponsiveSleep -Milliseconds 2500
