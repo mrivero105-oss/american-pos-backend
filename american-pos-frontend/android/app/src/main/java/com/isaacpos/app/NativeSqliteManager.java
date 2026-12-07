@@ -56,7 +56,7 @@ final class NativeSqliteManager {
 
     private final Context appContext;
     private final ExecutorService sqliteExecutor = Executors.newSingleThreadExecutor();
-    private final ExecutorService sqliteReadExecutor = Executors.newFixedThreadPool(2);
+    private final ExecutorService sqliteReadExecutor = Executors.newFixedThreadPool(4);
     private final SecureRandom secureRandom = new SecureRandom();
     private volatile SecretKey cachedDek = null;
     private volatile SecretKey cachedEnvelopeDek = null;

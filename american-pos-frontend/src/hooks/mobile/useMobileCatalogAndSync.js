@@ -7,8 +7,10 @@ import api, {
   getRemoteServerUrl,
   setRemoteServerUrl,
   getSavedLanServerIp,
-  getPairedServerFingerprint
+  getPairedServerFingerprint,
+  isRemotePublicUrl
 } from '../../services/api';
+import { markLanImagesUnreachable, isLanImagesUnreachable } from '../../utils/imageUtils';
 import { parseMobilePairingPayload, scanPairingQrNative } from '../../utils/mobilePairingQr';
 import { resetLocalTenantWorkspace } from '../../utils/mobileResilience';
 import secureMobileStorage from '../../utils/secureMobileStorage';
@@ -684,8 +686,14 @@ export function useMobileCatalogAndSync({
     const PRODUCTS_EXPECTED_COUNT_KEY = 'pos_mobile_products_expected_count';
     const CATALOG_INTEGRITY_FLAG_KEY = 'pos_mobile_catalog_integrity_v2446';
 
-    // Fast-Path 0ms en Modo Nube 24/7: evitar 10-25s de timeouts TCP contra IP LAN privada inalcanzable
-    if (cloudAuthAndDataService.isCloudOnlyMode()) {
+    // Fast-Path 0ms en Modo Nube 24/7 o cuando la PC LAN ya está marcada inalcanzable:
+    // evita 10-25s de timeouts TCP contra IP LAN privada muerta
+    const activeBaseUrl = api?.defaults?.baseURL || '';
+    const isRemoteActive = Boolean(activeBaseUrl && isRemotePublicUrl(activeBaseUrl));
+    const shouldGoCloudDirect = cloudAuthAndDataService.isCloudOnlyMode()
+      || (!isRemoteActive && isLanImagesUnreachable() && cloudAuthAndDataService.canReadFromSupabaseCloud());
+
+    if (shouldGoCloudDirect) {
       const needsIntegrityHeal = !localStorage.getItem(CATALOG_INTEGRITY_FLAG_KEY);
       const cloudSyncRes = await syncService.syncFromSupabaseCloud({ force: isForceFull || needsIntegrityHeal }).catch(() => null);
       const cloudList = (Array.isArray(cloudSyncRes?.products) && cloudSyncRes.products.length > 0)
@@ -709,6 +717,9 @@ export function useMobileCatalogAndSync({
       return;
     }
 
+    const deltaTimeoutMs = isRemoteActive ? 10000 : 4000;
+    const fullProductsTimeoutMs = isRemoteActive ? 15000 : 6500;
+
     try {
       const needsIntegrityHeal = !localStorage.getItem(CATALOG_INTEGRITY_FLAG_KEY);
       const expectedLocalCount = Number(localStorage.getItem(PRODUCTS_EXPECTED_COUNT_KEY) || 0);
@@ -717,7 +728,7 @@ export function useMobileCatalogAndSync({
         ? localStorage.getItem(PRODUCTS_LAST_SYNC_KEY)
         : null;
       if (lastSyncIso) {
-        const deltaRes = await api.get(`/products?minimal=true&limit=0&since=${encodeURIComponent(lastSyncIso)}`, { timeout: 10000 });
+        const deltaRes = await api.get(`/products?minimal=true&limit=0&since=${encodeURIComponent(lastSyncIso)}`, { timeout: deltaTimeoutMs });
         const deltaPayload = deltaRes?.data;
         if (deltaPayload && deltaPayload.delta === true && deltaPayload.fullSyncRequired !== true) {
           if (loadProductsRetryTimerRef.current) {
@@ -764,7 +775,9 @@ export function useMobileCatalogAndSync({
               try { localStorage.setItem(PRODUCTS_LAST_SYNC_KEY, deltaPayload.serverTime); } catch { /* noop */ }
             }
             if (adjustedDelta.length > 0) {
-              cacheAllProductImages(adjustedDelta, { concurrency: 2, yieldMs: 25 }).catch(() => {});
+              setTimeout(() => {
+                cacheAllProductImages(adjustedDelta, { concurrency: 2, yieldMs: 25 }).catch(() => {});
+              }, 2500);
             }
           } else if (deltaPayload.serverTime) {
             try { localStorage.setItem(PRODUCTS_LAST_SYNC_KEY, deltaPayload.serverTime); } catch { /* noop */ }
@@ -781,13 +794,32 @@ export function useMobileCatalogAndSync({
         }
         return;
       }
+      // Si falló por red/timeout sin respuesta HTTP, NO desperdiciar otros 6.5-15s en carga completa contra la misma IP caída:
+      // abrir circuito rápido LAN y saltar de inmediato a Supabase Cloud 24/7.
+      if (!deltaErr?.response) {
+        if (!isRemoteActive) {
+          markLanImagesUnreachable(45000);
+        }
+        if (cloudAuthAndDataService.canReadFromSupabaseCloud()) {
+          const cloudSyncRes = await syncService.syncFromSupabaseCloud().catch(() => null);
+          const cloudList = (Array.isArray(cloudSyncRes?.products) && cloudSyncRes.products.length > 0)
+            ? cloudSyncRes.products
+            : (localItems.length > 0 ? localItems : await primaryDb.getAll('products').catch(() => []));
+          if (Array.isArray(cloudList) && cloudList.length > 0) {
+            catalogSignatureRef.current = computeCatalogSignature(cloudList);
+            setProducts(cloudList);
+            return;
+          }
+        }
+        return;
+      }
       console.warn('[MobilePOSSimulator] Delta sync no disponible, continuando con carga completa:', deltaErr?.message || deltaErr);
     }
 
     try {
       const [activeRes, inactiveRes] = await Promise.allSettled([
-        api.get('/products?minimal=true&limit=0&delta=true', { timeout: 15000 }),
-        api.get('/products?minimal=true&limit=0&status=inactive', { timeout: 15000 })
+        api.get('/products?minimal=true&limit=0&delta=true', { timeout: fullProductsTimeoutMs }),
+        api.get('/products?minimal=true&limit=0&status=inactive', { timeout: fullProductsTimeoutMs })
       ]);
 
       if (
@@ -853,8 +885,10 @@ export function useMobileCatalogAndSync({
           } catch (persistErr) {
             console.warn('[MobilePOSSimulator] Error guardando catálogo offline en BD local:', persistErr?.message || persistErr);
           }
-          // Pre-cachear solo el bloque inicial visible (60 ítems) para no saturar red/CPU; el resto se cachea bajo demanda al hacer scroll
-          cacheAllProductImages(adjustedRaw.slice(0, 60), { concurrency: 3, yieldMs: 15 }).catch(() => {});
+          // Diferir pre-cacheo en segundo plano 3.5s para no competir por los 6 sockets HTTP contra las tarjetas visibles en pantalla
+          setTimeout(() => {
+            cacheAllProductImages(adjustedRaw.slice(0, 40), { concurrency: 2, yieldMs: 25 }).catch(() => {});
+          }, 3500);
         } else {
           try {
             localStorage.setItem(PRODUCTS_LAST_SYNC_KEY, activeServerTime || new Date().toISOString());

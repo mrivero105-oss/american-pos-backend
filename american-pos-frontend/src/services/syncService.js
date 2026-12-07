@@ -860,7 +860,7 @@ export const syncService = {
      * Sincroniza catálogo completo, precios calculados, tasa de cambio, clientes, métodos de pago y ajustes.
      */
     autoSyncOnLogin: async (options = {}) => {
-        if (!options.force && inFlightAutoSyncPromise) {
+        if (inFlightAutoSyncPromise) {
             return inFlightAutoSyncPromise;
         }
         if (!options.force && Date.now() - lastAutoSyncCompletedAt < 5000) {
@@ -1004,7 +1004,7 @@ export const syncService = {
         if (!hasSupabaseConfig()) {
             return { success: false, reason: 'no_supabase_config', products: [], customers: [], sales: [] };
         }
-        if (!options.force && inFlightCloudSyncPromise) {
+        if (inFlightCloudSyncPromise) {
             return inFlightCloudSyncPromise;
         }
         if (!options.force && Date.now() - lastCloudSyncCompletedAt < 5000) {

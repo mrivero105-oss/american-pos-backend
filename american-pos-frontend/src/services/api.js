@@ -334,9 +334,15 @@ export const checkServerHealth = async (customUrl = null, options = {}) => {
             if (remoteFp && !getPairedServerFingerprint() && !options.skipFingerprintPin) {
                 setPairedServerFingerprint(remoteFp);
             }
+            if (!isRemotePublicUrl(targetUrl)) {
+                globalThis.__isaacLanUnreachableUntil = 0;
+            }
             return true;
         }
     } catch {
+        if (!isRemotePublicUrl(targetUrl)) {
+            globalThis.__isaacLanUnreachableUntil = Math.max(Number(globalThis.__isaacLanUnreachableUntil || 0), Date.now() + 45000);
+        }
         return false;
     }
     return false;
@@ -1092,15 +1098,19 @@ if (typeof window !== 'undefined') {
                 const savedLan = getSavedLanServerIp();
                 const remoteUrl = getRemoteServerUrl();
                 if (netInfo.isWifi && savedLan) {
+                    globalThis.__isaacLanUnreachableUntil = 0;
                     autoDiscoverServer().then((found) => {
                         if (found) window.dispatchEvent(new CustomEvent('lan-sync-trigger'));
                     }).catch(() => {});
-                } else if (netInfo.isCellular && remoteUrl) {
-                    const currentBase = api.defaults.baseURL || getBaseUrl();
-                    if (currentBase !== remoteUrl) {
-                        updateApiBaseUrl(remoteUrl);
+                } else if (netInfo.isCellular) {
+                    globalThis.__isaacLanUnreachableUntil = Math.max(Number(globalThis.__isaacLanUnreachableUntil || 0), Date.now() + 60000);
+                    if (remoteUrl) {
+                        const currentBase = api.defaults.baseURL || getBaseUrl();
+                        if (currentBase !== remoteUrl) {
+                            updateApiBaseUrl(remoteUrl);
+                        }
+                        window.dispatchEvent(new CustomEvent('lan-sync-trigger'));
                     }
-                    window.dispatchEvent(new CustomEvent('lan-sync-trigger'));
                 }
             } catch {
                 // Ignorar error procesando transición de red nativa

@@ -1,6 +1,13 @@
 import { db } from './db';
 import localDb from '../db/localDb';
-import { getImageCandidateUrls, normalizeImageCacheKey } from '../utils/imageUtils';
+import {
+    getImageCandidateUrls,
+    normalizeImageCacheKey,
+    isPrivateLanImageUrl,
+    markLanImagesUnreachable,
+    clearLanImagesUnreachable,
+    isLanImagesUnreachable
+} from '../utils/imageUtils';
 
 // In-Memory Bounded Fast Lookup Cache (Max 300 items for zero-flicker virtual grid recycling)
 const MAX_MEMORY_CACHE_ITEMS = 300;
@@ -20,21 +27,56 @@ let backgroundActiveWorkers = 0;
 const MAX_BG_CONCURRENCY = 2;
 let networkBackoffUntil = 0;
 let lanFastCircuitOpenUntil = 0;
+let sqliteImageCacheEmptyChecked = false;
+let sqliteImageCacheHasRows = true;
 const pendingBlobRevocations = [];
 
-const isPrivateLanImageUrl = (rawUrl) => {
+const raceWithSoftTimeout = (promise, timeoutMs = 80) => new Promise((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => {
+        if (!done) {
+            done = true;
+            resolve(null);
+        }
+    }, timeoutMs);
+    Promise.resolve(promise)
+        .then((val) => {
+            if (!done) {
+                done = true;
+                clearTimeout(timer);
+                resolve(val);
+            }
+        })
+        .catch(() => {
+            if (!done) {
+                done = true;
+                clearTimeout(timer);
+                resolve(null);
+            }
+        });
+});
+
+async function checkIfSqliteImageCacheHasRows() {
+    if (sqliteImageCacheEmptyChecked) return sqliteImageCacheHasRows;
+    sqliteImageCacheEmptyChecked = true;
     try {
-        const host = new URL(String(rawUrl || '')).hostname.toLowerCase();
-        return host === 'localhost'
-            || host === '127.0.0.1'
-            || host.endsWith('.local')
-            || /^10\./.test(host)
-            || /^192\.168\./.test(host)
-            || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+        if (typeof db.isNativeSqlite === 'function' && db.isNativeSqlite() && typeof window !== 'undefined') {
+            const plugin = window.__posNativeHardwarePlugin;
+            if (plugin && typeof plugin.sqliteGetStats === 'function') {
+                const stats = await raceWithSoftTimeout(plugin.sqliteGetStats(), 120);
+                if (stats && stats.stores && typeof stats.stores === 'object') {
+                    const count = Number(stats.stores.imageCache || 0);
+                    sqliteImageCacheHasRows = count > 0;
+                    return sqliteImageCacheHasRows;
+                }
+            }
+        }
     } catch {
-        return false;
+        // Asumir posible existencia ante duda
     }
-};
+    sqliteImageCacheHasRows = true;
+    return true;
+}
 
 const scheduleSafeBlobRevoke = (val) => {
     if (typeof val !== 'string' || !val.startsWith('blob:')) return;
@@ -48,7 +90,6 @@ const scheduleSafeBlobRevoke = (val) => {
 // Native Browser Cache Storage API Singleton
 const CACHE_NAME = 'isaac-pos-img-v1';
 let cacheInstance = null;
-let legacyCacheIndexPromise = null;
 
 const getCanonicalKey = (uri) => {
     const norm = normalizeImageCacheKey(uri);
@@ -103,31 +144,6 @@ async function getBrowserCache() {
         }
     }
     return cacheInstance;
-}
-
-async function getLegacyCacheIndex(cache) {
-    if (!cache) return null;
-    if (!legacyCacheIndexPromise) {
-        legacyCacheIndexPromise = (async () => {
-            const index = new Map();
-            try {
-                const requests = await cache.keys();
-                for (let i = 0; i < requests.length; i++) {
-                    const req = requests[i];
-                    const reqUrl = req?.url || '';
-                    if (!reqUrl || reqUrl.includes('/__isaac_img_cache__/')) continue;
-                    const norm = normalizeImageCacheKey(reqUrl);
-                    if (norm && !index.has(norm)) {
-                        index.set(norm, req);
-                    }
-                }
-            } catch (_) {
-                // Ignorar si Cache.keys() no está soportado
-            }
-            return index;
-        })();
-    }
-    return legacyCacheIndexPromise;
 }
 
 function blobToDataUrl(blob) {
@@ -231,18 +247,24 @@ async function persistDataUrlToDb(canonicalKey, dataUrl) {
             data: dataUrl,
             updatedAt: Date.now()
         });
+        sqliteImageCacheEmptyChecked = true;
+        sqliteImageCacheHasRows = true;
     } catch (dbErr) {
         console.warn('[ImageCache] Error persistiendo imagen en DB local:', dbErr?.message);
     }
 }
 
 async function readFromLocalDb(canonicalKey, rawUri) {
-    const keysToTry = canonicalKey && canonicalKey !== rawUri ? [canonicalKey, rawUri] : [canonicalKey || rawUri];
+    // Si ya confirmamos que el store legacy imageCache en SQLite nativo tiene 0 filas, evitar viajes IPC inútiles
+    if (typeof db.isNativeSqlite === 'function' && db.isNativeSqlite()) {
+        const hasRows = await checkIfSqliteImageCacheHasRows();
+        if (!hasRows) return null;
+    }
 
-    for (const k of keysToTry) {
-        if (!k) continue;
+    const primaryKey = canonicalKey || rawUri;
+    if (primaryKey) {
         try {
-            const doc = await db.getById('imageCache', k);
+            const doc = await raceWithSoftTimeout(db.getById('imageCache', primaryKey), 75);
             if (doc && typeof doc.data === 'string' && doc.data.startsWith('data:')) {
                 return doc.data;
             }
@@ -253,11 +275,12 @@ async function readFromLocalDb(canonicalKey, rawUri) {
 
     // Evitar doble consulta redundante en Android nativo (localDb delega al mismo motor `db`)
     if (!db.isNativeSqlite || !db.isNativeSqlite()) {
+        const keysToTry = canonicalKey && canonicalKey !== rawUri ? [canonicalKey, rawUri] : [primaryKey];
         for (const k of keysToTry) {
             if (!k) continue;
             try {
                 if (localDb && localDb.imageCache) {
-                    const dexDoc = await localDb.imageCache.get(k);
+                    const dexDoc = await raceWithSoftTimeout(localDb.imageCache.get(k), 75);
                     if (dexDoc && typeof dexDoc.data === 'string' && dexDoc.data.startsWith('data:')) {
                         return dexDoc.data;
                     }
@@ -272,7 +295,7 @@ async function readFromLocalDb(canonicalKey, rawUri) {
 }
 
 /**
- * Get cached image DataURL / Blob URL from Memory, SQLite/IndexedDB, or Cache Storage API.
+ * Get cached image DataURL / Blob URL from Memory, Cache Storage API (O(1) ~1ms) or legacy SQLite/IndexedDB.
  */
 export const getCachedImage = async (uri) => {
     if (!uri || typeof uri !== 'string') return null;
@@ -290,14 +313,7 @@ export const getCachedImage = async (uri) => {
         return memHit;
     }
 
-    // 3. Persistent SQLite WAL (Android) / IndexedDB Cache (Sobrevive reinicios, cambios de IP y modo avión)
-    const dbDataUrl = await readFromLocalDb(canonicalKey, uri);
-    if (dbDataUrl) {
-        setMemoryCache(canonicalKey, dbDataUrl);
-        return dbDataUrl;
-    }
-
-    // 4. Native Browser Cache Storage API (Clave canónica + URLs candidatas + rescate de URLs previas)
+    // 3. Native Browser Cache Storage API PRIMERO (O(1) ~1-2 ms en proceso WebView, sin competir con el pool SQLite)
     try {
         const cache = await getBrowserCache();
         if (cache) {
@@ -314,19 +330,6 @@ export const getCachedImage = async (uri) => {
                         cachedResponse = res;
                         matchedFromLegacy = true;
                         break;
-                    }
-                }
-            }
-
-            // Rescate automático de imágenes cacheadas previamente bajo otra IP o dominio Supabase
-            if (!cachedResponse || !cachedResponse.ok) {
-                const legacyIndex = await getLegacyCacheIndex(cache);
-                const legacyReq = legacyIndex?.get(canonicalKey);
-                if (legacyReq) {
-                    const res = await cache.match(legacyReq);
-                    if (res && res.ok) {
-                        cachedResponse = res;
-                        matchedFromLegacy = true;
                     }
                 }
             }
@@ -352,7 +355,14 @@ export const getCachedImage = async (uri) => {
             }
         }
     } catch (_) {
-        // Fallback silencioso
+        // Fallback silencioso hacia BD local legacy
+    }
+
+    // 4. Respaldo legacy SQLite/IndexedDB con presupuesto blando (75 ms) para jamás congelar tarjetas en arranque
+    const dbDataUrl = await readFromLocalDb(canonicalKey, uri);
+    if (dbDataUrl) {
+        setMemoryCache(canonicalKey, dbDataUrl);
+        return dbDataUrl;
     }
 
     return null;
@@ -394,7 +404,7 @@ export const cacheImage = async (uri) => {
 
             const isLanCandidate = isPrivateLanImageUrl(fullUrl);
             // Circuito rápido: si la LAN falló recientemente y existe CDN Supabase, saltar la IP privada sin esperar timeout
-            if (isLanCandidate && hasCloudFallback && Date.now() < lanFastCircuitOpenUntil) {
+            if (isLanCandidate && hasCloudFallback && (Date.now() < lanFastCircuitOpenUntil || isLanImagesUnreachable())) {
                 continue;
             }
 
@@ -410,6 +420,7 @@ export const cacheImage = async (uri) => {
 
                 if (isLanCandidate && response.ok) {
                     lanFastCircuitOpenUntil = 0;
+                    clearLanImagesUnreachable();
                 }
                 if (!response.ok) continue;
 
@@ -466,7 +477,8 @@ export const cacheImage = async (uri) => {
             } catch (_) {
                 hadNetworkError = true;
                 if (isLanCandidate && hasCloudFallback) {
-                    lanFastCircuitOpenUntil = Date.now() + 25000;
+                    lanFastCircuitOpenUntil = Date.now() + 45000;
+                    markLanImagesUnreachable(45000);
                 }
             } finally {
                 if (timeoutId) clearTimeout(timeoutId);
@@ -673,6 +685,8 @@ export const resetImageCacheRuntimeForTests = () => {
     backgroundActiveWorkers = 0;
     networkBackoffUntil = 0;
     lanFastCircuitOpenUntil = 0;
+    sqliteImageCacheEmptyChecked = false;
+    sqliteImageCacheHasRows = true;
+    clearLanImagesUnreachable();
     cacheInstance = null;
-    legacyCacheIndexPromise = null;
 };

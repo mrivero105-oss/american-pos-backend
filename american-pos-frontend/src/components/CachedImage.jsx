@@ -5,7 +5,14 @@ import {
     getMemoryCachedImage,
     queueBackgroundCacheImage
 } from '../services/imageCache';
-import { getImageCandidateUrls } from '../utils/imageUtils';
+import {
+    getImageCandidateUrls,
+    isPrivateLanImageUrl,
+    markLanImagesUnreachable,
+    clearLanImagesUnreachable
+} from '../utils/imageUtils';
+
+const LAN_IMG_FAILOVER_TIMEOUT_MS = 1800;
 
 /**
  * CachedImage React Component
@@ -26,6 +33,15 @@ export const CachedImage = memo(function CachedImage({
 }) {
     const candidatesRef = useRef([]);
     const candidateIdxRef = useRef(0);
+    const lanWatchdogRef = useRef(null);
+    const loadedCurrentSrcRef = useRef(false);
+
+    const clearLanWatchdog = () => {
+        if (lanWatchdogRef.current) {
+            clearTimeout(lanWatchdogRef.current);
+            lanWatchdogRef.current = null;
+        }
+    };
 
     const [imageSrc, setImageSrc] = useState(() => {
         if (!src || typeof src !== 'string') return null;
@@ -96,7 +112,35 @@ export const CachedImage = memo(function CachedImage({
         };
     }, [src]);
 
+    // Watchdog anti-timeout TCP (1.8s): si <img> apunta a una IP LAN privada y existe CDN Supabase de respaldo,
+    // no esperar 30-60s al TCP SYN timeout de Chromium; abrir circuito rápido y cambiar a CDN en 1.8s.
+    useEffect(() => {
+        clearLanWatchdog();
+        loadedCurrentSrcRef.current = false;
+
+        if (!imageSrc || typeof imageSrc !== 'string') return undefined;
+        if (imageSrc.startsWith('data:') || imageSrc.startsWith('blob:')) return undefined;
+        if (!isPrivateLanImageUrl(imageSrc)) return undefined;
+
+        const nextIdx = candidateIdxRef.current + 1;
+        const nextCandidate = candidatesRef.current[nextIdx];
+        if (!nextCandidate || nextCandidate === imageSrc) return undefined;
+
+        lanWatchdogRef.current = setTimeout(() => {
+            if (loadedCurrentSrcRef.current) return;
+            markLanImagesUnreachable(45000);
+            candidateIdxRef.current = nextIdx;
+            setImageSrc(nextCandidate);
+        }, LAN_IMG_FAILOVER_TIMEOUT_MS);
+
+        return () => clearLanWatchdog();
+    }, [imageSrc]);
+
     const handleError = () => {
+        clearLanWatchdog();
+        if (imageSrc && isPrivateLanImageUrl(imageSrc) && candidatesRef.current.length > 1) {
+            markLanImagesUnreachable(45000);
+        }
         if (!src || typeof src !== 'string') {
             setHasError(true);
             setImageSrc(null);
@@ -159,6 +203,11 @@ export const CachedImage = memo(function CachedImage({
             loading={loading}
             decoding="async"
             onLoad={() => {
+                loadedCurrentSrcRef.current = true;
+                clearLanWatchdog();
+                if (imageSrc && isPrivateLanImageUrl(imageSrc)) {
+                    clearLanImagesUnreachable();
+                }
                 if (src && !src.startsWith('data:') && !src.startsWith('blob:') && !String(imageSrc || '').startsWith('data:') && !String(imageSrc || '').startsWith('blob:')) {
                     queueBackgroundCacheImage(src);
                 }

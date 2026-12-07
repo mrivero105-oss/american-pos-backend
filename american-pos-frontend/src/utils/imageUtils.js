@@ -81,8 +81,35 @@ export const normalizeImageCacheKey = (uri) => {
     return `product_images/${cleanPath}`;
 };
 
+export const isPrivateLanImageUrl = (rawUrl) => {
+    try {
+        const host = new URL(String(rawUrl || '')).hostname.toLowerCase();
+        return host === 'localhost'
+            || host === '127.0.0.1'
+            || host.endsWith('.local')
+            || /^10\./.test(host)
+            || /^192\.168\./.test(host)
+            || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+    } catch {
+        return false;
+    }
+};
+
+export const markLanImagesUnreachable = (durationMs = 45000) => {
+    const nextUntil = Date.now() + Math.max(5000, Number(durationMs) || 45000);
+    const prev = Number(globalThis.__isaacLanUnreachableUntil || 0);
+    globalThis.__isaacLanUnreachableUntil = Math.max(prev, nextUntil);
+};
+
+export const clearLanImagesUnreachable = () => {
+    globalThis.__isaacLanUnreachableUntil = 0;
+};
+
+export const isLanImagesUnreachable = () => Date.now() < Number(globalThis.__isaacLanUnreachableUntil || 0);
+
 const isCloudOrOfflineWithoutPc = () => {
     try {
+        if (isLanImagesUnreachable()) return true;
         if (typeof localStorage === 'undefined') return false;
         const isCloudFlag = localStorage.getItem('isaac_pos_is_cloud_mode') === 'true';
         const isOfflineFlag = localStorage.getItem('isaac_pos_is_offline_mode') === 'true';
@@ -121,7 +148,7 @@ export const getImageCandidateUrls = (uri) => {
             const lanUrl = origin ? `${origin}/product_images/${encodedName}` : '';
             const dynamicCloudStorage = getSupabaseProductStorageUrl();
             const cloudUrl = dynamicCloudStorage ? `${dynamicCloudStorage}/${encodedName}` : '';
-            const isPrivateLanUrl = typeof isRemotePublicUrl === 'function' ? !isRemotePublicUrl(trimmed) : false;
+            const isPrivateLanUrl = isPrivateLanImageUrl(trimmed);
             if (mobileNoPc && cloudUrl && isPrivateLanUrl) {
                 return [cloudUrl];
             }
@@ -147,8 +174,8 @@ export const getImageCandidateUrls = (uri) => {
         const ordered = [];
         const isUsingRemoteFunnel = Boolean(origin && typeof isRemotePublicUrl === 'function' && isRemotePublicUrl(origin));
 
-        if (mobileNoPc && cloudUrl) {
-            // Con la PC apagada / fuera del local, jamás intentar la IP LAN privada (evita 6.5s-30s de timeout TCP por foto)
+        if ((mobileNoPc || isLanImagesUnreachable()) && cloudUrl) {
+            // Con la PC apagada / fuera del local / circuito LAN abierto, jamás intentar la IP LAN privada (evita 6.5s-30s de timeout TCP por foto)
             ordered.push(cloudUrl);
         } else if (isMobileClient() && isUsingRemoteFunnel) {
             // En 4G/Tailscale Funnel priorizar CDN Supabase para no saturar el enlace de subida de la PC local
