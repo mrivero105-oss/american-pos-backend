@@ -910,7 +910,7 @@ const startServer = (ports, userDataPath = null) => {
                     }
                     res.json({
                         status: 'ok',
-                        version: '24.04.0.0',
+                        version: (() => { try { return require('./package.json').version || '24.5.2'; } catch (_) { return '24.5.2'; } })(),
                         bundleUrl: '/dist.zip',
                         apkUrl: '/Isaac-POS-Mobile.apk'
                     });

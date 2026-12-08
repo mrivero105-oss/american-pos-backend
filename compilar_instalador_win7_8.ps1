@@ -32,6 +32,28 @@ if (Test-Path "$backendDir\dist_final_installer") {
     Remove-Item "$backendDir\dist_final_installer\*.blockmap" -Force -ErrorAction SilentlyContinue
 }
 
+# 2.5 Preparar runtime App-Local oficial de Microsoft Visual C++ (3 DLLs firmadas) + manifiesto SHA-256 para PostgreSQL
+$vcStageDir = "$backendDir\scripts\vcruntime"
+if (!(Test-Path $vcStageDir)) {
+    New-Item -ItemType Directory -Path $vcStageDir -Force | Out-Null
+}
+$vcManifest = [ordered]@{}
+foreach ($dllName in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+    $sysDll = Join-Path "C:\Windows\System32" $dllName
+    if (Test-Path $sysDll) {
+        $dllSig = Get-AuthenticodeSignature -FilePath $sysDll -ErrorAction SilentlyContinue
+        if ($dllSig -and $dllSig.Status -eq "Valid" -and ($dllSig.SignerCertificate.Subject -match "Microsoft")) {
+            $dstDll = Join-Path $vcStageDir $dllName
+            Copy-Item -Path $sysDll -Destination $dstDll -Force
+            $vcManifest[$dllName] = (Get-FileHash -Path $dstDll -Algorithm SHA256).Hash.ToUpperInvariant()
+        }
+    }
+}
+if ($vcManifest.Count -eq 3) {
+    $utf8NoBomBuild = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $vcStageDir "manifest.sha256.json"), ($vcManifest | ConvertTo-Json), $utf8NoBomBuild)
+}
+
 # 3. Compilar instalador NSIS con electron-builder
 Write-Host "`n[2/3] Compilando instalador NSIS con motor Electron 22.3.27..." -ForegroundColor Yellow
 Push-Location $backendDir
@@ -51,6 +73,19 @@ $builtInstaller = "$backendDir\dist_final_installer\$installerName"
 if (Test-Path $builtInstaller) {
     $targetExe = "$distDir\$installerName"
     Copy-Item $builtInstaller $targetExe -Force
+    Copy-Item "$backendDir\scripts\instalar_postgresql.ps1" "$distDir\instalar_postgresql.ps1" -Force -ErrorAction SilentlyContinue
+
+    # Firmar manifiesto legacy.yml con RSA-2048 si existe (para auto-updates gratuitos verificados en GitHub Releases)
+    $builtYml = "$backendDir\dist_final_installer\legacy.yml"
+    if (Test-Path $builtYml) {
+        $targetYml = "$distDir\legacy.yml"
+        Copy-Item $builtYml $targetYml -Force
+        try {
+            & node "$backendDir\scripts\sign_desktop_release.cjs" "$targetYml" "$targetExe"
+        } catch {
+            Write-Warning "No se pudo firmar legacy.yml con RSA-2048 localmente: $($_.Exception.Message)"
+        }
+    }
 
     $sig = Get-AuthenticodeSignature -FilePath $targetExe -ErrorAction SilentlyContinue
     if ($env:REQUIRE_AUTHENTICODE_SIGNATURE -eq "true" -and (-not $sig -or $sig.Status -ne "Valid")) {

@@ -74,6 +74,19 @@ $builtInstaller = "$backendDir\dist_modern\$installerName"
 if (Test-Path $builtInstaller) {
     $targetExe = "$distDir\$installerName"
     Copy-Item $builtInstaller $targetExe -Force
+    Copy-Item "$backendDir\scripts\instalar_postgresql.ps1" "$distDir\instalar_postgresql.ps1" -Force -ErrorAction SilentlyContinue
+
+    # Firmar manifiesto modern.yml con RSA-2048 si existe (para auto-updates gratuitos verificados en GitHub Releases)
+    $builtYml = "$backendDir\dist_modern\modern.yml"
+    if (Test-Path $builtYml) {
+        $targetYml = "$distDir\modern.yml"
+        Copy-Item $builtYml $targetYml -Force
+        try {
+            & node "$backendDir\scripts\sign_desktop_release.cjs" "$targetYml" "$targetExe"
+        } catch {
+            Write-Warning "No se pudo firmar modern.yml con RSA-2048 localmente: $($_.Exception.Message)"
+        }
+    }
 
     $sig = Get-AuthenticodeSignature -FilePath $targetExe -ErrorAction SilentlyContinue
     if ($env:REQUIRE_AUTHENTICODE_SIGNATURE -eq "true" -and (-not $sig -or $sig.Status -ne "Valid")) {

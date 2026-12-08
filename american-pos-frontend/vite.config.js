@@ -1,21 +1,43 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import process from 'node:process';
 import babel from '@rolldown/plugin-babel';
 import react, { reactCompilerPreset } from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
+const pkgVersion = (() => {
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8');
+    return String(JSON.parse(raw).version || '24.5.2').trim();
+  } catch {
+    return '24.5.2';
+  }
+})();
+
+function desktopTitlePlugin(version) {
+  return {
+    name: 'isaac-pos-desktop-title',
+    transformIndexHtml(html) {
+      return html.replace(/<title>[\s\S]*?<\/title>/i, `<title>Isaac POS v${version}</title>`);
+    }
+  };
+}
+
 export default defineConfig(({ command }) => ({
   // Por seguridad de distribución, nunca incrustar VITE_SUPABASE_URL ni VITE_SUPABASE_ANON_KEY en builds comerciales
   // salvo que el compilador autorice explícitamente VITE_ALLOW_EMBED_SUPABASE=true.
-  ...(command === 'build' && process.env.VITE_ALLOW_EMBED_SUPABASE !== 'true'
-    ? {
-        define: {
+  define: {
+    'import.meta.env.VITE_APP_VERSION': JSON.stringify(pkgVersion),
+    ...(command === 'build' && process.env.VITE_ALLOW_EMBED_SUPABASE !== 'true'
+      ? {
           'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(''),
           'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify('')
         }
-      }
-    : {}),
+      : {})
+  },
   plugins: [
+    desktopTitlePlugin(pkgVersion),
     react(),
     babel({ presets: [reactCompilerPreset()] }),
     tailwindcss()

@@ -6,6 +6,14 @@ const { sequelize } = require('../database/connection');
 const { Sale, QuarantineSale, Product, User } = require('../database/models');
 const SaleService = require('../services/SaleService');
 const { isAdmin, isSuperAdmin, requirePermission } = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const {
+    quarantineActionSchema,
+    stressTriggerSchema,
+    updaterConfigSchema,
+    updaterTriggerSchema,
+    maintenanceRunSchema
+} = require('../schemas/systemSchema');
 
 /**
  * POST /system/restart-service - Graceful exit so Windows/Service relaunches with latest code
@@ -346,7 +354,7 @@ router.get('/quarantine', isAdmin, async (req, res) => {
 /**
  * POST /system/quarantine/:id/action - Crisis resolution (reprocess | reject | force_approve)
  */
-router.post('/quarantine/:id/action', isAdmin, async (req, res) => {
+router.post('/quarantine/:id/action', isAdmin, validate(quarantineActionSchema), async (req, res) => {
     try {
         const companyId = String(req.user.companyId || '1');
         const { id } = req.params;
@@ -479,7 +487,7 @@ router.post('/quarantine/:id/action', isAdmin, async (req, res) => {
 /**
  * POST /system/diagnostics/stress-trigger - Controlled On-Demand Benchmark
  */
-router.post('/diagnostics/stress-trigger', isAdmin, async (req, res) => {
+router.post('/diagnostics/stress-trigger', isAdmin, validate(stressTriggerSchema), async (req, res) => {
     try {
         const initialMem = process.memoryUsage();
         const startTime = Date.now();
@@ -608,19 +616,26 @@ router.get('/updater/status', requirePermission('canManageSettings'), async (req
             }
         } catch (e) {}
 
-        // Check Git workspace status (local, rápido)
-        let gitInfo = { isGitWorkspace: false, branch: '', statusSummary: '' };
-        try {
-            const { execSync } = require('child_process');
-            const gitBranch = execSync('git rev-parse --abbrev-ref HEAD', { cwd: path.join(__dirname, '..'), encoding: 'utf8', timeout: 2000 }).trim();
-            const gitStatus = execSync('git status -s', { cwd: path.join(__dirname, '..'), encoding: 'utf8', timeout: 2000 }).trim();
-            gitInfo = {
-                isGitWorkspace: true,
-                branch: gitBranch || 'master',
-                statusSummary: gitStatus ? `${gitStatus.split('\n').length} archivos modificados localmente` : 'Árbol de trabajo limpio (Clean)'
-            };
-        } catch (gitErr) {
-            gitInfo = { isGitWorkspace: false, branch: '', statusSummary: 'Entorno de producción empaquetado (.exe / Asar)' };
+        // Check Git workspace status únicamente en entorno dev con .git real (nunca en .exe / app.asar)
+        let gitInfo = { isGitWorkspace: false, branch: '', statusSummary: 'Entorno de producción empaquetado (.exe / Asar)' };
+        const isPackagedAsar = __dirname.includes('app.asar') || process.env.NODE_ENV === 'production';
+        const hasLocalGitDir = !isPackagedAsar && (
+            fs.existsSync(path.join(__dirname, '..', '.git')) ||
+            fs.existsSync(path.join(__dirname, '..', '..', '.git'))
+        );
+        if (hasLocalGitDir) {
+            try {
+                const { execFileSync } = require('child_process');
+                const gitBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: path.join(__dirname, '..'), encoding: 'utf8', timeout: 2000 }).trim();
+                const gitStatus = execFileSync('git', ['status', '-s'], { cwd: path.join(__dirname, '..'), encoding: 'utf8', timeout: 2000 }).trim();
+                gitInfo = {
+                    isGitWorkspace: true,
+                    branch: gitBranch || 'master',
+                    statusSummary: gitStatus ? `${gitStatus.split('\n').length} archivos modificados localmente` : 'Árbol de trabajo limpio (Clean)'
+                };
+            } catch (_gitErr) {
+                gitInfo = { isGitWorkspace: false, branch: '', statusSummary: 'Entorno de producción empaquetado (.exe / Asar)' };
+            }
         }
 
         let latestRelease = null;
@@ -771,7 +786,7 @@ router.get('/updater/status', requirePermission('canManageSettings'), async (req
 /**
  * POST /system/updater/config - Configure GitHub repository source (Superadmin Only)
  */
-router.post('/updater/config', isSuperAdmin, async (req, res) => {
+router.post('/updater/config', isSuperAdmin, validate(updaterConfigSchema), async (req, res) => {
     try {
         const { githubOwner, githubRepo, autoUpdateEnabled } = req.body;
         if (!githubOwner || !githubRepo) {
@@ -801,7 +816,7 @@ router.post('/updater/config', isSuperAdmin, async (req, res) => {
 /**
  * POST /system/updater/trigger - Trigger update installation (with Pre-Update Rollback Snapshot)
  */
-router.post('/updater/trigger', requirePermission('canManageSettings'), async (req, res) => {
+router.post('/updater/trigger', requirePermission('canManageSettings'), validate(updaterTriggerSchema), async (req, res) => {
     try {
         const { mode } = req.body; // 'git' or 'release'
         const { sequelize } = require('../database/connection');
@@ -887,7 +902,7 @@ router.post('/updater/trigger', requirePermission('canManageSettings'), async (r
  * POST /system/maintenance/run
  * Ejecuta manualmente el ciclo completo de mantenimiento y optimización de base de datos
  */
-router.post('/maintenance/run', requirePermission('canManageSettings'), async (req, res) => {
+router.post('/maintenance/run', requirePermission('canManageSettings'), validate(maintenanceRunSchema), async (req, res) => {
     try {
         const autoMaintenanceService = require('../services/AutoMaintenanceService');
         const report = await autoMaintenanceService.runFullMaintenance({

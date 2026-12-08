@@ -33,7 +33,7 @@ function mobileEntrypointHtmlPlugin() {
         return withoutSwRegistration
           .replace(/<link[^>]*href=["']\/logo\.png["'][^>]*>\s*/gi, '')
           .replace('/src/main.jsx', '/src/mobile-main.jsx')
-          .replace('<title>Isaac POS V24.04</title>', '<title>Isaac POS Mobile</title>');
+          .replace(/<title>[\s\S]*?<\/title>/i, '<title>Isaac POS Mobile</title>');
       }
     },
     closeBundle() {
@@ -280,7 +280,9 @@ export default defineConfig(({ command, mode }) => {
     fileEnv.VITE_OTA_PUBLIC_BASE_URL ||
     (process.env.VITE_SUPABASE_URL ? `${String(process.env.VITE_SUPABASE_URL).trim().replace(/\/+$/, '')}/storage/v1/object/public/app-updates` : '');
   const otaPublicBaseUrl = String(rawOtaBase || '').trim().replace(/\/+$/, '');
+  const baseVersion = readMobileBaseVersion();
   const baseDefine = {
+    'import.meta.env.VITE_APP_VERSION': JSON.stringify(baseVersion),
     'import.meta.env.VITE_APK_VERSION_CODE': JSON.stringify(apkVersionCode),
     'import.meta.env.VITE_MOBILE_BUILD_VERSION': JSON.stringify(mobileBuildVersion),
     'import.meta.env.VITE_OTA_PUBLIC_BASE_URL': JSON.stringify(otaPublicBaseUrl),

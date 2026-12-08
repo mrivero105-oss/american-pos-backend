@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const PromotionService = require('../services/PromotionService');
 const { requirePermission } = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const { evaluatePromotionsSchema, createPromotionSchema, updatePromotionSchema } = require('../schemas/promotionSchema');
 
 /**
  * GET / - Listar todas las promociones
@@ -34,7 +36,7 @@ router.get('/active', async (req, res) => {
 /**
  * POST /evaluate - Evaluar el carrito de compras contra las promociones activas
  */
-router.post('/evaluate', async (req, res) => {
+router.post('/evaluate', validate(evaluatePromotionsSchema), async (req, res) => {
     try {
         const companyId = req.user?.companyId || 'default';
         const { items, paymentMethod } = req.body || {};
@@ -49,7 +51,7 @@ router.post('/evaluate', async (req, res) => {
 /**
  * POST / - Crear nueva promoción
  */
-router.post('/', requirePermission('canManagePromotions'), async (req, res) => {
+router.post('/', requirePermission('canManagePromotions'), validate(createPromotionSchema), async (req, res) => {
     try {
         const companyId = req.user?.companyId || 'default';
         const promo = await PromotionService.createPromotion(req.body, companyId);
@@ -68,7 +70,7 @@ router.post('/', requirePermission('canManagePromotions'), async (req, res) => {
 /**
  * PUT /:id - Actualizar promoción
  */
-router.put('/:id', requirePermission('canManagePromotions'), async (req, res) => {
+router.put('/:id', requirePermission('canManagePromotions'), validate(updatePromotionSchema), async (req, res) => {
     try {
         const companyId = req.user?.companyId || 'default';
         const promo = await PromotionService.updatePromotion(req.params.id, req.body, companyId);

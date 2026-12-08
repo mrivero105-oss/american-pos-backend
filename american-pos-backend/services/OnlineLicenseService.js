@@ -315,7 +315,7 @@ class OnlineLicenseService {
                     machineId,
                     serverMachineId,
                     businessName: options.businessName || this._getBusinessLabel(),
-                    appVersion: '24.04.0',
+                    appVersion: (() => { try { return require('../package.json').version || '24.5.2'; } catch (_) { return '24.5.2'; } })(),
                     localStatus: localLicense?.status || 'none',
                     licenseKey: localLicense?.licenseKey || undefined,
                     clientTimeMs: Date.now()

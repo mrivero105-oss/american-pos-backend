@@ -107,11 +107,14 @@ router.get('/cloud-config', requirePermission('canManageSettings'), (_req, res) 
     }
 });
 
+const validate = require('../middleware/validate');
+const { cloudConfigPutSchema, cloudConfigTestSchema, offlineSalesSyncSchema } = require('../schemas/syncSchema');
+
 /**
  * PUT /cloud-config - Guarda URL, Anon Key, Service Role Key y Branch ID cifrados en SecretVault (DPAPI).
  * Recarga la sincronización en caliente y notifica a los terminales conectados vía Socket.IO.
  */
-router.put('/cloud-config', requirePermission('canManageSettings'), async (req, res) => {
+router.put('/cloud-config', requirePermission('canManageSettings'), validate(cloudConfigPutSchema), async (req, res) => {
     try {
         const { supabaseUrl, anonKey, serviceKey, branchId, claimOwnership } = req.body || {};
         if (!SupabaseSyncService._isIsolatedEnv()) {
@@ -175,7 +178,7 @@ router.put('/cloud-config', requirePermission('canManageSettings'), async (req, 
 /**
  * POST /cloud-config/test - Verifica conectividad HTTPS, tablas cloud_* y bucket product-images.
  */
-router.post('/cloud-config/test', requirePermission('canManageSettings'), async (req, res) => {
+router.post('/cloud-config/test', requirePermission('canManageSettings'), validate(cloudConfigTestSchema), async (req, res) => {
     try {
         const { supabaseUrl, serviceKey, anonKey } = req.body || {};
         const result = await SupabaseSyncService.testConnection({
@@ -246,6 +249,6 @@ router.post('/cloud-full-sync', requirePermission('canManageSettings'), async (_
 
 const syncController = require('../controllers/syncController');
 
-router.post('/offline-sales', syncController.syncOfflineSales);
+router.post('/offline-sales', validate(offlineSalesSyncSchema), syncController.syncOfflineSales);
 
 module.exports = router;

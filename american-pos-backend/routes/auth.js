@@ -139,7 +139,7 @@ router.post('/setup-initial-admin', initialSetupLimiter, validate(initialSetupSc
 
         console.log(`🔒 [INITIAL-SETUP] Administrador Principal "${createdUser.username}" creado correctamente desde equipo local.`);
         try {
-            auditController.logAction(
+            await auditController.logAction(
                 createdUser.id,
                 createdUser.companyId,
                 'INITIAL_ADMIN_CREATED',

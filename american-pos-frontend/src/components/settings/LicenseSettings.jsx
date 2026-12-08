@@ -7,6 +7,7 @@ import {
     Wrench, Cpu, MessageSquare
 } from 'lucide-react';
 import { useAuth } from '../../hooks/AuthContext';
+import { buildSupportWhatsAppUrl } from '../../config/supportConfig';
 
 export default function LicenseSettings({ 
     licenseStatus = {}, activationKey = '', setActivationKey, 
@@ -36,7 +37,7 @@ export default function LicenseSettings({
     const shareViaWhatsapp = () => {
         if (!licenseStatus?.machineId) return;
         const text = `Hola, requiero la llave de activación para mi Servidor Isaac POS.\n\nCódigo de Equipo: *${licenseStatus.machineId}*`;
-        window.open(`https://wa.me/584248302226?text=${encodeURIComponent(text)}`, '_blank');
+        window.open(buildSupportWhatsAppUrl(text), '_blank', 'noopener,noreferrer');
     };
 
     const handleGenerateTestKey = async () => {

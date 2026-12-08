@@ -1,11 +1,11 @@
 {
   "name": "isaac-pos",
-  "version": "24.4.0",
+  "version": "24.5.2",
   "author": {
     "name": "Isaac POS Team",
     "email": "support@isaacpos.com"
   },
-  "description": "Sistema de Punto de Venta Isaac POS V24.04",
+  "description": "Sistema de Punto de Venta Isaac POS",
   "main": "main.js",
   "scripts": {
     "start": "node index.js",

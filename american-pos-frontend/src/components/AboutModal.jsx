@@ -1,11 +1,34 @@
-import { X, Mail } from 'lucide-react';
+import { useState } from 'react';
+import { X, Mail, FileText, Loader2 } from 'lucide-react';
+import toast from 'react-hot-toast';
 import BaseModal from './BaseModal';
 import Logo from './Logo';
+import { APP_VERSION, SUPPORT_CONFIG, buildSupportWhatsAppUrl } from '../config/supportConfig';
 
-export default function AboutModal({ isOpen, onClose, version = "24.04" }) {
+export default function AboutModal({ isOpen, onClose, version = APP_VERSION }) {
+    const [exportingDiag, setExportingDiag] = useState(false);
     if (!isOpen) return null;
 
     const displayVersion = version.startsWith('V') || version.startsWith('v') ? version : `v${version}`;
+    const canExportDesktopDiagnostics = typeof window !== 'undefined' && typeof window.electronAPI?.exportDiagnostics === 'function';
+
+    const handleExportDiagnostics = async () => {
+        if (!canExportDesktopDiagnostics || exportingDiag) return;
+        setExportingDiag(true);
+        try {
+            const res = await window.electronAPI.exportDiagnostics();
+            if (res?.canceled) return;
+            if (res?.success) {
+                toast.success('Paquete de diagnóstico sanitizado guardado con éxito.');
+            } else {
+                toast.error(res?.error || 'No se pudo exportar el diagnóstico.');
+            }
+        } catch (err) {
+            toast.error(err?.message || 'Error exportando diagnóstico.');
+        } finally {
+            setExportingDiag(false);
+        }
+    };
 
     return (
         <BaseModal
@@ -46,7 +69,7 @@ export default function AboutModal({ isOpen, onClose, version = "24.04" }) {
                 <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3.5 space-y-2 text-xs">
                     <div className="flex items-center justify-between">
                         <span className="text-slate-500 dark:text-slate-400 font-medium">Desarrollador</span>
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">Manuel Rivero</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">{SUPPORT_CONFIG.developerName}</span>
                     </div>
                     <div className="flex items-center justify-between pt-1.5 border-t border-slate-200/60 dark:border-slate-800/60">
                         <span className="text-slate-500 dark:text-slate-400 font-medium">Licencia</span>
@@ -61,16 +84,16 @@ export default function AboutModal({ isOpen, onClose, version = "24.04" }) {
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <a
-                            href="mailto:mrivero105@gmail.com"
+                            href={`mailto:${SUPPORT_CONFIG.supportEmail}`}
                             className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-700/60 hover:border-slate-300 dark:hover:border-slate-600 transition-colors shadow-2xs group"
                             title="Enviar correo a soporte"
                         >
                             <Mail size={14} className="text-slate-400 dark:text-slate-400 shrink-0 group-hover:text-primary-500 transition-colors" />
-                            <span className="truncate">mrivero105@gmail.com</span>
+                            <span className="truncate">{SUPPORT_CONFIG.supportEmail}</span>
                         </a>
 
                         <a
-                            href="https://wa.me/584248302226"
+                            href={buildSupportWhatsAppUrl()}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/80 hover:bg-slate-50 dark:hover:bg-slate-700/60 hover:border-slate-300 dark:hover:border-slate-600 transition-colors shadow-2xs group"
@@ -82,6 +105,18 @@ export default function AboutModal({ isOpen, onClose, version = "24.04" }) {
                             <span>WhatsApp Soporte</span>
                         </a>
                     </div>
+                    {canExportDesktopDiagnostics && (
+                        <button
+                            type="button"
+                            onClick={handleExportDiagnostics}
+                            disabled={exportingDiag}
+                            className="w-full mt-2 flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100/80 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-700/80 transition-colors cursor-pointer disabled:opacity-50"
+                            title="Exporta un reporte de logs sin contraseñas ni claves para soporte técnico"
+                        >
+                            {exportingDiag ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} className="text-sky-600 dark:text-sky-400" />}
+                            <span>{exportingDiag ? 'Generando diagnóstico...' : 'Exportar Diagnóstico para Soporte'}</span>
+                        </button>
+                    )}
                 </div>
             </div>
 

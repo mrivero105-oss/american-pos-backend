@@ -7,6 +7,8 @@ const { generateRobustId } = require('../utils/helpers');
 const { isAdmin, requirePermission } = require('../middleware/auth');
 const { idempotencyMiddleware } = require('../middleware/idempotency');
 const { isSupervisorOrAboveRole } = require('../constants/roles');
+const validate = require('../middleware/validate');
+const { createRefundSchema } = require('../schemas/refundSchema');
 
 router.get('/', async (req, res) => {
     try {
@@ -32,7 +34,7 @@ router.get('/', async (req, res) => {
     }
 });
 
-router.post('/', idempotencyMiddleware, async (req, res) => {
+router.post('/', idempotencyMiddleware, validate(createRefundSchema), async (req, res) => {
     try {
         const RefundService = require('../services/RefundService');
         const refund = await RefundService.processRefund(req.user, req.body);

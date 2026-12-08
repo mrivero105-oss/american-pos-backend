@@ -14,6 +14,7 @@ import {
 } from '../utils/clientLicenseValidator';
 import toast from 'react-hot-toast';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
+import { buildSupportWhatsAppUrl } from '../config/supportConfig';
 
 export default function ActivationPortal({ machineId, licenseInfo = null, onActivated }) {
     const { checkLicense } = useAuth();
@@ -305,7 +306,7 @@ export default function ActivationPortal({ machineId, licenseInfo = null, onActi
         }
         const isTerm = machineId.startsWith('TERM-');
         const text = `Hola, requiero la llave de activación para mi ${isTerm ? 'Terminal / Cajero' : 'Servidor'} Isaac POS.\n\nCódigo de Equipo: *${machineId}*`;
-        window.open(`https://wa.me/584248302226?text=${encodeURIComponent(text)}`, '_blank');
+        window.open(buildSupportWhatsAppUrl(text), '_blank', 'noopener,noreferrer');
     };
 
     const handleRetry = async () => {

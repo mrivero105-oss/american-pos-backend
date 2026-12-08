@@ -179,6 +179,9 @@ jobs:
             tests/test_phase1_security_and_integrity.test.mjs \
             tests/test_performance_999_pillars.test.mjs \
             tests/test_online_licensing.test.mjs \
+            tests/test_initial_admin_setup.test.mjs \
+            tests/test_desktop_audit_remediation.test.mjs \
+            tests/test_zero_cost_hardening.test.mjs \
             tests/test_hardening_10_of_10.test.mjs \
             tests/test_phase3_modern_stack.test.mjs
 

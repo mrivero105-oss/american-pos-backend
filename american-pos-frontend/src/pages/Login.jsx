@@ -20,6 +20,7 @@ import ServerConfigModal from '../components/ServerConfigModal';
 import api, { updateApiBaseUrl, checkServerHealth, autoDiscoverServer } from '../services/api';
 import syncService from '../services/syncService';
 import biometricService from '../services/biometricService';
+import { APP_VERSION, APP_SERIES } from '../config/supportConfig';
 
 const REMEMBERED_USER_KEY = 'isaac_pos_remembered_user';
 
@@ -522,7 +523,7 @@ export default function Login() {
 
                     <div className="text-right">
                         <span className="font-mono text-[11px] font-medium tracking-[0.16em] text-slate-400 uppercase">
-                            SERIE 24.04
+                            SERIE {APP_SERIES}
                         </span>
                     </div>
                 </header>
@@ -631,7 +632,7 @@ export default function Login() {
                     <div className="flex items-center gap-2.5">
                         <Logo variant="dark" size="md" imgClassName="h-9 sm:h-10 w-auto max-w-[210px]" />
                         <span className="text-[10px] text-slate-400 font-medium pl-2.5 border-l border-slate-800">
-                            v24.04
+                            v{APP_VERSION}
                         </span>
                     </div>
 

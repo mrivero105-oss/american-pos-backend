@@ -1558,19 +1558,11 @@ if ($success) { exit 0 } else { exit 1 }`;
                 }
             }
 
-            const extractSha512FromYml = (ymlText, targetFileName = '') => {
-                const raw = String(ymlText || '');
-                if (targetFileName) {
-                    const escaped = targetFileName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                    const fileBlock = raw.match(new RegExp(`url:\\s*${escaped}[\\s\\S]{0,300}?sha512:\\s*([A-Za-z0-9+/=]{64,})`, 'm'));
-                    if (fileBlock && fileBlock[1]) return fileBlock[1].trim();
-                }
-                const globalMatch = raw.match(/^sha512:\s*([A-Za-z0-9+/=]{64,})/m);
-                return globalMatch ? globalMatch[1].trim() : null;
-            };
+            const { parseDesktopYmlMetadata, verifyDesktopUpdateSignature } = require('./utils/desktopUpdateVerifier');
 
             let ymlText = null;
             let expectedSha512 = null;
+            let updateMeta = { version: null, fileName: null, sha512: null, rsaSignature: null, rsaKeyId: null };
             const channelYml = (/^22\./.test(String(process.versions?.electron || ''))) ? 'legacy.yml' : 'modern.yml';
             if (!url || typeof url !== 'string') {
                 let res = null;
@@ -1584,13 +1576,10 @@ if ($success) { exit 0 } else { exit 1 }`;
                     } catch (_e) {}
                 }
                 ymlText = res?.data || '';
-                const versionMatch = ymlText.match(/version:\s*([^\s\n\r]+)/);
-                const remoteTag = versionMatch ? versionMatch[1] : null;
-                const pathMatch = ymlText.match(/path:\s*([^\s\n\r]+)/);
-                const pathVal = pathMatch ? pathMatch[1] : null;
-                expectedSha512 = extractSha512FromYml(ymlText, pathVal || '');
-                if (remoteTag && pathVal) {
-                    url = `https://github.com/mrivero105-oss/american-pos-backend/releases/download/v${remoteTag}/${pathVal}`;
+                updateMeta = parseDesktopYmlMetadata(ymlText);
+                expectedSha512 = updateMeta.sha512;
+                if (updateMeta.version && updateMeta.fileName) {
+                    url = `https://github.com/mrivero105-oss/american-pos-backend/releases/download/v${updateMeta.version}/${updateMeta.fileName}`;
                 }
             } else {
                 try {
@@ -1604,13 +1593,23 @@ if ($success) { exit 0 } else { exit 1 }`;
                                 headers: { 'User-Agent': 'IsaacPOS-Updater-Service/2.0' }
                             });
                             ymlText = ymlRes?.data || '';
-                            expectedSha512 = extractSha512FromYml(ymlText, fileName);
-                            if (expectedSha512) break;
+                            const candidateMeta = parseDesktopYmlMetadata(ymlText, fileName);
+                            if (candidateMeta.sha512) {
+                                updateMeta = candidateMeta;
+                                expectedSha512 = candidateMeta.sha512;
+                                break;
+                            }
                         } catch (_e) {}
                     }
                 } catch (ymlErr) {
                     log(`[SECURITY] No se pudo obtener yml para verificar SHA-512 de ${url}: ${ymlErr.message}`);
                 }
+            }
+
+            const rsaCheck = verifyDesktopUpdateSignature(updateMeta);
+            if (rsaCheck.present && !rsaCheck.valid) {
+                log(`[SECURITY] Blocked download-update due to INVALID RSA-2048 manifest signature: ${rsaCheck.reason}`);
+                return { success: false, error: `Actualización bloqueada: ${rsaCheck.reason}` };
             }
 
             if (url) {
@@ -1651,8 +1650,14 @@ if ($success) { exit 0 } else { exit 1 }`;
                     log(`Descarga manual completa en: ${exePath}`);
                     if (mainWindow) mainWindow.webContents.send('updater-event', { status: 'downloaded' });
                     global.downloadedUpdatePath = exePath;
-                    global.downloadedUpdateMeta = { exePath, expectedSha512, url };
-                    return { success: true };
+                    global.downloadedUpdateMeta = {
+                        exePath,
+                        expectedSha512,
+                        url,
+                        rsaVerified: Boolean(rsaCheck.present && rsaCheck.valid),
+                        version: updateMeta.version || null
+                    };
+                    return { success: true, rsaVerified: Boolean(rsaCheck.present && rsaCheck.valid) };
                 } catch (dlErr) {
                     try { if (fs.existsSync(exePath)) fs.unlinkSync(exePath); } catch (_) {}
                     log(`Error descargando fallback en segundo plano: ${dlErr.message}`);
@@ -1737,6 +1742,7 @@ if ($success) { exit 0 } else { exit 1 }`;
                         return { success: false, error: `Actualización bloqueada por firma Authenticode inválida (${sigStatus}).` };
                     }
                     if (sigStatus !== 'Valid') {
+                        const isRsaVerified = Boolean(global.downloadedUpdateMeta?.rsaVerified);
                         if (process.env.REQUIRE_AUTHENTICODE_SIGNATURE === 'true') {
                             log(`[SECURITY] Blocked unsigned update (${sigStatus}) because REQUIRE_AUTHENTICODE_SIGNATURE=true`);
                             try { fs.unlinkSync(resolvedPath); } catch (_) {}
@@ -1744,19 +1750,23 @@ if ($success) { exit 0 } else { exit 1 }`;
                             global.downloadedUpdateMeta = null;
                             return { success: false, error: `Instalador sin firma Authenticode válida (${sigStatus}).` };
                         }
-                        // Sin firma Authenticode válida, exigir confirmación interactiva explícita del usuario en el proceso principal (nunca ejecución silenciosa por XSS)
-                        const confirmRes = await dialog.showMessageBox(mainWindow || undefined, {
-                            type: 'warning',
-                            buttons: ['Cancelar instalación', 'Instalar actualización oficial'],
-                            defaultId: 0,
-                            cancelId: 0,
-                            title: 'Verificación de Seguridad de Actualización',
-                            message: 'El instalador descargado pasó la verificación SHA-512 oficial, pero no posee firma Authenticode comercial.',
-                            detail: `Estado de firma: ${sigStatus}\nOrigen: ${global.downloadedUpdateMeta?.url || 'GitHub Releases Oficial'}\n\n¿Desea continuar con la instalación?`
-                        });
-                        if (confirmRes.response !== 1) {
-                            log(`[SECURITY] Usuario canceló instalación sin firma Authenticode (${sigStatus}).`);
-                            return { success: false, error: 'Instalación cancelada por el usuario (sin firma Authenticode).' };
+                        if (isRsaVerified) {
+                            log(`[SECURITY] Actualización verificada por firma criptográfica RSA-2048 + SHA-512 oficial (sin Authenticode comercial).`);
+                        } else {
+                            // Sin firma Authenticode ni firma RSA-2048 válida, exigir confirmación interactiva explícita del usuario en el proceso principal
+                            const confirmRes = await dialog.showMessageBox(mainWindow || undefined, {
+                                type: 'warning',
+                                buttons: ['Cancelar instalación', 'Instalar actualización oficial'],
+                                defaultId: 0,
+                                cancelId: 0,
+                                title: 'Verificación de Seguridad de Actualización',
+                                message: 'El instalador descargado pasó la verificación SHA-512 oficial, pero no posee firma Authenticode comercial ni firma RSA-2048.',
+                                detail: `Estado de firma: ${sigStatus}\nOrigen: ${global.downloadedUpdateMeta?.url || 'GitHub Releases Oficial'}\n\n¿Desea continuar con la instalación?`
+                            });
+                            if (confirmRes.response !== 1) {
+                                log(`[SECURITY] Usuario canceló instalación sin firma (${sigStatus}).`);
+                                return { success: false, error: 'Instalación cancelada por el usuario (sin firma verificada).' };
+                            }
                         }
                     }
                 }
@@ -1785,6 +1795,32 @@ if ($success) { exit 0 } else { exit 1 }`;
             return { success: true };
         }
         return { success: false, error: 'Instalador automático no disponible' };
+    });
+
+    ipcMain.handle('export-diagnostics', async (event) => {
+        if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        try {
+            const { buildSanitizedDiagnosticsReport } = require('./utils/desktopDiagnostics');
+            const reportText = await buildSanitizedDiagnosticsReport({
+                userDataPath: app.getPath('userData'),
+                appVersion: app.getVersion()
+            });
+            const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
+            const defaultPath = path.join(app.getPath('desktop'), `isaac-pos-diagnostico-${stamp}.txt`);
+            const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
+                title: 'Guardar Paquete de Diagnóstico Sanitizado',
+                defaultPath,
+                filters: [{ name: 'Archivo de Diagnóstico (*.txt)', extensions: ['txt'] }]
+            });
+            if (saveRes.canceled || !saveRes.filePath) {
+                return { success: false, canceled: true };
+            }
+            fs.writeFileSync(saveRes.filePath, reportText, 'utf8');
+            return { success: true, filePath: saveRes.filePath };
+        } catch (err) {
+            log(`[Diagnostics] Error exportando diagnóstico: ${err.message}`);
+            return { success: false, error: err.message };
+        }
     });
 
     // --- Dynamic Database & Server Network Setup IPC ---

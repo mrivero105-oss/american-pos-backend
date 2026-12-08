@@ -14,6 +14,14 @@ const PDFService = require('../services/PDFService');
 const ProductService = require('../services/ProductService');
 const VortexMathEngine = require('../utils/VortexMathEngine');
 const precision = require('../utils/precision');
+const validate = require('../middleware/validate');
+const {
+    createPurchaseOrderSchema,
+    receivePurchaseOrderSchema,
+    cancelPurchaseOrderSchema,
+    payPurchaseOrderSchema,
+    updatePaymentStatusSchema
+} = require('../schemas/purchaseOrderSchema');
 
 router.use(requirePermission(['canManagePurchases', 'canManageSuppliers']));
 
@@ -574,7 +582,7 @@ router.post('/:id/attach-invoice', verifyToken, invoiceUpload.single('file'), as
     }
 });
 
-router.post('/', async (req, res) => {
+router.post('/', validate(createPurchaseOrderSchema), async (req, res) => {
     const t = await sequelize.transaction();
     try {
         const { supplierId, items, expectedDate, notes, total, referenceNumber, status, paymentStatus, invoiceUrl } = req.body;
@@ -606,7 +614,7 @@ router.post('/', async (req, res) => {
     }
 });
 
-router.post('/:id/receive', async (req, res) => {
+router.post('/:id/receive', validate(receivePurchaseOrderSchema), async (req, res) => {
     const t = await sequelize.transaction();
     try {
         await processOrderReception(req.params.id, req.user.id, req.user.activeBranchId, t, req.user.companyId, req.body);
@@ -619,7 +627,7 @@ router.post('/:id/receive', async (req, res) => {
     }
 });
 
-router.post('/:id/cancel', async (req, res) => {
+router.post('/:id/cancel', validate(cancelPurchaseOrderSchema), async (req, res) => {
     try {
         const [updated] = await PurchaseOrder.update(
             { status: 'cancelled' },
@@ -636,7 +644,7 @@ router.post('/:id/cancel', async (req, res) => {
     }
 });
 
-router.post('/:id/pay', async (req, res) => {
+router.post('/:id/pay', validate(payPurchaseOrderSchema), async (req, res) => {
     const t = await sequelize.transaction();
     try {
         const order = await PurchaseOrder.findOne({
@@ -715,7 +723,7 @@ router.post('/:id/pay', async (req, res) => {
 /**
  * PUT /:id/payment-status - Cambia el estado de pago (paid / unpaid) de una orden de compra
  */
-router.put('/:id/payment-status', verifyToken, async (req, res) => {
+router.put('/:id/payment-status', verifyToken, validate(updatePaymentStatusSchema), async (req, res) => {
     const t = await sequelize.transaction();
     try {
         const { paymentStatus, updateSupplierBalance = true } = req.body;

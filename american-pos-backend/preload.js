@@ -46,5 +46,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('pg-install-progress', subscription);
         return () => ipcRenderer.removeListener('pg-install-progress', subscription);
     },
+    exportDiagnostics: () => ipcRenderer.invoke('export-diagnostics'),
     closeApp: () => ipcRenderer.invoke('close-app')
 });
