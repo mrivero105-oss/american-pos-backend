@@ -6,7 +6,7 @@ import biometricService from '../services/biometricService';
 import cloudAuthAndDataService from '../services/cloudAuthAndDataService';
 import { hasSupabaseConfig } from '../config/supabaseConfig';
 import secureMobileStorage from '../utils/secureMobileStorage';
-import { getTerminalId } from '../utils/terminalIdentity';
+import { getTerminalId, setTerminalId } from '../utils/terminalIdentity';
 import { normalizeTerminalId, validateLicenseKeyLocally } from '../utils/clientLicenseValidator';
 import { IDLE_LOCK_CHANGED_EVENT, getIdleLockTimeoutMs } from '../utils/idleLockSettings';
 import { db as primaryDb } from '../services/db';
@@ -846,7 +846,7 @@ export const AuthProvider = ({ children }) => {
                 timeout: 8000
             });
             let activated = data.activated === true;
-            const assignedMachineId = data.machineId || currentTerminalId;
+            let assignedMachineId = data.machineId || currentTerminalId;
             const remoteBlocked = Boolean(
                 data.suspended ||
                 data.revoked ||
@@ -854,6 +854,28 @@ export const AuthProvider = ({ children }) => {
                 data.clockSkew ||
                 data.blockLocalBypass
             );
+
+            // Auto-corrección segura de identidad en PC Servidor Principal Electron:
+            // Si quedó un TERM-... residual en localStorage sin licencia propia (o heredando del servidor),
+            // promover al HWID nativo POS-... del servidor sin romper licencias TERM-... ya emitidas.
+            try {
+                const isElectronMainServer = typeof window !== 'undefined'
+                    && Boolean(window.electronAPI?.getMachineId)
+                    && window.electronAPI?.getStationIdentity?.()?.mode !== 'client';
+                if (
+                    isElectronMainServer &&
+                    typeof currentTerminalId === 'string' &&
+                    currentTerminalId.startsWith('TERM-') &&
+                    typeof data.serverMachineId === 'string' &&
+                    data.serverMachineId.startsWith('POS-') &&
+                    (data.isInherited === true || (!activated && !remoteBlocked))
+                ) {
+                    setTerminalId(data.serverMachineId);
+                    assignedMachineId = data.serverMachineId;
+                }
+            } catch (_idPromoteErr) {
+                // Conservar terminalId actual si falla lectura IPC
+            }
 
             // Blindaje de Activación Local / Modo Autónomo:
             // Solo re-sincronizamos la clave local si el servidor NO reportó suspensión, revocación ni vencimiento de gracia.
@@ -1130,6 +1152,31 @@ export const AuthProvider = ({ children }) => {
         window.addEventListener('license-required', handleLicenseRequired);
         return () => window.removeEventListener('license-required', handleLicenseRequired);
     }, []);
+
+    // Al recuperar conectividad a Internet estando bloqueado por gracia offline, re-verificar automáticamente
+    useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        const needsOnlineRecovery = Boolean(
+            !isActivated &&
+            (licenseInfo?.graceExpired || licenseInfo?.clockSkew) &&
+            !licenseInfo?.suspended &&
+            !licenseInfo?.revoked
+        );
+        if (!needsOnlineRecovery) return undefined;
+
+        let retryTimer = null;
+        const handleBackOnline = () => {
+            if (retryTimer) clearTimeout(retryTimer);
+            retryTimer = setTimeout(() => {
+                checkLicense().catch(() => {});
+            }, 1200);
+        };
+        window.addEventListener('online', handleBackOnline);
+        return () => {
+            if (retryTimer) clearTimeout(retryTimer);
+            window.removeEventListener('online', handleBackOnline);
+        };
+    }, [isActivated, licenseInfo?.graceExpired, licenseInfo?.clockSkew, licenseInfo?.suspended, licenseInfo?.revoked, checkLicense]);
 
     // Listen to global unauthorized event (401 o force_logout WebSocket)
     useEffect(() => {

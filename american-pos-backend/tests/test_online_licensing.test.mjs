@@ -438,6 +438,8 @@ test('Validación en Línea, Gracia Offline, Anti-Tamper y Suspensión Remota (P
             }
         });
         clearLicenseCache(serverMachineId);
+        // Simular desconexión real del Gateway para verificar el bloqueo por expiración de gracia offline
+        OnlineLicenseService.saveGatewayUrl('http://127.0.0.1:59995');
 
         const graceExpiredStatus = await (await fetch(`${posUrl}/license/status`)).json();
         assert.equal(graceExpiredStatus.activated, false);
@@ -452,7 +454,8 @@ test('Validación en Línea, Gracia Offline, Anti-Tamper y Suspensión Remota (P
         assert.equal(graceExpiredBody.error, 'licencia_verificacion_requerida');
         assert.equal(graceExpiredBody.graceExpired, true);
 
-        // Recuperar mediante sincronización en línea exitosa
+        // Restaurar Gateway y recuperar mediante sincronización en línea exitosa
+        OnlineLicenseService.saveGatewayUrl(gatewayUrl);
         const recoverRes = await (await fetch(`${posUrl}/license/sync-online`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -644,5 +647,145 @@ test('Validación en Línea, Gracia Offline, Anti-Tamper y Suspensión Remota (P
         } finally {
             fs.rmSync(cloneDir, { recursive: true, force: true });
         }
+    });
+
+    await t.test('10. Multi-terminal syncAllActiveLicenses, auto-renovación transparente ante gracia vencida y deduplicación concurrente', async () => {
+        const { License } = require('../database/models');
+        OnlineLicenseService.saveGatewayUrl(gatewayUrl);
+        const now = Date.now();
+        const pastGraceUntil = now - 2 * 3600 * 1000; // Vencida hace 2 horas
+
+        // 10a. Crear una terminal individual TERM-... con lease vencido hace 2h + una licencia expirada basura que NO debe sincronizarse
+        const termAutoId = `TERM-AUTO-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        const termAutoKey = licenseUtils.generateKeyV2(termAutoId, -1, 'days', testRsaPriv);
+        const expiredLeaseAuto = licenseUtils.signRemoteLease({
+            mid: termAutoId,
+            status: 'active',
+            graceDays: 7,
+            iat: now - 8 * 86400000,
+            serverTime: now - 8 * 86400000,
+            graceUntil: pastGraceUntil
+        }, testRsaPriv);
+
+        const termAutoLic = await License.create({
+            id: `lic_auto_${Date.now()}`,
+            machineId: termAutoId,
+            licenseKey: termAutoKey,
+            activatedAt: new Date(now - 8 * 86400000).toISOString(),
+            expiresAt: null,
+            status: 'active',
+            meta: {
+                requiresOnlineValidation: true,
+                onlineLeaseToken: expiredLeaseAuto,
+                onlineLease: licenseUtils.verifyRemoteLeaseToken(expiredLeaseAuto, termAutoId).lease
+            }
+        });
+        createdLicenseIds.push(termAutoLic.id);
+
+        const staleExpId = `TERM-STALE-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        const staleLic = await License.create({
+            id: `lic_stale_${Date.now()}`,
+            machineId: staleExpId,
+            licenseKey: licenseUtils.generateKeyV2(staleExpId, -1, 'days', testRsaPriv),
+            activatedAt: new Date(now - 60 * 86400000).toISOString(),
+            expiresAt: new Date(now - 30 * 86400000).toISOString(),
+            status: 'active',
+            meta: { requiresOnlineValidation: true }
+        });
+        createdLicenseIds.push(staleLic.id);
+
+        // syncAllActiveLicenses debe renovar tanto serverMachineId como termAutoId, e ignorar staleExpId vencida
+        const cycleRes = await OnlineLicenseService.syncAllActiveLicenses({ gatewayUrl });
+        assert.equal(cycleRes.success, true);
+        const syncedIds = cycleRes.results.filter((r) => r.success).map((r) => r.machineId);
+        assert.ok(syncedIds.includes(serverMachineId), 'Debe sincronizar serverMachineId');
+        assert.ok(syncedIds.includes(termAutoId), 'Debe sincronizar licencias TERM-... activas con política online');
+        assert.ok(!syncedIds.includes(staleExpId), 'No debe sincronizar licencias con expiresAt ya expirado');
+
+        const reloadedTermAuto = await License.findByPk(termAutoLic.id);
+        assert.ok(reloadedTermAuto.meta?.onlineLease?.graceUntil > now, 'graceUntil de TERM-... debe renovarse al futuro');
+
+        // 10b. GET /license/status con gracia vencida pero Gateway online debe auto-renovar transparentemente (sin bloquear)
+        const termStatusId = `TERM-STAT-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        const termStatusKey = licenseUtils.generateKeyV2(termStatusId, -1, 'days', testRsaPriv);
+        const expiredLeaseStatus = licenseUtils.signRemoteLease({
+            mid: termStatusId,
+            status: 'active',
+            graceDays: 7,
+            iat: now - 8 * 86400000,
+            serverTime: now - 8 * 86400000,
+            graceUntil: pastGraceUntil
+        }, testRsaPriv);
+        const termStatusLic = await License.create({
+            id: `lic_stat_${Date.now()}`,
+            machineId: termStatusId,
+            licenseKey: termStatusKey,
+            activatedAt: new Date(now - 8 * 86400000).toISOString(),
+            expiresAt: null,
+            status: 'active',
+            meta: {
+                requiresOnlineValidation: true,
+                onlineLeaseToken: expiredLeaseStatus,
+                onlineLease: licenseUtils.verifyRemoteLeaseToken(expiredLeaseStatus, termStatusId).lease
+            }
+        });
+        createdLicenseIds.push(termStatusLic.id);
+        clearLicenseCache(termStatusId);
+
+        const autoStatusRes = await fetch(`${posUrl}/license/status?terminalId=${encodeURIComponent(termStatusId)}`);
+        assert.equal(autoStatusRes.status, 200);
+        const autoStatusBody = await autoStatusRes.json();
+        assert.equal(autoStatusBody.activated, true, 'GET /license/status debe auto-renovar gracia vencida cuando el Gateway está online');
+        assert.equal(Boolean(autoStatusBody.graceExpired), false);
+
+        // 10c. licenseMiddleware con gracia vencida pero Gateway online debe auto-renovar y permitir la petición (200 OK)
+        await termStatusLic.reload();
+        await termStatusLic.update({
+            meta: {
+                ...(termStatusLic.meta || {}),
+                requiresOnlineValidation: true,
+                onlineLeaseToken: expiredLeaseStatus,
+                onlineLease: licenseUtils.verifyRemoteLeaseToken(expiredLeaseStatus, termStatusId).lease
+            }
+        });
+        clearLicenseCache(termStatusId);
+
+        const mwRes = await fetch(`${posUrl}/products`, {
+            headers: {
+                Authorization: `Bearer ${masterToken}`,
+                'x-terminal-id': termStatusId
+            }
+        });
+        assert.equal(mwRes.status, 200, 'licenseMiddleware debe auto-renovar gracia vencida al despertar con Internet');
+
+        // 10d. Deduplicación concurrente en syncHeartbeat: dos llamadas simultáneas comparten resultado real (nunca skipped:true)
+        const [concA, concB] = await Promise.all([
+            OnlineLicenseService.syncHeartbeat(termStatusId, { gatewayUrl }),
+            OnlineLicenseService.syncHeartbeat(termStatusId, { gatewayUrl })
+        ]);
+        assert.equal(concA.success, true);
+        assert.equal(concB.success, true);
+        assert.equal(Boolean(concA.skipped), false);
+        assert.equal(Boolean(concB.skipped), false);
+
+        // 10e. Si el Gateway está realmente offline y gracia expiró, GET /license/status debe bloquear correctamente (sin bypass)
+        await termStatusLic.reload();
+        await termStatusLic.update({
+            meta: {
+                ...(termStatusLic.meta || {}),
+                requiresOnlineValidation: true,
+                onlineLeaseToken: expiredLeaseStatus,
+                onlineLease: licenseUtils.verifyRemoteLeaseToken(expiredLeaseStatus, termStatusId).lease
+            }
+        });
+        clearLicenseCache(termStatusId);
+        OnlineLicenseService.saveGatewayUrl('http://127.0.0.1:59996');
+        const offlineBlockRes = await fetch(`${posUrl}/license/status?terminalId=${encodeURIComponent(termStatusId)}`);
+        const offlineBlockBody = await offlineBlockRes.json();
+        assert.equal(offlineBlockBody.activated, false, 'Sin Internet y gracia vencida debe bloquear correctamente');
+        assert.equal(offlineBlockBody.graceExpired, true);
+
+        // Restaurar Gateway URL para no afectar limpieza
+        OnlineLicenseService.saveGatewayUrl(gatewayUrl);
     });
 });

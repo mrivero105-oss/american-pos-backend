@@ -260,12 +260,20 @@ const verifyLicense = async (req, res, next) => {
         }
 
         // 4. Evaluar política de validación / gracia offline en línea (leases firmados RSA)
-        const onlineCheck = getOnlineLicenseService().evaluateLocalLicenseWithOnlinePolicy(
+        const onlineSvc = getOnlineLicenseService();
+        onlineSvc.trackActiveMachineId(effectiveMachineId);
+        let onlineCheck = onlineSvc.evaluateLocalLicenseWithOnlinePolicy(
             activeLicense,
             effectiveMachineId,
             now
         );
+        if (!onlineCheck.allowed && (onlineCheck.graceExpired || onlineCheck.clockSkew) && !onlineCheck.suspended && onlineSvc.getGatewayUrl()) {
+            const autoRenew = await onlineSvc.tryAutoRenewIfExpired(activeLicense, effectiveMachineId, onlineCheck);
+            if (autoRenew.record) activeLicense = autoRenew.record;
+            if (autoRenew.policy) onlineCheck = autoRenew.policy;
+        }
         if (!onlineCheck.allowed) {
+            terminalLicenseCache.delete(cacheKey);
             terminalLicenseCache.delete(terminalId);
             return res.status(403).json({
                 error: onlineCheck.code || 'licencia_verificacion_requerida',

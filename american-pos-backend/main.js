@@ -711,6 +711,10 @@ function setupIpcHandlers() {
         }
         try {
             const hardwareIdentity = require('./utils/hardware-id');
+            if (hardwareIdentity.cachedHwid && hardwareIdentity.cachedHwid.startsWith('POS-')) {
+                event.returnValue = hardwareIdentity.cachedHwid;
+                return;
+            }
             const fsSync = require('fs');
             if (fsSync.existsSync(hardwareIdentity.hwidPath)) {
                 event.returnValue = fsSync.readFileSync(hardwareIdentity.hwidPath, 'utf8').trim() || ('POS-' + os.hostname().toUpperCase().replace(/[^A-Z0-9]/g, ''));
@@ -2062,6 +2066,19 @@ app.whenReady().then(async () => {
         const dialect = 'postgres';
 
         const bootBackendRuntime = () => {
+            // Pre-calentar el HWID físico de la estación en paralelo para que get-machine-id-sync
+            // devuelva POS-<UUID> desde el primer frame incluso en instalaciones nuevas
+            let hwidWarmupPromise = Promise.resolve(null);
+            if (!isClientTerminal) {
+                try {
+                    const hardwareIdentity = require('./utils/hardware-id');
+                    hwidWarmupPromise = hardwareIdentity.getStableNetId().catch((hwidErr) => {
+                        log(`[HWID] Aviso pre-calentando HWID: ${hwidErr.message}`);
+                        return null;
+                    });
+                } catch (_) {}
+            }
+
             // Lanzar verificación/inicio de PostgreSQL EN PARALELO con carga de Express/index.js para no bloquear el puerto HTTP
             let pgReadyPromise = Promise.resolve(true);
             if (dialect === 'postgres' && !isClientTerminal) {
@@ -2083,12 +2100,19 @@ app.whenReady().then(async () => {
             const rawPort = process.env.PORT || "3005,5005,8080";
             const ports = rawPort.toString().split(',').map(p => p.trim());
 
-            startServer(ports, userDataPath).then((serverHandle) => {
+            startServer(ports, userDataPath).then(async (serverHandle) => {
             activeServerHandle = serverHandle;
             if (isQuittingAfterBackup || gracefulShutdownPromise) {
                 log('Shutdown requested before server startup completed. Stopping server cleanly...');
                 serverHandle.stopServer().catch(() => {});
                 return;
+            }
+            // Si es primera ejecución sin .hwid_sticky aún, esperar hasta 1.5s a que termine el warmup
+            if (!isClientTerminal) {
+                await Promise.race([
+                    hwidWarmupPromise,
+                    new Promise((resolve) => setTimeout(resolve, 1500))
+                ]);
             }
             const { mainPort, dbInitPromise } = serverHandle;
             log(`Servidor iniciado en múltiples puertos. Principal: ${mainPort}`);

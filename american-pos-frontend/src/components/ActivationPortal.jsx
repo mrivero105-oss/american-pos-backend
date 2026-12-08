@@ -54,7 +54,10 @@ export default function ActivationPortal({ machineId, licenseInfo = null, onActi
                 return;
             }
             if (data?.skipped) {
-                toast('Este equipo no tiene un Gateway de licencias en línea configurado.', { icon: 'ℹ️' });
+                const skipMsg = data?.gatewayConfigured === false
+                    ? 'Este equipo no tiene un Gateway de licencias en línea configurado.'
+                    : (data?.reason || 'Verificación en progreso. Intenta nuevamente en unos segundos.');
+                toast(skipMsg, { icon: 'ℹ️' });
                 if (checkLicense) await checkLicense();
                 return;
             }

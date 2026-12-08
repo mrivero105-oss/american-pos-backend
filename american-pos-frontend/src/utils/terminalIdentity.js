@@ -33,8 +33,18 @@ export function getTerminalId() {
             return terminalId;
         }
 
-        // Si es una instalación host local con Electron y tiene HWID nativo disponible
-        if (window.electronAPI && typeof window.electronAPI.getMachineId === 'function') {
+        // Si es una instalación host local con Electron en modo Servidor Principal (no Caja Secundaria LAN)
+        let isClientLanStation = false;
+        try {
+            if (window.electronAPI && typeof window.electronAPI.getStationIdentity === 'function') {
+                const station = window.electronAPI.getStationIdentity();
+                isClientLanStation = station?.mode === 'client';
+            }
+        } catch (_stationErr) {
+            // Continuar detección estándar
+        }
+
+        if (!isClientLanStation && window.electronAPI && typeof window.electronAPI.getMachineId === 'function') {
             try {
                 const nativeHwid = window.electronAPI.getMachineId();
                 if (nativeHwid && nativeHwid.startsWith('POS-')) {

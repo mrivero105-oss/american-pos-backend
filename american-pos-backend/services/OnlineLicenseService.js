@@ -17,13 +17,27 @@ const clearLicenseCacheSafe = (machineId = null) => {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CLOCK_SKEW_TOLERANCE_MS = 60 * 60 * 1000; // 1 hora de tolerancia ante cambios menores de zona/NTP
+const AUTO_RENEW_OFFLINE_COOLDOWN_MS = 30 * 1000; // Evitar ráfagas de timeouts cuando realmente no hay internet
+const MAX_TERMINALS_PER_CYCLE = 25;
 
 class OnlineLicenseService {
     constructor() {
         this.io = null;
         this.intervalTimer = null;
         this.startupTimer = null;
-        this.isSyncing = false;
+        this.inFlightSyncs = new Map();
+        this.recentlySeenMachineIds = new Set();
+        this.lastAutoRenewFailAt = new Map();
+    }
+
+    trackActiveMachineId(machineId) {
+        const clean = String(machineId || '').trim();
+        if (!clean) return;
+        if (this.recentlySeenMachineIds.size >= 100 && !this.recentlySeenMachineIds.has(clean)) {
+            const oldest = this.recentlySeenMachineIds.values().next().value;
+            if (oldest) this.recentlySeenMachineIds.delete(oldest);
+        }
+        this.recentlySeenMachineIds.add(clean);
     }
 
     _isIsolatedEnv() {
@@ -255,6 +269,7 @@ class OnlineLicenseService {
 
     /**
      * Consulta al Gateway central de licencias y persiste el lease RSA-2048 firmado en la licencia local.
+     * Deduplica peticiones concurrentes por (gatewayUrl, machineId) sin bloquear otras terminales.
      */
     async syncHeartbeat(targetMachineId = null, options = {}) {
         const allowInTest = Boolean(options.gatewayUrl) || process.env.ALLOW_ONLINE_LICENSE_TEST === '1';
@@ -267,127 +282,294 @@ class OnlineLicenseService {
             return { success: false, skipped: true, reason: 'LICENSE_GATEWAY_URL no configurada' };
         }
 
-        if (this.isSyncing && !options.force) {
-            return { success: false, skipped: true, reason: 'Sincronización de licencia en progreso' };
+        const serverMachineId = await licenseUtils.getMachineId();
+        const machineId = String(targetMachineId || serverMachineId).trim();
+        const flightKey = `${gatewayUrl}|${machineId}`;
+
+        if (this.inFlightSyncs.has(flightKey)) {
+            return await this.inFlightSyncs.get(flightKey);
         }
 
-        this.isSyncing = true;
-        try {
-            const { License } = require('../database/models');
-            const serverMachineId = await licenseUtils.getMachineId();
-            const machineId = String(targetMachineId || serverMachineId).trim();
+        const runPromise = (async () => {
+            try {
+                const { License } = require('../database/models');
 
-            const localLicense = await License.findOne({
-                where: {
-                    machineId,
-                    status: { [Op.in]: ['active', 'suspended', 'revoked'] }
-                },
-                order: [['createdAt', 'DESC']]
-            });
-
-            const payload = {
-                machineId,
-                serverMachineId,
-                businessName: options.businessName || this._getBusinessLabel(),
-                appVersion: '24.04.0',
-                localStatus: localLicense?.status || 'none',
-                licenseKey: localLicense?.licenseKey || undefined,
-                clientTimeMs: Date.now()
-            };
-
-            const httpPost = options.httpPost || ((url, body, cfg) => axios.post(url, body, cfg));
-            const timeoutMs = Number(options.timeoutMs || 6000);
-            const isLoopbackGateway = (() => {
-                try {
-                    const host = new URL(gatewayUrl).hostname.toLowerCase();
-                    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
-                } catch (_) {
-                    return false;
-                }
-            })();
-            const resp = await httpPost(`${gatewayUrl}/heartbeat`, payload, {
-                headers: { 'Content-Type': 'application/json' },
-                timeout: timeoutMs,
-                ...(isLoopbackGateway ? { proxy: false } : {})
-            });
-
-            const resData = resp?.data || {};
-            if (!resData.leaseToken) {
-                return {
-                    success: false,
-                    error: resData.error || 'El servidor de licencias no devolvió un leaseToken firmado.'
-                };
-            }
-
-            const verifyRes = licenseUtils.verifyRemoteLeaseToken(resData.leaseToken, machineId);
-            if (!verifyRes.valid) {
-                return {
-                    success: false,
-                    tampered: true,
-                    error: verifyRes.message
-                };
-            }
-
-            const lease = verifyRes.lease;
-            const prevStatus = localLicense?.status || null;
-            const nowIso = new Date().toISOString();
-
-            if (localLicense) {
-                const prevMeta = (localLicense.meta && typeof localLicense.meta === 'object') ? localLicense.meta : {};
-                const nextMeta = {
-                    ...prevMeta,
-                    requiresOnlineValidation: true,
-                    onlineLease: lease,
-                    onlineLeaseToken: resData.leaseToken,
-                    suspensionReason: lease.status === 'active' ? null : (lease.reason || 'Licencia suspendida por el proveedor.'),
-                    onlineSync: {
-                        ...(prevMeta.onlineSync || {}),
-                        gatewayUrl,
-                        lastHeartbeatAt: nowIso,
-                        lastServerTimeMs: lease.serverTime,
-                        maxObservedLocalMs: Math.max(Number(prevMeta.onlineSync?.maxObservedLocalMs || 0), Date.now())
-                    }
-                };
-
-                await localLicense.update({
-                    status: lease.status,
-                    meta: nextMeta
+                let localLicense = await License.findOne({
+                    where: {
+                        machineId,
+                        status: { [Op.in]: ['active', 'suspended'] }
+                    },
+                    order: [['createdAt', 'DESC'], ['updatedAt', 'DESC']]
                 });
-            }
+                if (!localLicense) {
+                    localLicense = await License.findOne({
+                        where: {
+                            machineId,
+                            status: 'revoked'
+                        },
+                        order: [['createdAt', 'DESC'], ['updatedAt', 'DESC']]
+                    });
+                }
 
-            if (machineId === serverMachineId) {
-                clearLicenseCacheSafe();
-            } else {
-                clearLicenseCacheSafe(machineId);
-            }
+                const payload = {
+                    machineId,
+                    serverMachineId,
+                    businessName: options.businessName || this._getBusinessLabel(),
+                    appVersion: '24.04.0',
+                    localStatus: localLicense?.status || 'none',
+                    licenseKey: localLicense?.licenseKey || undefined,
+                    clientTimeMs: Date.now()
+                };
 
-            if (this.io && typeof this.io.emit === 'function' && prevStatus !== lease.status) {
-                this.io.emit('license_status_changed', {
+                const httpPost = options.httpPost || ((url, body, cfg) => axios.post(url, body, cfg));
+                const timeoutMs = Number(options.timeoutMs || 6000);
+                const isLoopbackGateway = (() => {
+                    try {
+                        const host = new URL(gatewayUrl).hostname.toLowerCase();
+                        return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+                    } catch (_) {
+                        return false;
+                    }
+                })();
+                const resp = await httpPost(`${gatewayUrl}/heartbeat`, payload, {
+                    headers: { 'Content-Type': 'application/json' },
+                    timeout: timeoutMs,
+                    ...(isLoopbackGateway ? { proxy: false } : {})
+                });
+
+                const resData = resp?.data || {};
+                if (!resData.leaseToken) {
+                    return {
+                        success: false,
+                        error: resData.error || 'El servidor de licencias no devolvió un leaseToken firmado.'
+                    };
+                }
+
+                const verifyRes = licenseUtils.verifyRemoteLeaseToken(resData.leaseToken, machineId);
+                if (!verifyRes.valid) {
+                    return {
+                        success: false,
+                        tampered: true,
+                        error: verifyRes.message
+                    };
+                }
+
+                const lease = verifyRes.lease;
+                const prevStatus = localLicense?.status || null;
+                const nowIso = new Date().toISOString();
+
+                if (localLicense) {
+                    const prevMeta = (localLicense.meta && typeof localLicense.meta === 'object') ? localLicense.meta : {};
+                    const nextMeta = {
+                        ...prevMeta,
+                        requiresOnlineValidation: true,
+                        onlineLease: lease,
+                        onlineLeaseToken: resData.leaseToken,
+                        suspensionReason: lease.status === 'active' ? null : (lease.reason || 'Licencia suspendida por el proveedor.'),
+                        onlineSync: {
+                            ...(prevMeta.onlineSync || {}),
+                            gatewayUrl,
+                            lastHeartbeatAt: nowIso,
+                            lastServerTimeMs: lease.serverTime,
+                            maxObservedLocalMs: Math.max(Number(prevMeta.onlineSync?.maxObservedLocalMs || 0), Date.now())
+                        }
+                    };
+
+                    await localLicense.update({
+                        status: lease.status,
+                        meta: nextMeta
+                    });
+                }
+
+                this.lastAutoRenewFailAt.delete(machineId);
+
+                if (machineId === serverMachineId) {
+                    clearLicenseCacheSafe();
+                } else {
+                    clearLicenseCacheSafe(machineId);
+                }
+
+                if (this.io && typeof this.io.emit === 'function' && prevStatus !== lease.status) {
+                    this.io.emit('license_status_changed', {
+                        machineId,
+                        status: lease.status,
+                        reason: lease.reason || null,
+                        graceUntil: lease.graceUntil ? new Date(lease.graceUntil).toISOString() : null
+                    });
+                }
+
+                return {
+                    success: true,
                     machineId,
                     status: lease.status,
                     reason: lease.reason || null,
-                    graceUntil: lease.graceUntil ? new Date(lease.graceUntil).toISOString() : null
-                });
+                    graceDays: lease.graceDays,
+                    graceUntil: lease.graceUntil ? new Date(lease.graceUntil).toISOString() : null,
+                    lease
+                };
+            } catch (err) {
+                return {
+                    success: false,
+                    offline: true,
+                    error: err?.response?.data?.error || err.message || 'No se pudo conectar al servidor de licencias'
+                };
+            }
+        })();
+
+        this.inFlightSyncs.set(flightKey, runPromise);
+        try {
+            return await runPromise;
+        } finally {
+            if (this.inFlightSyncs.get(flightKey) === runPromise) {
+                this.inFlightSyncs.delete(flightKey);
+            }
+        }
+    }
+
+    /**
+     * Si una licencia está bloqueada únicamente por vencimiento de gracia offline o desfase de reloj,
+     * intenta renovarla automáticamente una vez contra el Gateway (con cooldown ante fallos de red)
+     * para evitar bloqueos falsos cuando el equipo SÍ tiene Internet.
+     */
+    async tryAutoRenewIfExpired(licenseRecord, machineId, policy, options = {}) {
+        if (!licenseRecord || !machineId || !policy || policy.allowed || policy.suspended) {
+            return { attempted: false, renewed: false, record: licenseRecord, policy };
+        }
+        if (!policy.graceExpired && !policy.clockSkew) {
+            return { attempted: false, renewed: false, record: licenseRecord, policy };
+        }
+
+        const allowInTest = Boolean(options.gatewayUrl) || process.env.ALLOW_ONLINE_LICENSE_TEST === '1';
+        if (this._isIsolatedEnv() && !allowInTest) {
+            return { attempted: false, renewed: false, record: licenseRecord, policy };
+        }
+
+        const gatewayUrl = this.getGatewayUrl(options.gatewayUrl);
+        if (!gatewayUrl) {
+            return { attempted: false, renewed: false, record: licenseRecord, policy };
+        }
+
+        const cooldownMs = Number.isFinite(Number(options.cooldownMs))
+            ? Number(options.cooldownMs)
+            : AUTO_RENEW_OFFLINE_COOLDOWN_MS;
+        const lastFailAt = this.lastAutoRenewFailAt.get(machineId) || 0;
+        if (!options.force && lastFailAt && (Date.now() - lastFailAt) < cooldownMs) {
+            return { attempted: false, renewed: false, cooldownActive: true, record: licenseRecord, policy };
+        }
+
+        const syncRes = await this.syncHeartbeat(machineId, {
+            ...options,
+            timeoutMs: Number(options.timeoutMs || 4500)
+        });
+
+        if (syncRes.offline) {
+            this.lastAutoRenewFailAt.set(machineId, Date.now());
+            return { attempted: true, renewed: false, syncRes, record: licenseRecord, policy };
+        }
+
+        if (!syncRes.success) {
+            return { attempted: true, renewed: false, syncRes, record: licenseRecord, policy };
+        }
+
+        this.lastAutoRenewFailAt.delete(machineId);
+        let refreshedRecord = licenseRecord;
+        try {
+            const { License } = require('../database/models');
+            if (licenseRecord.id) {
+                const fresh = await License.findByPk(licenseRecord.id);
+                if (fresh) refreshedRecord = fresh;
+            }
+        } catch (_) {}
+
+        const nextPolicy = this.evaluateLocalLicenseWithOnlinePolicy(
+            refreshedRecord,
+            machineId,
+            Date.now(),
+            options
+        );
+        return {
+            attempted: true,
+            renewed: Boolean(nextPolicy.allowed),
+            syncRes,
+            record: refreshedRecord,
+            policy: nextPolicy
+        };
+    }
+
+    /**
+     * Sincroniza en segundo plano la licencia del servidor principal y todas las licencias
+     * individuales (TERM-...) activas/suspendidas con política online o uso reciente.
+     */
+    async syncAllActiveLicenses(options = {}) {
+        const allowInTest = Boolean(options.gatewayUrl) || process.env.ALLOW_ONLINE_LICENSE_TEST === '1';
+        if (this._isIsolatedEnv() && !allowInTest) {
+            return { success: false, skipped: true, reason: 'Entorno aislado/test', results: [] };
+        }
+
+        const gatewayUrl = this.getGatewayUrl(options.gatewayUrl);
+        if (!gatewayUrl) {
+            return { success: false, skipped: true, reason: 'LICENSE_GATEWAY_URL no configurada', results: [] };
+        }
+
+        const serverMachineId = await licenseUtils.getMachineId();
+        const targets = [];
+        const seenIds = new Set();
+        const now = Date.now();
+
+        try {
+            const { License } = require('../database/models');
+            const rows = await License.findAll({
+                where: { status: { [Op.in]: ['active', 'suspended'] } },
+                order: [['createdAt', 'DESC'], ['updatedAt', 'DESC']]
+            });
+
+            const candidates = [];
+            for (const row of rows) {
+                const mid = String(row.machineId || '').trim();
+                if (!mid || seenIds.has(mid)) continue;
+                seenIds.add(mid);
+                if (mid === serverMachineId) continue;
+
+                if (row.expiresAt) {
+                    const expMs = Date.parse(row.expiresAt);
+                    if (Number.isFinite(expMs) && expMs < now) continue;
+                }
+
+                const meta = (row.meta && typeof row.meta === 'object') ? row.meta : {};
+                const hasOnlinePolicy = Boolean(meta.onlineLeaseToken || meta.requiresOnlineValidation);
+                const isRecentlySeen = this.recentlySeenMachineIds.has(mid);
+                if (!hasOnlinePolicy && !isRecentlySeen) continue;
+
+                const graceUntilMs = Number(meta.onlineLease?.graceUntil || 0);
+                candidates.push({ mid, graceUntilMs });
             }
 
-            return {
-                success: true,
-                machineId,
-                status: lease.status,
-                reason: lease.reason || null,
-                graceDays: lease.graceDays,
-                graceUntil: lease.graceUntil ? new Date(lease.graceUntil).toISOString() : null,
-                lease
-            };
-        } catch (err) {
-            return {
-                success: false,
-                offline: true,
-                error: err?.response?.data?.error || err.message || 'No se pudo conectar al servidor de licencias'
-            };
-        } finally {
-            this.isSyncing = false;
+            // Priorizar terminales cuya gracia offline está más próxima a vencer (o ya vencida)
+            candidates.sort((a, b) => a.graceUntilMs - b.graceUntilMs);
+            targets.push(serverMachineId);
+            for (const c of candidates.slice(0, Math.max(0, MAX_TERMINALS_PER_CYCLE - 1))) {
+                targets.push(c.mid);
+            }
+        } catch (_) {
+            targets.push(serverMachineId);
         }
+
+        const results = [];
+        for (const mid of targets) {
+            const res = await this.syncHeartbeat(mid, options);
+            results.push({ machineId: mid, ...res });
+            // Si el Gateway es inalcanzable (sin Internet), abortar el resto del ciclo para no acumular timeouts
+            if (res.offline) {
+                break;
+            }
+        }
+
+        return {
+            success: results.some((r) => r.success),
+            syncedCount: results.filter((r) => r.success).length,
+            totalTargets: targets.length,
+            results
+        };
     }
 
     start(io = null, intervalMs = 15 * 60 * 1000) {
@@ -398,12 +580,12 @@ class OnlineLicenseService {
         if (this.intervalTimer) return;
 
         this.startupTimer = setTimeout(() => {
-            this.syncHeartbeat().catch(() => {});
+            this.syncAllActiveLicenses().catch(() => {});
         }, 10000);
         if (typeof this.startupTimer.unref === 'function') this.startupTimer.unref();
 
         this.intervalTimer = setInterval(() => {
-            this.syncHeartbeat().catch(() => {});
+            this.syncAllActiveLicenses().catch(() => {});
         }, intervalMs);
         if (typeof this.intervalTimer.unref === 'function') this.intervalTimer.unref();
     }
@@ -417,6 +599,7 @@ class OnlineLicenseService {
             clearInterval(this.intervalTimer);
             this.intervalTimer = null;
         }
+        this.lastAutoRenewFailAt.clear();
     }
 }
 

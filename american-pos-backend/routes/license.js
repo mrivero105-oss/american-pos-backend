@@ -284,7 +284,8 @@ router.get('/status', async (req, res) => {
             });
         }
 
-        const { record: activeLicense, effectiveMachineId, isInheritedFromServer, blockedByStatus } = resolved;
+        let { record: activeLicense } = resolved;
+        const { effectiveMachineId, isInheritedFromServer, blockedByStatus } = resolved;
 
         if (blockedByStatus) {
             const reason = activeLicense.meta?.onlineLease?.reason
@@ -310,7 +311,13 @@ router.get('/status', async (req, res) => {
             });
         }
 
-        const policy = OnlineLicenseService.evaluateLocalLicenseWithOnlinePolicy(activeLicense, effectiveMachineId);
+        OnlineLicenseService.trackActiveMachineId(effectiveMachineId);
+        let policy = OnlineLicenseService.evaluateLocalLicenseWithOnlinePolicy(activeLicense, effectiveMachineId);
+        if (!policy.allowed && (policy.graceExpired || policy.clockSkew) && !policy.suspended && OnlineLicenseService.getGatewayUrl()) {
+            const autoRenew = await OnlineLicenseService.tryAutoRenewIfExpired(activeLicense, effectiveMachineId, policy);
+            if (autoRenew.record) activeLicense = autoRenew.record;
+            if (autoRenew.policy) policy = autoRenew.policy;
+        }
         if (!policy.allowed) {
             return res.json({
                 activated: false,
@@ -660,7 +667,7 @@ router.post('/sync-online', activateLimiter, validate(syncOnlineLicenseSchema), 
 
         const resolved = await resolveEffectiveLicenseState(terminalId, serverMachineId);
         const targetMachineId = resolved.record ? resolved.effectiveMachineId : serverMachineId;
-        const syncResult = await OnlineLicenseService.syncHeartbeat(targetMachineId);
+        const syncResult = await OnlineLicenseService.syncHeartbeat(targetMachineId, { force: true });
         const refreshed = await resolveEffectiveLicenseState(terminalId, serverMachineId);
         const policy = refreshed.record && refreshed.record.status === 'active'
             ? OnlineLicenseService.evaluateLocalLicenseWithOnlinePolicy(refreshed.record, refreshed.effectiveMachineId)
