@@ -499,8 +499,15 @@ test('Bloque 2 (2A-2D): Hardening Criptográfico, RLS PostgreSQL, Auth/Sessions,
         assert.equal(LANClusterService.peers.has(remoteId), true);
         LANClusterService.peers.clear();
 
-        // Verificación de endurecimiento estático en main.js (runtime Electron fuera de node --test)
-        const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'main.js'), 'utf8');
+        // Verificación de endurecimiento estático en main.js y subsistemas electron/*.js (runtime Electron fuera de node --test)
+        const electronDir = path.resolve(process.cwd(), 'electron');
+        const electronParts = [fs.readFileSync(path.resolve(process.cwd(), 'main.js'), 'utf8')];
+        if (fs.existsSync(electronDir)) {
+            for (const f of fs.readdirSync(electronDir).filter((x) => x.endsWith('.js')).sort()) {
+                electronParts.push(fs.readFileSync(path.join(electronDir, f), 'utf8'));
+            }
+        }
+        const mainSrc = electronParts.join('\n');
         assert.match(mainSrc, /sandbox:\s*true/);
         assert.match(mainSrc, /will-attach-webview/);
         assert.match(mainSrc, /movilway\.net/);

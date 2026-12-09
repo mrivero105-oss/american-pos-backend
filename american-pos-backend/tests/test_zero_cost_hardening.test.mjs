@@ -159,7 +159,20 @@ test('4. Fuente única de versión sincronizada entre backend y frontend (24.5.2
     assert.equal(bePkg.version, fePkg.version, 'Backend y Frontend deben compartir la misma versión en package.json');
 });
 
-test('5. Gate CI: 100% de rutas mutantes POST/PUT/PATCH en routes/*.js deben usar validate(schema) válido', () => {
+function listJsFilesRecursive(baseDir) {
+    const results = [];
+    for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
+        const fullPath = path.join(baseDir, entry.name);
+        if (entry.isDirectory()) {
+            results.push(...listJsFilesRecursive(fullPath));
+        } else if (entry.isFile() && entry.name.endsWith('.js')) {
+            results.push(fullPath);
+        }
+    }
+    return results.sort();
+}
+
+test('5. Gate CI: 100% de rutas mutantes POST/PUT/PATCH en routes/**/*.js deben usar validate(schema) válido', () => {
     const backendDir = process.cwd();
     const routesDir = path.join(backendDir, 'routes');
     const schemasDir = path.join(backendDir, 'schemas');
@@ -180,18 +193,19 @@ test('5. Gate CI: 100% de rutas mutantes POST/PUT/PATCH en routes/*.js deben usa
     const missing = [];
     const brokenRefs = [];
 
-    for (const file of fs.readdirSync(routesDir).filter((f) => f.endsWith('.js')).sort()) {
-        const src = fs.readFileSync(path.join(routesDir, file), 'utf8');
+    for (const fullFile of listJsFilesRecursive(routesDir)) {
+        const file = path.relative(routesDir, fullFile).replace(/\\/g, '/');
+        const src = fs.readFileSync(fullFile, 'utf8');
         const lines = src.split(/\r?\n/);
 
-        const reqRe = /const\s*\{([^}]+)\}\s*=\s*require\s*\(\s*['"]\.\.\/schemas\/([^'"]+)['"]\s*\)/g;
+        const reqRe = /const\s*\{([^}]+)\}\s*=\s*require\s*\(\s*['"](?:\.\.\/)+schemas\/([^'"]+)['"]\s*\)/g;
         const importedSchemas = new Set();
         let rm;
         while ((rm = reqRe.exec(src)) !== null) {
             const schemaFile = rm[2].replace(/\.js$/, '');
             const avail = schemaExportsByFile[schemaFile];
             if (!avail) {
-                brokenRefs.push(`${file}: ../schemas/${schemaFile} no existe`);
+                brokenRefs.push(`${file}: schemas/${schemaFile} no existe`);
                 continue;
             }
             for (const rawName of rm[1].split(',').map((s) => s.trim()).filter(Boolean)) {
@@ -225,7 +239,7 @@ test('5. Gate CI: 100% de rutas mutantes POST/PUT/PATCH en routes/*.js deben usa
         });
     }
 
-    assert.ok(totalMutations >= 200, `Se esperaban >=200 rutas mutantes auditadas, encontradas: ${totalMutations}`);
+    assert.ok(totalMutations >= 216, `Se esperaban >=216 rutas mutantes auditadas, encontradas: ${totalMutations}`);
     assert.deepEqual(brokenRefs, [], `Referencias de esquemas Zod rotas:\n${brokenRefs.join('\n')}`);
     assert.deepEqual(missing, [], `Rutas mutantes sin middleware validate(...) (${coveredMutations}/${totalMutations}):\n${missing.join('\n')}`);
     assert.equal(coveredMutations, totalMutations, 'La cobertura Zod en mutaciones debe ser 100%');
@@ -345,11 +359,12 @@ test('7. tenantScope unifica companyId y gate CI impide fallbacks divergentes "1
     assert.equal(isSameTenant('comp_a', { companyId: 'comp_b', role: 'admin' }), false);
     assert.equal(isSameTenant('comp_a', { companyId: 'comp_b', role: 'superadmin' }), true);
 
-    // Gate CI permanente: prohibir fallbacks companyId || '1' o || 'default' en routes/*.js
+    // Gate CI permanente: prohibir fallbacks companyId || '1' o || 'default' en routes/**/*.js
     const routesDir = path.join(process.cwd(), 'routes');
     const offenders = [];
-    for (const file of fs.readdirSync(routesDir).filter((f) => f.endsWith('.js')).sort()) {
-        const lines = fs.readFileSync(path.join(routesDir, file), 'utf8').split(/\r?\n/);
+    for (const fullFile of listJsFilesRecursive(routesDir)) {
+        const file = path.relative(routesDir, fullFile).replace(/\\/g, '/');
+        const lines = fs.readFileSync(fullFile, 'utf8').split(/\r?\n/);
         lines.forEach((line, idx) => {
             if (/companyId\s*\|\|\s*'(1|default)'|companyId\s*\?\?\s*'(1|default)'/.test(line)) {
                 offenders.push(`${file}:${idx + 1} ${line.trim()}`);
@@ -490,4 +505,57 @@ test('8. safeExcelReader valida XLSX legítimo y bloquea zip-bomb (real y spoofe
         () => validateXlsxBuffer(noContentTypesBuf),
         (err) => err instanceof ExcelSecurityError && err.code === 'INVALID_XLSX_STRUCTURE'
     );
+});
+
+test('9. Módulos Electron extraídos (hardwareIpc, updaterIpc, systemIpc) registran todos sus canales IPC y funciones auxiliares', () => {
+    const { sanitizePrinterName, isVirtualSystemPrinter, registerHardwareIpc } = require('../electron/hardwareIpc');
+    const { registerUpdaterIpc } = require('../electron/updaterIpc');
+    const { registerSystemIpc } = require('../electron/systemIpc');
+
+    assert.equal(sanitizePrinterName('  Epson "TM-T20"\r\n '), 'Epson TM-T20');
+    assert.equal(isVirtualSystemPrinter('Microsoft Print to PDF', ''), true);
+    assert.equal(isVirtualSystemPrinter('EPSON TM-T20II Receipt', ''), false);
+
+    const registeredChannels = new Set();
+    const mockIpcMain = {
+        handle: (channel, handler) => {
+            assert.equal(typeof handler, 'function', `Handler de ${channel} debe ser función`);
+            assert.equal(registeredChannels.has(channel), false, `Canal IPC duplicado: ${channel}`);
+            registeredChannels.add(channel);
+        }
+    };
+    const noop = () => {};
+    const common = {
+        app: { getVersion: () => '24.5.2', getPath: () => os.tmpdir(), quit: noop, relaunch: noop, exit: noop },
+        ipcMain: mockIpcMain,
+        BrowserWindow: function MockBW() {},
+        dialog: {},
+        shell: {},
+        getMainWindow: () => null,
+        getActiveServerHandle: () => null,
+        getEphemeralSetupPort: () => null,
+        startEphemeralSetupServer: async () => 0,
+        stopEphemeralSetupServer: noop,
+        consumePendingPgInstallContinue: () => null,
+        verifyIpcSender: () => false,
+        getAuthenticatedIpcUser: async () => null,
+        isPrivilegedIpcRole: () => false,
+        performGracefulShutdown: async () => {},
+        markQuittingAfterBackup: noop,
+        log: noop
+    };
+
+    registerHardwareIpc(common);
+    registerUpdaterIpc(common);
+    registerSystemIpc(common);
+
+    const expectedChannels = [
+        'get-printers', 'print-silent', 'open-drawer', 'list-serial-ports', 'get-scale-weight', 'print-raw',
+        'get-app-version', 'is-windows-7', 'check-for-updates', 'download-update', 'install-update', 'export-diagnostics',
+        'select-backup-file', 'get-db-config', 'test-db-connection', 'discover-lan-server',
+        'save-db-config-and-restart', 'start-postgres-install', 'open-manual-db-setup', 'close-app'
+    ];
+    for (const ch of expectedChannels) {
+        assert.ok(registeredChannels.has(ch), `Falta registrar el canal IPC esperado: ${ch}`);
+    }
 });

@@ -1,0 +1,445 @@
+/**
+ * electron/updaterIpc.js
+ * Manejadores IPC de actualizaciones automáticas verificadas (RSA-2048 + SHA-512 + Authenticode)
+ * y exportación de diagnóstico sanitizado Desktop.
+ */
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+function registerUpdaterIpc({
+    app,
+    ipcMain,
+    dialog,
+    shell,
+    getMainWindow,
+    verifyIpcSender,
+    getAuthenticatedIpcUser,
+    isPrivilegedIpcRole,
+    performGracefulShutdown,
+    markQuittingAfterBackup,
+    log
+}) {
+    let electronUpdaterInstance = null;
+    let isSilentUpdateCheck = false;
+
+    global.__setIsaacSilentUpdateCheck = (flag) => {
+        isSilentUpdateCheck = Boolean(flag);
+    };
+
+    const getAutoUpdater = () => {
+        if (electronUpdaterInstance) return electronUpdaterInstance;
+        try {
+            const { autoUpdater } = require('electron-updater');
+            autoUpdater.autoDownload = true;
+            autoUpdater.autoInstallOnAppQuit = true;
+            autoUpdater.allowDowngrade = false;
+            const electronVer = String(process.versions?.electron || '');
+            if (/^22\./.test(electronVer)) {
+                autoUpdater.channel = 'legacy';
+            } else if (electronVer) {
+                autoUpdater.channel = 'modern';
+            }
+            electronUpdaterInstance = autoUpdater;
+
+            autoUpdater.on('checking-for-update', () => {
+                log('Electron AutoUpdater: Buscando actualizaciones...');
+                const mainWindow = getMainWindow();
+                if (mainWindow) mainWindow.webContents.send('updater-event', { status: 'checking', silent: isSilentUpdateCheck });
+            });
+            autoUpdater.on('update-available', (info) => {
+                log(`Electron AutoUpdater: Nueva versión disponible v${info.version}. Descargando silenciosamente en segundo plano...`);
+                const mainWindow = getMainWindow();
+                if (mainWindow) mainWindow.webContents.send('updater-event', { status: 'available', info, silent: isSilentUpdateCheck });
+            });
+            autoUpdater.on('update-not-available', (info) => {
+                const silent = isSilentUpdateCheck;
+                isSilentUpdateCheck = false;
+                log('Electron AutoUpdater: El sistema está actualizado.');
+                const mainWindow = getMainWindow();
+                if (mainWindow) mainWindow.webContents.send('updater-event', { status: 'not-available', info, silent });
+            });
+            autoUpdater.on('error', (err) => {
+                const msg = String(err?.message || err || '');
+                const silent = isSilentUpdateCheck;
+                isSilentUpdateCheck = false;
+                const isMissingChannelManifest = /Cannot find (?:modern|legacy|latest)\.yml|HttpError:\s*404/i.test(msg);
+                const isOfflineError = /ERR_INTERNET_DISCONNECTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET/i.test(msg);
+                const mainWindow = getMainWindow();
+
+                if (silent || isMissingChannelManifest || isOfflineError) {
+                    log(`Electron AutoUpdater notice (silencioso): ${msg}`);
+                    if (mainWindow) {
+                        mainWindow.webContents.send('updater-event', {
+                            status: 'error',
+                            error: msg,
+                            silent: true,
+                            isMissingChannelManifest
+                        });
+                    }
+                    return;
+                }
+
+                log(`Electron AutoUpdater error: ${msg}`);
+                if (mainWindow) mainWindow.webContents.send('updater-event', { status: 'error', error: msg, silent: false });
+            });
+            autoUpdater.on('download-progress', (progressObj) => {
+                const mainWindow = getMainWindow();
+                if (mainWindow) mainWindow.webContents.send('updater-event', { status: 'downloading', progress: progressObj.percent });
+            });
+            autoUpdater.on('update-downloaded', (info) => {
+                isSilentUpdateCheck = false;
+                log(`Electron AutoUpdater: Actualización v${info.version} descargada. Se instalará automáticamente de forma silenciosa al salir o reiniciar.`);
+                const mainWindow = getMainWindow();
+                if (mainWindow) mainWindow.webContents.send('updater-event', { status: 'downloaded', info });
+            });
+            return electronUpdaterInstance;
+        } catch (updaterErr) {
+            log(`Electron autoUpdater initialization notice: ${updaterErr.message}`);
+            return null;
+        }
+    };
+    global.__getIsaacAutoUpdater = getAutoUpdater;
+
+    ipcMain.handle('get-app-version', async (event) => {
+        if (!verifyIpcSender(event)) return null;
+        return app.getVersion() || '24.5.2';
+    });
+
+    ipcMain.handle('is-windows-7', async (event) => {
+        if (!verifyIpcSender(event)) return false;
+        try {
+            return os.platform() === 'win32' && os.release().startsWith('6.1');
+        } catch (_e) {
+            return false;
+        }
+    });
+
+    ipcMain.handle('check-for-updates', async (event) => {
+        if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        const updater = getAutoUpdater();
+        if (updater) {
+            try {
+                const res = await Promise.race([
+                    updater.checkForUpdates(),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('Consulta nativa expirada (15s, usando verificación API)')), 15000))
+                ]);
+                return { success: true, res };
+            } catch (e) {
+                return { success: false, error: e.message };
+            }
+        }
+        return { success: false, error: 'Soporte de actualización nativa no activo (usando API web)' };
+    });
+
+    ipcMain.handle('download-update', async (event, downloadUrl) => {
+        if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        const ipcUser = await getAuthenticatedIpcUser();
+        if (!isPrivilegedIpcRole(ipcUser)) {
+            log('[SECURITY] Bloqueado IPC download-update sin rol privilegiado.');
+            return { success: false, error: 'Se requiere sesión de Administrador para descargar actualizaciones.' };
+        }
+        const updater = getAutoUpdater();
+        if (updater) {
+            try {
+                await updater.downloadUpdate();
+                return { success: true };
+            } catch (e) {
+                log(`electronUpdaterInstance error: ${e.message}`);
+            }
+        }
+        try {
+            const axios = require('axios');
+            let url = downloadUrl;
+            const OFFICIAL_RELEASE_ORIGIN = 'https://github.com';
+            const OFFICIAL_RELEASE_PATH_PREFIX = '/mrivero105-oss/american-pos-backend/releases/download/';
+            if (url && typeof url === 'string') {
+                try {
+                    const parsed = new URL(url.trim());
+                    const normalizedHref = parsed.href;
+                    const safePathSegments = parsed.pathname.split('/').filter(Boolean);
+                    const hasTraversal = safePathSegments.some((seg) => seg === '.' || seg === '..') || url.includes('..');
+                    if (
+                        parsed.protocol !== 'https:' ||
+                        parsed.origin !== OFFICIAL_RELEASE_ORIGIN ||
+                        !parsed.pathname.startsWith(OFFICIAL_RELEASE_PATH_PREFIX) ||
+                        hasTraversal ||
+                        !normalizedHref.startsWith(`${OFFICIAL_RELEASE_ORIGIN}${OFFICIAL_RELEASE_PATH_PREFIX}`)
+                    ) {
+                        log(`[SECURITY] Blocked download-update from untrusted/traversal URL: ${url}`);
+                        return { success: false, error: 'URL de actualización no autorizada. Solo se permiten descargas desde el repositorio oficial verificado.' };
+                    }
+                    url = normalizedHref;
+                } catch (_e) {
+                    return { success: false, error: 'URL de actualización inválida.' };
+                }
+            }
+
+            const { parseDesktopYmlMetadata, verifyDesktopUpdateSignature } = require('../utils/desktopUpdateVerifier');
+
+            let ymlText = null;
+            let expectedSha512 = null;
+            let updateMeta = { version: null, fileName: null, sha512: null, rsaSignature: null, rsaKeyId: null };
+            const channelYml = (/^22\./.test(String(process.versions?.electron || ''))) ? 'legacy.yml' : 'modern.yml';
+            if (!url || typeof url !== 'string') {
+                let res = null;
+                for (const ymlName of [channelYml, 'latest.yml']) {
+                    try {
+                        res = await axios.get(`https://github.com/mrivero105-oss/american-pos-backend/releases/latest/download/${ymlName}`, {
+                            timeout: 6000,
+                            headers: { 'User-Agent': 'IsaacPOS-Updater-Service/2.0' }
+                        });
+                        if (res?.data) break;
+                    } catch (_e) {}
+                }
+                ymlText = res?.data || '';
+                updateMeta = parseDesktopYmlMetadata(ymlText);
+                expectedSha512 = updateMeta.sha512;
+                if (updateMeta.version && updateMeta.fileName) {
+                    url = `https://github.com/mrivero105-oss/american-pos-backend/releases/download/v${updateMeta.version}/${updateMeta.fileName}`;
+                }
+            } else {
+                try {
+                    const parsedUrl = new URL(url);
+                    const fileName = path.basename(parsedUrl.pathname);
+                    const releaseDir = parsedUrl.pathname.substring(0, parsedUrl.pathname.lastIndexOf('/'));
+                    for (const ymlName of [channelYml, 'latest.yml']) {
+                        try {
+                            const ymlRes = await axios.get(`${parsedUrl.origin}${releaseDir}/${ymlName}`, {
+                                timeout: 6000,
+                                headers: { 'User-Agent': 'IsaacPOS-Updater-Service/2.0' }
+                            });
+                            ymlText = ymlRes?.data || '';
+                            const candidateMeta = parseDesktopYmlMetadata(ymlText, fileName);
+                            if (candidateMeta.sha512) {
+                                updateMeta = candidateMeta;
+                                expectedSha512 = candidateMeta.sha512;
+                                break;
+                            }
+                        } catch (_e) {}
+                    }
+                } catch (ymlErr) {
+                    log(`[SECURITY] No se pudo obtener yml para verificar SHA-512 de ${url}: ${ymlErr.message}`);
+                }
+            }
+
+            const rsaCheck = verifyDesktopUpdateSignature(updateMeta);
+            if (rsaCheck.present && !rsaCheck.valid) {
+                log(`[SECURITY] Blocked download-update due to INVALID RSA-2048 manifest signature: ${rsaCheck.reason}`);
+                return { success: false, error: `Actualización bloqueada: ${rsaCheck.reason}` };
+            }
+
+            if (url) {
+                if (!expectedSha512) {
+                    log(`[SECURITY] Blocked fallback download because SHA-512 digest is unavailable for ${url}`);
+                    return { success: false, error: 'No se pudo obtener la firma de integridad SHA-512 oficial (latest.yml) para esta actualización.' };
+                }
+
+                log(`Fallback download: descargando ${url} manualmente en segundo plano...`);
+                const tempDir = os.tmpdir();
+                const exePath = path.join(tempDir, `IsaacPOS-Update-${Date.now()}.exe`);
+                const writer = fs.createWriteStream(exePath);
+
+                try {
+                    const response = await axios({
+                        url,
+                        method: 'GET',
+                        responseType: 'stream',
+                        timeout: 30000
+                    });
+
+                    const totalSize = parseInt(response.headers['content-length'], 10);
+                    let downloaded = 0;
+
+                    response.data.on('data', (chunk) => {
+                        downloaded += chunk.length;
+                        const percent = totalSize ? Math.round((downloaded * 100) / totalSize) : 0;
+                        const mainWindow = getMainWindow();
+                        if (mainWindow) mainWindow.webContents.send('updater-event', { status: 'downloading', info: { percent } });
+                    });
+
+                    response.data.pipe(writer);
+
+                    await new Promise((resolve, reject) => {
+                        writer.on('finish', resolve);
+                        writer.on('error', reject);
+                    });
+
+                    log(`Descarga manual completa en: ${exePath}`);
+                    const mainWindow = getMainWindow();
+                    if (mainWindow) mainWindow.webContents.send('updater-event', { status: 'downloaded' });
+                    global.downloadedUpdatePath = exePath;
+                    global.downloadedUpdateMeta = {
+                        exePath,
+                        expectedSha512,
+                        url,
+                        rsaVerified: Boolean(rsaCheck.present && rsaCheck.valid),
+                        version: updateMeta.version || null
+                    };
+                    return { success: true, rsaVerified: Boolean(rsaCheck.present && rsaCheck.valid) };
+                } catch (dlErr) {
+                    try { if (fs.existsSync(exePath)) fs.unlinkSync(exePath); } catch (_) {}
+                    log(`Error descargando fallback en segundo plano: ${dlErr.message}`);
+                    log('Abriendo fallback en navegador externo...');
+                    await shell.openExternal(url);
+                    return { success: true, fallbackWeb: true };
+                }
+            }
+        } catch (err) {
+            log(`Error general en fallback de descarga: ${err.message}`);
+        }
+        return { success: false, error: 'Modo escritorio de descarga no disponible en este entorno' };
+    });
+
+    ipcMain.handle('install-update', async (event) => {
+        if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        const ipcUser = await getAuthenticatedIpcUser();
+        if (!isPrivilegedIpcRole(ipcUser)) {
+            log('[SECURITY] Bloqueado IPC install-update sin rol privilegiado.');
+            return { success: false, error: 'Se requiere sesión de Administrador para instalar actualizaciones.' };
+        }
+        if (global.downloadedUpdatePath) {
+            const tempDir = os.tmpdir();
+            const resolvedPath = path.resolve(global.downloadedUpdatePath);
+            const isValidPath = resolvedPath.startsWith(path.resolve(tempDir)) &&
+                resolvedPath.endsWith('.exe') &&
+                path.basename(resolvedPath).startsWith('IsaacPOS-Update-') &&
+                fs.existsSync(resolvedPath);
+            if (!isValidPath) {
+                log(`[SECURITY] Blocked execution of invalid update path: ${global.downloadedUpdatePath}`);
+                return { success: false, error: 'Ruta de actualización no confiable o archivo corrupto' };
+            }
+
+            const expectedSha512 = global.downloadedUpdateMeta && global.downloadedUpdateMeta.exePath === global.downloadedUpdatePath
+                ? global.downloadedUpdateMeta.expectedSha512
+                : null;
+            if (!expectedSha512 || typeof expectedSha512 !== 'string') {
+                log(`[SECURITY] Blocked execution of update without expected SHA-512 hash: ${resolvedPath}`);
+                try { fs.unlinkSync(resolvedPath); } catch (_) {}
+                global.downloadedUpdatePath = null;
+                return { success: false, error: 'Actualización bloqueada: falta huella SHA-512 oficial verificada.' };
+            }
+
+            try {
+                const actualDigest = await new Promise((resolve, reject) => {
+                    const hash = crypto.createHash('sha512');
+                    const stream = fs.createReadStream(resolvedPath);
+                    stream.on('data', (chunk) => hash.update(chunk));
+                    stream.on('end', () => resolve(hash.digest()));
+                    stream.on('error', reject);
+                });
+                const expectedDigest = Buffer.from(expectedSha512.trim(), 'base64');
+                if (expectedDigest.length !== 64 || actualDigest.length !== expectedDigest.length || !crypto.timingSafeEqual(actualDigest, expectedDigest)) {
+                    log(`[SECURITY] Blocked corrupted/tampered update binary (SHA-512 mismatch): ${resolvedPath}`);
+                    try { fs.unlinkSync(resolvedPath); } catch (_) {}
+                    global.downloadedUpdatePath = null;
+                    global.downloadedUpdateMeta = null;
+                    return { success: false, error: 'Actualización bloqueada: la verificación de integridad SHA-512 falló.' };
+                }
+
+                if (process.platform === 'win32') {
+                    const { execFile } = require('child_process');
+                    const sigStatus = await new Promise((resolve) => {
+                        execFile(
+                            'powershell.exe',
+                            ['-NoProfile', '-NonInteractive', '-Command', '(Get-AuthenticodeSignature -LiteralPath $env:ISAAC_UPD_FILE).Status'],
+                            { env: { ...process.env, ISAAC_UPD_FILE: resolvedPath }, timeout: 10000 },
+                            (err, stdout) => {
+                                resolve(err ? 'Unknown' : String(stdout || '').trim());
+                            }
+                        );
+                    });
+                    if (sigStatus === 'HashMismatch' || sigStatus === 'NotTrusted' || sigStatus === 'UnknownError') {
+                        log(`[SECURITY] Blocked update with compromised Authenticode status (${sigStatus}): ${resolvedPath}`);
+                        try { fs.unlinkSync(resolvedPath); } catch (_) {}
+                        global.downloadedUpdatePath = null;
+                        global.downloadedUpdateMeta = null;
+                        return { success: false, error: `Actualización bloqueada por firma Authenticode inválida (${sigStatus}).` };
+                    }
+                    if (sigStatus !== 'Valid') {
+                        const isRsaVerified = Boolean(global.downloadedUpdateMeta?.rsaVerified);
+                        if (process.env.REQUIRE_AUTHENTICODE_SIGNATURE === 'true') {
+                            log(`[SECURITY] Blocked unsigned update (${sigStatus}) because REQUIRE_AUTHENTICODE_SIGNATURE=true`);
+                            try { fs.unlinkSync(resolvedPath); } catch (_) {}
+                            global.downloadedUpdatePath = null;
+                            global.downloadedUpdateMeta = null;
+                            return { success: false, error: `Instalador sin firma Authenticode válida (${sigStatus}).` };
+                        }
+                        if (isRsaVerified) {
+                            log('[SECURITY] Actualización verificada por firma criptográfica RSA-2048 + SHA-512 oficial (sin Authenticode comercial).');
+                        } else {
+                            const mainWindow = getMainWindow();
+                            const confirmRes = await dialog.showMessageBox(mainWindow || undefined, {
+                                type: 'warning',
+                                buttons: ['Cancelar instalación', 'Instalar actualización oficial'],
+                                defaultId: 0,
+                                cancelId: 0,
+                                title: 'Verificación de Seguridad de Actualización',
+                                message: 'El instalador descargado pasó la verificación SHA-512 oficial, pero no posee firma Authenticode comercial ni firma RSA-2048.',
+                                detail: `Estado de firma: ${sigStatus}\nOrigen: ${global.downloadedUpdateMeta?.url || 'GitHub Releases Oficial'}\n\n¿Desea continuar con la instalación?`
+                            });
+                            if (confirmRes.response !== 1) {
+                                log(`[SECURITY] Usuario canceló instalación sin firma (${sigStatus}).`);
+                                return { success: false, error: 'Instalación cancelada por el usuario (sin firma verificada).' };
+                            }
+                        }
+                    }
+                }
+            } catch (hashErr) {
+                log(`[SECURITY] Error verificando integridad del instalador: ${hashErr.message}`);
+                return { success: false, error: 'Error verificando integridad SHA-512 de la actualización.' };
+            }
+
+            log(`Instalando actualización verificada (SHA-512 OK) desde: ${resolvedPath}`);
+            try {
+                markQuittingAfterBackup();
+                await performGracefulShutdown();
+                const { spawn } = require('child_process');
+                spawn(resolvedPath, ['/S'], { detached: true, stdio: 'ignore' }).unref();
+                app.quit();
+                return { success: true };
+            } catch (err) {
+                return { success: false, error: err.message };
+            }
+        }
+        const updater = typeof global.__getIsaacAutoUpdater === 'function' ? global.__getIsaacAutoUpdater() : electronUpdaterInstance;
+        if (updater) {
+            markQuittingAfterBackup();
+            await performGracefulShutdown();
+            updater.quitAndInstall();
+            return { success: true };
+        }
+        return { success: false, error: 'Instalador automático no disponible' };
+    });
+
+    ipcMain.handle('export-diagnostics', async (event) => {
+        if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        try {
+            const { buildSanitizedDiagnosticsReport } = require('../utils/desktopDiagnostics');
+            const reportText = await buildSanitizedDiagnosticsReport({
+                userDataPath: app.getPath('userData'),
+                appVersion: app.getVersion()
+            });
+            const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
+            const defaultPath = path.join(app.getPath('desktop'), `isaac-pos-diagnostico-${stamp}.txt`);
+            const mainWindow = getMainWindow();
+            const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
+                title: 'Guardar Paquete de Diagnóstico Sanitizado',
+                defaultPath,
+                filters: [{ name: 'Archivo de Diagnóstico (*.txt)', extensions: ['txt'] }]
+            });
+            if (saveRes.canceled || !saveRes.filePath) {
+                return { success: false, canceled: true };
+            }
+            fs.writeFileSync(saveRes.filePath, reportText, 'utf8');
+            return { success: true, filePath: saveRes.filePath };
+        } catch (err) {
+            log(`[Diagnostics] Error exportando diagnóstico: ${err.message}`);
+            return { success: false, error: err.message };
+        }
+    });
+}
+
+module.exports = { registerUpdaterIpc };
