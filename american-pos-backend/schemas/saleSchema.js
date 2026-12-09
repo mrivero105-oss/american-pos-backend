@@ -46,4 +46,46 @@ const saleSchema = z.object({
     }).passthrough()
 });
 
-module.exports = { saleSchema };
+const publicSyncSalesSchema = z.object({
+    body: z.object({
+        sales: z.array(z.object({}).passthrough()).max(500)
+    }).passthrough()
+});
+
+const registerDraftSchema = z.object({
+    params: z.object({
+        registerId: z.string().trim().min(1).max(128)
+    }),
+    body: z.object({
+        items: z.array(z.object({}).passthrough()).max(1000).optional(),
+        notes: z.string().max(2000).optional().nullable(),
+        totalUSD: z.coerce.number().min(0).max(1000000000).optional(),
+        totalVES: z.coerce.number().min(0).max(1000000000000).optional()
+    }).passthrough()
+});
+
+const emailSaleReceiptSchema = z.object({
+    params: z.object({
+        id: z.string().trim().min(1).max(128)
+    }),
+    body: z.object({
+        recipientEmail: z.string().trim().email('Email del destinatario inválido').max(200),
+        recipientName: z.string().max(200).optional().nullable()
+    }).passthrough()
+});
+
+const remoteHeldSaleSchema = z.object({
+    body: z.object({
+        items: z.array(z.object({}).passthrough()).min(1, 'El carrito de preventa está vacío').max(1000),
+        id: z.union([z.string().max(128), z.number()]).optional(),
+        code: z.string().max(128).optional()
+    }).passthrough()
+});
+
+module.exports = {
+    saleSchema,
+    publicSyncSalesSchema,
+    registerDraftSchema,
+    emailSaleReceiptSchema,
+    remoteHeldSaleSchema
+};

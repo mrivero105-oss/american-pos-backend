@@ -7,6 +7,12 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const { isAdmin } = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const {
+    createMessageSchema,
+    uploadMessageFileSchema,
+    markMessagesReadSchema
+} = require('../schemas/miscRoutesSchema');
 
 // Configurar directorio de subida
 const baseDir = process.env.USER_DATA_PATH || require('os').tmpdir();
@@ -76,7 +82,7 @@ router.get('/', async (req, res) => {
 });
 
 // Enviar un mensaje (con autenticación de remitente obligatoria y sala por empresa)
-router.post('/', async (req, res) => {
+router.post('/', validate(createMessageSchema), async (req, res) => {
     try {
         const { content, targetRole, type, fileUrl } = req.body;
         // SEGURIDAD: El senderId proviene de la sesión verificada, impidiendo suplantación
@@ -115,7 +121,7 @@ router.post('/', async (req, res) => {
 });
 
 // Subir archivo adjunto (imagen)
-router.post('/upload', upload.single('file'), async (req, res) => {
+router.post('/upload', upload.single('file'), validate(uploadMessageFileSchema), async (req, res) => {
     try {
         if (!req.file) {
             return res.status(400).json({ error: 'No se subió ningún archivo' });
@@ -130,7 +136,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
 });
 
 // Marcar mensajes como leídos por el usuario autenticado (aislado por empresa, anti-IDOR)
-router.put('/read', async (req, res) => {
+router.put('/read', validate(markMessagesReadSchema), async (req, res) => {
     try {
         const userId = req.user?.id;
         const companyId = req.user?.companyId || 'default';

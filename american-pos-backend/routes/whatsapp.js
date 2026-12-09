@@ -4,6 +4,14 @@ const WhatsappBotService = require('../services/WhatsappBotService');
 const { Supplier, PurchaseOrder } = require('../database/models');
 const { getUserSettings } = require('../utils/helpers');
 const { verifyToken, isAdmin, requirePermission } = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const {
+    startWhatsappSchema,
+    logoutWhatsappSchema,
+    sendOrderWhatsappSchema,
+    sendDirectWhatsappSchema,
+    sendMediaWhatsappSchema
+} = require('../schemas/whatsappSchema');
 
 // 🔒 SEGURIDAD: Requerir autenticación de sesión activa para todas las operaciones de WhatsApp
 router.use(verifyToken);
@@ -25,7 +33,7 @@ router.get('/status', (req, res) => {
 });
 
 // POST /api/whatsapp/start - Administradores o usuarios con permiso de configuración pueden iniciar el bot
-router.post('/start', requirePermission('canManageSettings'), async (req, res) => {
+router.post('/start', requirePermission('canManageSettings'), validate(startWhatsappSchema), async (req, res) => {
     try {
         const companyId = req.user?.companyId || '2';
         const forceRestart = Boolean(req.body?.forceRestart);
@@ -41,7 +49,7 @@ router.post('/start', requirePermission('canManageSettings'), async (req, res) =
 });
 
 // POST /api/whatsapp/logout - Administradores o usuarios con permiso de configuración pueden desconectar el bot
-router.post('/logout', requirePermission('canManageSettings'), async (req, res) => {
+router.post('/logout', requirePermission('canManageSettings'), validate(logoutWhatsappSchema), async (req, res) => {
     try {
         await WhatsappBotService.logout();
         res.json({ success: true, message: 'Bot desconectado' });
@@ -52,7 +60,7 @@ router.post('/logout', requirePermission('canManageSettings'), async (req, res) 
 });
 
 // POST /api/whatsapp/send-order
-router.post('/send-order', requirePermission(['canManagePurchases', 'canManageSuppliers']), async (req, res) => {
+router.post('/send-order', requirePermission(['canManagePurchases', 'canManageSuppliers']), validate(sendOrderWhatsappSchema), async (req, res) => {
     try {
         const { supplierId, orderId, phone, items, notes, total, referenceNumber } = req.body || {};
         
@@ -109,7 +117,7 @@ router.post('/send-order', requirePermission(['canManagePurchases', 'canManageSu
 });
 
 // POST /api/whatsapp/send-direct - Solo administradores pueden enviar mensajes directos libres
-router.post('/send-direct', isAdmin, async (req, res) => {
+router.post('/send-direct', isAdmin, validate(sendDirectWhatsappSchema), async (req, res) => {
     try {
         const { phone, message } = req.body || {};
         if (!phone || !message) {
@@ -124,7 +132,7 @@ router.post('/send-direct', isAdmin, async (req, res) => {
 });
 
 // POST /api/whatsapp/send-media
-router.post('/send-media', requirePermission('canAccessPOS'), express.json({ limit: '15mb' }), async (req, res) => {
+router.post('/send-media', requirePermission('canAccessPOS'), express.json({ limit: '15mb' }), validate(sendMediaWhatsappSchema), async (req, res) => {
     try {
         const { phone, imageBase64, mimeType = 'image/png', caption = '', filename = 'factura.png' } = req.body || {};
         if (!phone || !imageBase64) {

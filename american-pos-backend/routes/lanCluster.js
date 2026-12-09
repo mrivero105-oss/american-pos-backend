@@ -5,6 +5,8 @@ const { QuarantineSale, Sale, Product, VarianteProducto, sequelize } = require('
 const SaleService = require('../services/SaleService');
 const logger = require('../utils/logger');
 const { isAdmin, requirePermission } = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const { lanBroadcastSaleSchema, lanQuarantineResolveSchema } = require('../schemas/miscRoutesSchema');
 
 /**
  * GET /lan/peers
@@ -33,7 +35,7 @@ router.get('/peers', (req, res) => {
  * POST /lan/broadcast-sale
  * Recibe o propaga una venta generada offline a las demás cajas hermanas en LAN del mismo tenant.
  */
-router.post('/broadcast-sale', requirePermission(['canCreateSale', 'canAccessPOS']), async (req, res) => {
+router.post('/broadcast-sale', requirePermission(['canCreateSale', 'canAccessPOS']), validate(lanBroadcastSaleSchema), async (req, res) => {
     const salePayload = req.body.saleData || req.body.sale;
     if (!salePayload) {
         return res.status(400).json({ error: 'Faltan datos transaccionales (saleData).' });
@@ -105,7 +107,7 @@ router.get('/quarantine', isAdmin, async (req, res) => {
  * POST /lan/quarantine/:id/resolve
  * Resuelve una transacción en cuarentena (Aprobar o Descartar).
  */
-router.post('/quarantine/:id/resolve', isAdmin, async (req, res) => {
+router.post('/quarantine/:id/resolve', isAdmin, validate(lanQuarantineResolveSchema), async (req, res) => {
     const { id } = req.params;
     const { action, forceStockDeduction } = req.body; // action: 'APPROVE' | 'DISCARD'
 

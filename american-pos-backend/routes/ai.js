@@ -2,9 +2,11 @@ const express = require('express');
 const router = express.Router();
 const AIService = require('../services/AIService');
 const { requirePermission } = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const { aiQuerySchema, aiManagerAnalyzeSchema, aiCrossSellingSchema } = require('../schemas/aiSchema');
 
 // POST /api/ai/query
-router.post('/query', async (req, res) => {
+router.post('/query', validate(aiQuerySchema), async (req, res) => {
     try {
         const { query, history, context } = req.body;
         const { companyId } = req.user; 
@@ -22,7 +24,7 @@ router.post('/query', async (req, res) => {
 });
 
 // POST /api/ai/query-stream (Server-Sent Events para menor latencia al primer token)
-router.post('/query-stream', async (req, res) => {
+router.post('/query-stream', validate(aiQuerySchema), async (req, res) => {
     const { query, history, context } = req.body || {};
     const { companyId } = req.user;
 
@@ -65,7 +67,7 @@ router.post('/query-stream', async (req, res) => {
 });
 
 // POST /api/ai/manager/analyze
-router.post('/manager/analyze', requirePermission('canViewReports'), async (req, res) => {
+router.post('/manager/analyze', requirePermission('canViewReports'), validate(aiManagerAnalyzeSchema), async (req, res) => {
     try {
         const { companyId } = req.user;
         const result = await AIService.runSilentInventoryManager(companyId, req.user);
@@ -91,7 +93,7 @@ router.get('/predictive-analytics', requirePermission('canViewReports'), async (
 });
 
 // POST /api/ai/cross-selling
-router.post('/cross-selling', async (req, res) => {
+router.post('/cross-selling', validate(aiCrossSellingSchema), async (req, res) => {
     try {
         const { companyId } = req.user;
         const { cartItems } = req.body;

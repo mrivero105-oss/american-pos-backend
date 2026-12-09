@@ -7,7 +7,7 @@ const { revokeSession } = require('../utils/sessionRegistry');
 const { generateRobustId, safeSecretEqual } = require('../utils/helpers');
 const SupabaseSyncService = require('../services/SupabaseSyncService');
 const validate = require('../middleware/validate');
-const { createUserSchema, updateUserSchema, supervisorPinSchema } = require('../schemas/userSchema');
+const { createUserSchema, updateUserSchema, supervisorPinSchema, toggleUserStatusSchema } = require('../schemas/userSchema');
 const { Op } = require('sequelize');
 
 // All user management routes require admin role
@@ -502,7 +502,7 @@ router.post('/:id/supervisor-pin', validate(supervisorPinSchema), async (req, re
 });
 
 // PATCH /:id/toggle-status - Fast toggle active/inactive status
-router.patch('/:id/toggle-status', async (req, res) => {
+router.patch('/:id/toggle-status', validate(toggleUserStatusSchema), async (req, res) => {
     try {
         const { id } = req.params;
         const { companyId } = req.user;

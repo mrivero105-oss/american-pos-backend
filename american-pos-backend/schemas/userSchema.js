@@ -50,8 +50,16 @@ const supervisorPinSchema = z.object({
     })
 });
 
+const toggleUserStatusSchema = z.object({
+    params: z.object({
+        id: z.string().trim().min(1).max(128)
+    }),
+    body: z.object({}).passthrough().optional()
+});
+
 module.exports = {
     createUserSchema,
     updateUserSchema,
-    supervisorPinSchema
+    supervisorPinSchema,
+    toggleUserStatusSchema
 };

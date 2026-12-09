@@ -36,4 +36,57 @@ const customerUpdateSchema = z.object({
     }).passthrough()
 });
 
-module.exports = { customerSchema, customerUpdateSchema };
+const customerIdParam = z.object({ id: z.string().trim().min(1).max(128) });
+
+const publicCustomerPaymentSchema = z.object({
+    body: z.object({
+        payment: z.object({
+            customerId: z.union([z.string().trim().min(1).max(128), z.number()]),
+            amount: z.coerce.number().positive('El monto del abono debe ser mayor a 0').max(1000000000),
+            method: z.string().max(80).optional().nullable(),
+            reference: z.string().max(256).optional().nullable(),
+            date: z.string().max(64).optional().nullable()
+        }).passthrough()
+    }).passthrough()
+});
+
+const publicSyncCustomersSchema = z.object({
+    body: z.object({
+        customers: z.array(z.object({}).passthrough()).max(5000)
+    }).passthrough()
+});
+
+const registerCustomerPaymentSchema = z.object({
+    params: customerIdParam,
+    body: z.object({
+        amount: z.coerce.number().positive('El monto del pago debe ser mayor a 0').max(1000000000),
+        method: z.string().max(80).optional().nullable(),
+        paymentMethod: z.string().max(80).optional().nullable(),
+        reference: z.string().max(256).optional().nullable(),
+        notes: z.string().max(1000).optional().nullable()
+    }).passthrough()
+});
+
+const redeemPointsSchema = z.object({
+    params: customerIdParam,
+    body: z.object({
+        points: z.coerce.number().positive('Los puntos a canjear deben ser mayores a 0').max(100000000).optional(),
+        reward: z.string().max(256).optional().nullable()
+    }).passthrough()
+});
+
+const bulkImportCustomersSchema = z.object({
+    body: z.object({
+        customers: z.array(z.object({}).passthrough()).min(1).max(10000)
+    }).passthrough()
+});
+
+module.exports = {
+    customerSchema,
+    customerUpdateSchema,
+    publicCustomerPaymentSchema,
+    publicSyncCustomersSchema,
+    registerCustomerPaymentSchema,
+    redeemPointsSchema,
+    bulkImportCustomersSchema
+};

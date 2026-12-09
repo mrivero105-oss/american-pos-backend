@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const { verifyToken, isAdmin } = require('../middleware/auth');
 const auditController = require('../controllers/audit');
+const validate = require('../middleware/validate');
+const { resolveAllAlertsSchema, resolveAlertSchema } = require('../schemas/miscRoutesSchema');
 
 // Middleware to grant access to Dueño (superadmin/owner/dueño), Administrador (admin), and Supervisor (supervisor), or users with canAccessAudit
 const canAccessAudit = (req, res, next) => {
@@ -31,8 +33,8 @@ router.get('/verify-chain', auditController.verifyChain);
 
 // Rutas de Alertas
 router.get('/alerts', auditController.getAlerts);
-router.put('/alerts/resolve-all', auditController.resolveAllAlerts);
-router.put('/alerts/:id/resolve', auditController.resolveAlert);
-router.patch('/alerts/:id/status', auditController.resolveAlert);
+router.put('/alerts/resolve-all', validate(resolveAllAlertsSchema), auditController.resolveAllAlerts);
+router.put('/alerts/:id/resolve', validate(resolveAlertSchema), auditController.resolveAlert);
+router.patch('/alerts/:id/status', validate(resolveAlertSchema), auditController.resolveAlert);
 
 module.exports = router;

@@ -5,7 +5,7 @@ const { AccountCatalog } = require('../database/models');
 const { generateRobustId } = require('../utils/helpers');
 const { requirePermission } = require('../middleware/auth');
 const validate = require('../middleware/validate');
-const { createAccountSchema, createEntrySchema } = require('../schemas/accountingSchema');
+const { createAccountSchema, createEntrySchema, seedCatalogSchema } = require('../schemas/accountingSchema');
 
 // Todas las rutas contables requieren permiso financiero/contable o rango administrativo
 router.use(requirePermission(['canAccessFinance', 'canManageAccounting']));
@@ -35,7 +35,7 @@ router.get('/accounts', async (req, res) => {
 });
 
 // Sembrar o resetear PUC estándar
-router.post('/seed-catalog', async (req, res) => {
+router.post('/seed-catalog', validate(seedCatalogSchema), async (req, res) => {
     try {
         const companyId = req.user?.companyId || 'default';
         const result = await AccountingEngineService.seedDefaultChartOfAccounts(companyId);

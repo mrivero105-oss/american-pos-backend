@@ -40,8 +40,16 @@ const createPeriodSchema = z.object({
     }).passthrough()
 });
 
+const periodActionParamSchema = z.object({
+    params: z.object({
+        id: z.string().trim().min(1).max(128)
+    }),
+    body: z.object({}).passthrough().optional()
+});
+
 module.exports = {
     createEmployeeSchema,
     updateEmployeeSchema,
-    createPeriodSchema
+    createPeriodSchema,
+    periodActionParamSchema
 };

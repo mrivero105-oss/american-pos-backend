@@ -35,7 +35,11 @@ const {
     supervisorAuthorizeSchema,
     changePinSchema,
     setQuickPinSchema,
-    initialSetupSchema
+    initialSetupSchema,
+    logoutSchema,
+    biometricChallengeSchema,
+    biometricRegisterSchema,
+    biometricLoginSchema
 } = require('../schemas/authSchema');
 const { sequelize } = require('../database/connection');
 const { runWithTenantContext } = require('../database/tenantContext');
@@ -506,7 +510,7 @@ router.post('/login', validate(loginSchema), async (req, res) => {
 });
 
 // POST /auth/logout - Revocar sesión activa en BD/caché y limpiar cookie HttpOnly
-router.post('/logout', async (req, res) => {
+router.post('/logout', validate(logoutSchema), async (req, res) => {
     try {
         const authHeader = req.headers['authorization'];
         const cookieToken = req.cookies ? req.cookies.authToken : null;
@@ -861,7 +865,7 @@ router.post('/set-quick-pin', require('../middleware/auth').verifyToken, validat
 // ============================================================================
 
 // POST /auth/biometrics/challenge - Emite un reto criptográfico de un solo uso (TTL 60s)
-router.post('/biometrics/challenge', quickUnlockLimiter, async (req, res) => {
+router.post('/biometrics/challenge', quickUnlockLimiter, validate(biometricChallengeSchema), async (req, res) => {
     const clientIp = getEffectiveClientIp(req);
     const isLoopback = isDirectLocalHost(req);
     const ipRecord = ipFailedAttempts.get(clientIp);
@@ -886,7 +890,7 @@ router.post('/biometrics/challenge', quickUnlockLimiter, async (req, res) => {
 });
 
 // POST /auth/biometrics/register - Registrar clave pública ECDSA P-256 generada en hardware
-router.post('/biometrics/register', require('../middleware/auth').verifyToken, async (req, res) => {
+router.post('/biometrics/register', require('../middleware/auth').verifyToken, validate(biometricRegisterSchema), async (req, res) => {
     try {
         const { publicKeySpki, deviceName } = req.body || {};
         if (!publicKeySpki) {
@@ -965,7 +969,7 @@ router.get('/biometrics/status', require('../middleware/auth').verifyToken, asyn
 });
 
 // POST /auth/biometrics/login - Inicio de sesión biométrico v2 (challenge-response ECDSA P-256)
-router.post('/biometrics/login', async (req, res) => {
+router.post('/biometrics/login', validate(biometricLoginSchema), async (req, res) => {
     const { userId, username, challengeId, signature } = req.body || {};
     const clientIp = getEffectiveClientIp(req);
     const isLoopback = isDirectLocalHost(req);

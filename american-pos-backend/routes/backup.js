@@ -10,7 +10,12 @@ const {
     exploreBackupSchema,
     encryptBackupSchema,
     restorePathSchema,
-    cloudMirrorSyncSchema
+    cloudMirrorSyncSchema,
+    cloudMirrorConfigSchema,
+    cloudMirrorBrowseSchema,
+    uploadBackupSchema,
+    generateBackupSchema,
+    restoreFilenameSchema
 } = require('../schemas/backupSchema');
 const { sequelize } = require('../database/connection');
 
@@ -381,7 +386,7 @@ router.get('/cloud-mirror/status', (req, res) => {
     }
 });
 
-router.put('/cloud-mirror/config', (req, res) => {
+router.put('/cloud-mirror/config', validate(cloudMirrorConfigSchema), (req, res) => {
     try {
         const cloudMirrorService = require('../services/CloudMirrorService');
         cloudMirrorService.saveConfig(req.body || {});
@@ -396,7 +401,7 @@ router.put('/cloud-mirror/config', (req, res) => {
     }
 });
 
-router.post('/cloud-mirror/browse', async (req, res) => {
+router.post('/cloud-mirror/browse', validate(cloudMirrorBrowseSchema), async (req, res) => {
     try {
         const cloudMirrorService = require('../services/CloudMirrorService');
         const currentCfg = cloudMirrorService.getConfig();
@@ -445,7 +450,7 @@ router.post('/cloud-mirror/sync-now', validate(cloudMirrorSyncSchema), (req, res
 });
 
 // Ruta para subir un respaldo manualmente
-router.post('/upload', upload.single('file'), (req, res) => {
+router.post('/upload', upload.single('file'), validate(uploadBackupSchema), (req, res) => {
     console.log('[Backup Route] POST /upload triggered');
     try {
         if (!req.file) {
@@ -464,7 +469,7 @@ router.post('/upload', upload.single('file'), (req, res) => {
 
 let isGeneratingSnapshot = false;
 
-router.post('/generate', async (req, res) => {
+router.post('/generate', validate(generateBackupSchema), async (req, res) => {
     console.log('[Backup Route] POST /generate triggered');
     if (isGeneratingSnapshot) {
         return res.status(429).json({ error: 'Ya hay un respaldo en proceso de generación. Por favor espere un momento.' });
@@ -821,7 +826,7 @@ router.post('/restore-path', validate(restorePathSchema), async (req, res) => {
     }
 });
 
-router.post('/restore/:filename', async (req, res) => {
+router.post('/restore/:filename', validate(restoreFilenameSchema), async (req, res) => {
     console.log(`[Backup Route] POST /restore/${req.params.filename} triggered`);
     try {
         const { filename } = req.params;

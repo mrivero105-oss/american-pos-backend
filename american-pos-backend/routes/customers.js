@@ -3,7 +3,15 @@ const router = express.Router();
 const customerService = require('../services/CustomerService');
 const SupabaseSyncService = require('../services/SupabaseSyncService');
 const { Sale, CreditHistory } = require('../database/models');
-const { customerSchema, customerUpdateSchema } = require('../schemas/customerSchema');
+const {
+    customerSchema,
+    customerUpdateSchema,
+    publicCustomerPaymentSchema,
+    publicSyncCustomersSchema,
+    registerCustomerPaymentSchema,
+    redeemPointsSchema,
+    bulkImportCustomersSchema
+} = require('../schemas/customerSchema');
 const validate = require('../middleware/validate');
 const { isAdmin, requirePermission } = require('../middleware/auth');
 
@@ -61,7 +69,7 @@ const canModifyCustomerCreditLimit = (user) => {
 /**
  * POST /public-payment - Register a payment (Abono) from mobile (Protected + RBAC)
  */
-router.post('/public-payment', require('../middleware/auth').verifyToken, requirePermission(['canManageReceivables', 'canManageCustomers']), async (req, res) => {
+router.post('/public-payment', require('../middleware/auth').verifyToken, requirePermission(['canManageReceivables', 'canManageCustomers']), validate(publicCustomerPaymentSchema), async (req, res) => {
     try {
         const { payment } = req.body;
         if (!payment || !payment.customerId || !payment.amount) {
@@ -86,7 +94,7 @@ router.post('/public-payment', require('../middleware/auth').verifyToken, requir
 /**
  * POST /public-sync - Sync local mobile customers to server (Protected + Zod Allowlist Anti-Mass-Assignment)
  */
-router.post('/public-sync', require('../middleware/auth').verifyToken, async (req, res) => {
+router.post('/public-sync', require('../middleware/auth').verifyToken, validate(publicSyncCustomersSchema), async (req, res) => {
     try {
         const { customers } = req.body;
         if (!Array.isArray(customers)) return res.status(400).json({ error: 'Formato inválido' });
@@ -345,7 +353,7 @@ router.get('/:id/credit-history', async (req, res) => {
 });
 
 // POST /:id/payment - Register a payment (Abono)
-router.post('/:id/payment', requirePermission(['canManageReceivables', 'canManageCustomers']), async (req, res) => {
+router.post('/:id/payment', requirePermission(['canManageReceivables', 'canManageCustomers']), validate(registerCustomerPaymentSchema), async (req, res) => {
     try {
         const result = await customerService.registerPayment(req.user, req.params.id, req.body);
         emitCustomersChanged(req, { action: 'payment', customerId: req.params.id });
@@ -368,7 +376,7 @@ router.get('/:id/profile360', async (req, res) => {
 });
 
 // POST /:id/redeem-points - Redeem Loyalty Points
-router.post('/:id/redeem-points', async (req, res) => {
+router.post('/:id/redeem-points', validate(redeemPointsSchema), async (req, res) => {
     try {
         const result = await customerService.redeemLoyaltyPoints(req.user, req.params.id, req.body);
         emitCustomersChanged(req, { action: 'redeem-points', customerId: req.params.id });
@@ -380,7 +388,7 @@ router.post('/:id/redeem-points', async (req, res) => {
 });
 
 // POST /import - Bulk Import Customers
-router.post('/import', requirePermission('canManageCustomers'), async (req, res) => {
+router.post('/import', requirePermission('canManageCustomers'), validate(bulkImportCustomersSchema), async (req, res) => {
     try {
         const { customers } = req.body;
         const result = await customerService.importCustomersBulk(req.user, customers);

@@ -6,7 +6,32 @@ const { isAdmin, requirePermission } = require('../middleware/auth');
 const ProductService = require('../services/ProductService');
 const SupabaseSyncService = require('../services/SupabaseSyncService');
 const validate = require('../middleware/validate');
-const { productSchema, productUpdateSchema, stockCountSchema } = require('../schemas/productSchema');
+const {
+    productSchema,
+    productUpdateSchema,
+    stockCountSchema,
+    scanFromPrinterSchema,
+    publicSyncProductsSchema,
+    bulkDeleteProductsSchema,
+    bulkStockIncreaseSchema,
+    productIdOnlySchema,
+    searchImagesIaSchema,
+    selectImageIaSchema,
+    bulkEditProductsSchema,
+    recordWasteSchema,
+    recordProductWasteSchema,
+    bulkAuditAdjustSchema,
+    quickStockAdjustSchema,
+    uploadBase64ImageSchema,
+    reparseInvoiceSchema,
+    importCatalogMultipartSchema,
+    applyMappingSchema,
+    importExcelSchema,
+    createProductLotSchema,
+    transferProductBranchSchema,
+    createVariantSchema,
+    updateVariantSchema
+} = require('../schemas/productSchema');
 const InvoiceService = require('../services/InvoiceService');
 let ExcelJSRef = null;
 const getExcelJS = () => (ExcelJSRef || (ExcelJSRef = require('exceljs')));
@@ -147,7 +172,7 @@ router.get('/scanners', canImportCatalog, async (req, res) => {
 /**
  * POST /scan-from-printer - Acquire scanned invoice directly from connected scanner/printer via Windows WIA or eSCL
  */
-router.post('/scan-from-printer', canImportCatalog, async (req, res) => {
+router.post('/scan-from-printer', canImportCatalog, validate(scanFromPrinterSchema), async (req, res) => {
     if (req.setTimeout) req.setTimeout(360000);
     if (res.setTimeout) res.setTimeout(360000);
     const { deviceId, dpi, colorMode, supplierId } = req.body || {};
@@ -256,7 +281,7 @@ router.get('/public-catalog', require('../middleware/auth').verifyToken, async (
 /**
  * POST /public-sync - Sync local mobile products to server (Protected + RBAC)
  */
-router.post('/public-sync', require('../middleware/auth').verifyToken, requirePermission(['canCreateProducts', 'canManageInventory']), async (req, res) => {
+router.post('/public-sync', require('../middleware/auth').verifyToken, requirePermission(['canCreateProducts', 'canManageInventory']), validate(publicSyncProductsSchema), async (req, res) => {
     try {
         const { products } = req.body;
         if (!Array.isArray(products)) return res.status(400).json({ error: 'Formato inválido' });
@@ -544,7 +569,7 @@ router.delete('/:id', requirePermission('canCreateProducts'), async (req, res, n
 /**
  * POST /bulk-delete - Delete multiple products
  */
-router.post('/bulk-delete', requirePermission('canCreateProducts'), async (req, res) => {
+router.post('/bulk-delete', requirePermission('canCreateProducts'), validate(bulkDeleteProductsSchema), async (req, res) => {
     try {
         const { productIds } = req.body;
         if (!productIds || !Array.isArray(productIds)) {
@@ -570,7 +595,7 @@ router.post('/bulk-delete', requirePermission('canCreateProducts'), async (req, 
 /**
  * POST /bulk-stock-increase - Increase stock for multiple products
  */
-router.post('/bulk-stock-increase', requirePermission('canManageInventory'), async (req, res) => {
+router.post('/bulk-stock-increase', requirePermission('canManageInventory'), validate(bulkStockIncreaseSchema), async (req, res) => {
     try {
         const { items } = req.body;
         if (!items || !Array.isArray(items)) {
@@ -689,7 +714,7 @@ router.post('/bulk-stock-increase', requirePermission('canManageInventory'), asy
 /**
  * POST /:id/generate-image - Generate a product image using AI
  */
-router.post('/:id/generate-image', requirePermission('canCreateProducts'), async (req, res) => {
+router.post('/:id/generate-image', requirePermission('canCreateProducts'), validate(productIdOnlySchema), async (req, res) => {
     try {
         const result = await ProductService.generateImageIA(req.params.id, req.user);
         const io = req.app.get('io');
@@ -704,7 +729,7 @@ router.post('/:id/generate-image', requirePermission('canCreateProducts'), async
 /**
  * POST /:id/search-images-ia - Busca imágenes candidatas con IA
  */
-router.post('/:id/search-images-ia', requirePermission('canCreateProducts'), async (req, res) => {
+router.post('/:id/search-images-ia', requirePermission('canCreateProducts'), validate(searchImagesIaSchema), async (req, res) => {
     try {
         const { name, category } = req.body || {};
         const result = await ProductService.searchImagesIA(req.params.id, name, category, req.user);
@@ -718,7 +743,7 @@ router.post('/:id/search-images-ia', requirePermission('canCreateProducts'), asy
 /**
  * POST /:id/select-image-ia - Descarga y asocia la imagen seleccionada
  */
-router.post('/:id/select-image-ia', requirePermission('canCreateProducts'), async (req, res) => {
+router.post('/:id/select-image-ia', requirePermission('canCreateProducts'), validate(selectImageIaSchema), async (req, res) => {
     try {
         const { imageUrl, name, category } = req.body || {};
         if (!imageUrl) return res.status(400).json({ error: 'Falta la URL de la imagen' });
@@ -743,8 +768,8 @@ const generateBarcodeHandler = async (req, res) => {
     }
 };
 
-router.post('/:id/generate-barcode', requirePermission('canCreateProducts'), generateBarcodeHandler);
-router.post('/:id/generate_barcode', requirePermission('canCreateProducts'), generateBarcodeHandler);
+router.post('/:id/generate-barcode', requirePermission('canCreateProducts'), validate(productIdOnlySchema), generateBarcodeHandler);
+router.post('/:id/generate_barcode', requirePermission('canCreateProducts'), validate(productIdOnlySchema), generateBarcodeHandler);
 
 /**
  * GET /semantic-search - Búsqueda semántica híbrida con IA y Trigramas (PostgreSQL 16)
@@ -806,8 +831,8 @@ const handleBulkEdit = async (req, res) => {
     }
 };
 
-router.post('/bulk-edit', requirePermission('canCreateProducts'), handleBulkEdit);
-router.post('/bulk-price-adjustment', requirePermission('canCreateProducts'), handleBulkEdit);
+router.post('/bulk-edit', requirePermission('canCreateProducts'), validate(bulkEditProductsSchema), handleBulkEdit);
+router.post('/bulk-price-adjustment', requirePermission('canCreateProducts'), validate(bulkEditProductsSchema), handleBulkEdit);
 
 /**
  * GET /export/excel - Export products to XLSX
@@ -883,7 +908,7 @@ router.get('/waste/export', requirePermission('canManageInventory'), async (req,
 /**
  * POST /waste - Registrar baja/merma/ajuste de stock con justificación de auditoría
  */
-router.post('/waste', requirePermission('canManageInventory'), async (req, res) => {
+router.post('/waste', requirePermission('canManageInventory'), validate(recordWasteSchema), async (req, res) => {
     try {
         const { productId } = req.body;
         if (!productId) return res.status(400).json({ error: 'Se requiere productId' });
@@ -936,7 +961,7 @@ router.get('/:id', async (req, res) => {
 /**
  * POST /bulk-audit-adjust - Ajuste masivo por Toma Física / Auditoría de Inventario
  */
-router.post('/bulk-audit-adjust', requirePermission('canManageInventory'), async (req, res) => {
+router.post('/bulk-audit-adjust', requirePermission('canManageInventory'), validate(bulkAuditAdjustSchema), async (req, res) => {
     try {
         const result = await ProductService.bulkAuditAdjust(req.user, req.body);
         const io = req.app.get('io');
@@ -954,7 +979,7 @@ router.post('/bulk-audit-adjust', requirePermission('canManageInventory'), async
 /**
  * POST /:id/quick-stock-adjust - Fast 1-Click stock adjust with Kardex (Admin only)
  */
-router.post('/:id/quick-stock-adjust', requirePermission('canManageInventory'), async (req, res) => {
+router.post('/:id/quick-stock-adjust', requirePermission('canManageInventory'), validate(quickStockAdjustSchema), async (req, res) => {
     try {
         const result = await ProductService.quickStockAdjust(req.user, req.params.id, req.body);
         const io = req.app.get('io');
@@ -972,7 +997,7 @@ router.post('/:id/quick-stock-adjust', requirePermission('canManageInventory'), 
 /**
  * POST /:id/waste - Registrar baja/merma/ajuste para un producto específico
  */
-router.post('/:id/waste', requirePermission('canManageInventory'), async (req, res) => {
+router.post('/:id/waste', requirePermission('canManageInventory'), validate(recordProductWasteSchema), async (req, res) => {
     try {
         const result = await ProductService.recordWaste(req.user, req.params.id, req.body);
         const io = req.app.get('io');
@@ -1014,7 +1039,7 @@ const getUploadDir = () => {
     return dir;
 };
 
-router.post('/upload-image', requirePermission('canCreateProducts'), async (req, res) => {
+router.post('/upload-image', requirePermission('canCreateProducts'), validate(uploadBase64ImageSchema), async (req, res) => {
     try {
         const { base64 } = req.body;
         if (!base64) return res.status(400).json({ error: 'No se proporcionaron datos de imagen' });
@@ -1252,7 +1277,7 @@ router.get('/imported-invoices', canImportCatalog, async (req, res) => {
 /**
  * POST /reparse-invoice - Re-extraer renglones y precios con IA desde una factura ya digitalizada
  */
-router.post('/reparse-invoice', canImportCatalog, async (req, res) => {
+router.post('/reparse-invoice', canImportCatalog, validate(reparseInvoiceSchema), async (req, res) => {
     try {
         const { invoiceUrl, supplierId, highPrecision = false } = req.body || {};
         if (!invoiceUrl || typeof invoiceUrl !== 'string') {
@@ -1291,13 +1316,13 @@ router.post('/reparse-invoice', canImportCatalog, async (req, res) => {
     }
 });
 
-router.post('/import-catalog', requirePermission('canCreateProducts'), upload.array('catalog', 6), importCatalogHandler);
-router.post('/import_catalog', requirePermission('canCreateProducts'), upload.array('catalog', 6), importCatalogHandler);
+router.post('/import-catalog', requirePermission('canCreateProducts'), upload.array('catalog', 6), validate(importCatalogMultipartSchema), importCatalogHandler);
+router.post('/import_catalog', requirePermission('canCreateProducts'), upload.array('catalog', 6), validate(importCatalogMultipartSchema), importCatalogHandler);
 
 /**
  * POST /apply-mapping - Transacción atómica: Costos, IVA, Stock, Kardex, Orden de Compra y Cuentas por Pagar
  */
-router.post('/apply-mapping', requirePermission('canCreateProducts'), async (req, res) => {
+router.post('/apply-mapping', requirePermission('canCreateProducts'), validate(applyMappingSchema), async (req, res) => {
     try {
         const {
             mappings,
@@ -1374,7 +1399,7 @@ router.post('/apply-mapping', requirePermission('canCreateProducts'), async (req
 /**
  * POST /import/excel - Import products from an Excel sheet (Base64)
  */
-router.post('/import/excel', requirePermission('canCreateProducts'), async (req, res) => {
+router.post('/import/excel', requirePermission('canCreateProducts'), validate(importExcelSchema), async (req, res) => {
     try {
         const { base64 } = req.body;
         if (!base64) return res.status(400).json({ error: 'No se proporcionaron datos del archivo Excel' });
@@ -1672,7 +1697,7 @@ router.get('/:id/lots', require('../middleware/auth').verifyToken, async (req, r
 /**
  * POST /:id/lots - Create a new lot for a product
  */
-router.post('/:id/lots', requirePermission(['canManageInventory', 'canAdjustStock', 'canCreateProducts']), async (req, res) => {
+router.post('/:id/lots', requirePermission(['canManageInventory', 'canAdjustStock', 'canCreateProducts']), validate(createProductLotSchema), async (req, res) => {
     const { sequelize } = require('../database/connection');
     const t = await sequelize.transaction();
     try {
@@ -1758,7 +1783,7 @@ router.post('/:id/lots', requirePermission(['canManageInventory', 'canAdjustStoc
 });
 
 // POST /products/transfer - Transferir stock entre sucursales
-router.post('/transfer', requirePermission('canManageInventory'), async (req, res) => {
+router.post('/transfer', requirePermission('canManageInventory'), validate(transferProductBranchSchema), async (req, res) => {
     const { sequelize, Product, BranchStock, StockMovement } = require('../database/models');
     const t = await sequelize.transaction();
     try {
@@ -1888,7 +1913,7 @@ router.get('/:id/variants', async (req, res) => {
     }
 });
 
-router.post('/:id/variants', requirePermission(['canManageInventory', 'canCreateProducts']), async (req, res) => {
+router.post('/:id/variants', requirePermission(['canManageInventory', 'canCreateProducts']), validate(createVariantSchema), async (req, res) => {
     const { Product, VarianteProducto } = require('../database/models');
     const { sequelize } = require('../database/connection');
     const { generateRobustId } = require('../utils/helpers');
@@ -1960,7 +1985,7 @@ router.post('/:id/variants', requirePermission(['canManageInventory', 'canCreate
     }
 });
 
-router.put('/:id/variants/:variantId', requirePermission(['canManageInventory', 'canCreateProducts']), async (req, res) => {
+router.put('/:id/variants/:variantId', requirePermission(['canManageInventory', 'canCreateProducts']), validate(updateVariantSchema), async (req, res) => {
     const { Product, VarianteProducto } = require('../database/models');
     const { sequelize } = require('../database/connection');
     const t = await sequelize.transaction();

@@ -16,7 +16,11 @@ const {
     updateSupplierSchema,
     supplierInvoiceSchema,
     supplierPaymentSchema,
-    supplierProductsSyncSchema
+    supplierProductsSyncSchema,
+    downloadSupplierLogoSchema,
+    scanSupplierInvoiceSchema,
+    analyzeSupplierInvoiceSchema,
+    bulkImportSuppliersSchema
 } = require('../schemas/supplierSchema');
 
 const READ_ONLY_SUPPLIER_AUX_PATHS = new Set(['/public-list', '/bcv-rate']);
@@ -315,7 +319,7 @@ router.get('/search-logos', async (req, res) => {
 });
 
 // POST /download-logo - Descarga y almacenamiento permanente y replicado de logos online
-router.post('/download-logo', async (req, res) => {
+router.post('/download-logo', validate(downloadSupplierLogoSchema), async (req, res) => {
     try {
         const { imageUrl, supplierId } = req.body;
         if (!imageUrl) return res.status(400).json({ error: 'URL de imagen requerida' });
@@ -472,7 +476,7 @@ router.get('/scanners', async (req, res) => {
 });
 
 // POST /scan-invoice - Adquirir imagen de la factura directamente desde la impresora/escáner
-router.post('/scan-invoice', async (req, res) => {
+router.post('/scan-invoice', validate(scanSupplierInvoiceSchema), async (req, res) => {
     const { deviceId, dpi, colorMode } = req.body || {};
 
     let scannedFilePath = null;
@@ -530,7 +534,7 @@ router.get('/bcv-rate', async (req, res) => {
 // POST /analyze-invoice-data - Extraer datos de la factura con IA y verificar tasa BCV
 const aiService = require('../services/AIService');
 
-router.post('/analyze-invoice-data', invoiceUpload.single('file'), async (req, res) => {
+router.post('/analyze-invoice-data', invoiceUpload.single('file'), validate(analyzeSupplierInvoiceSchema), async (req, res) => {
     try {
         const user = req.user || { id: 'admin', companyId: 'default' };
         const companyId = user.companyId || 'default';
@@ -978,7 +982,7 @@ router.get('/invoices/history', async (req, res) => {
 });
 
 // POST /suppliers/import - Importación masiva de proveedores
-router.post('/import', requirePermission('canManageSuppliers'), async (req, res) => {
+router.post('/import', requirePermission('canManageSuppliers'), validate(bulkImportSuppliersSchema), async (req, res) => {
     try {
         const companyId = req.user.companyId || 'default';
         const suppliersList = Array.isArray(req.body?.suppliers)

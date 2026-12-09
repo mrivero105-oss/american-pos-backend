@@ -108,7 +108,7 @@ router.get('/cloud-config', requirePermission('canManageSettings'), (_req, res) 
 });
 
 const validate = require('../middleware/validate');
-const { cloudConfigPutSchema, cloudConfigTestSchema, offlineSalesSyncSchema } = require('../schemas/syncSchema');
+const { cloudConfigPutSchema, cloudConfigTestSchema, offlineSalesSyncSchema, cloudFullSyncSchema } = require('../schemas/syncSchema');
 
 /**
  * PUT /cloud-config - Guarda URL, Anon Key, Service Role Key y Branch ID cifrados en SecretVault (DPAPI).
@@ -237,7 +237,7 @@ router.get('/cloud-schema-sql', requirePermission('canManageSettings'), (_req, r
 /**
  * POST /cloud-full-sync - Ejecuta un volcado completo (productos, clientes, ventas, cierres y usuarios) hacia Supabase Cloud.
  */
-router.post('/cloud-full-sync', requirePermission('canManageSettings'), async (_req, res) => {
+router.post('/cloud-full-sync', requirePermission('canManageSettings'), validate(cloudFullSyncSchema), async (_req, res) => {
     try {
         const result = await SupabaseSyncService.syncFullSnapshot({ force: true });
         return res.json(result);

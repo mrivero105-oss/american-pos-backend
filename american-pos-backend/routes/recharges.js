@@ -3,6 +3,13 @@ const router = express.Router();
 const { Op } = require('sequelize');
 const { TelecomRecharge, CashShift, CashMovement } = require('../database/models');
 const { requirePermission } = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const {
+    createRechargeSchema,
+    completeRechargeSchema,
+    cancelRechargeSchema,
+    walletBalanceSchema
+} = require('../schemas/rechargeSchema');
 const { generateRobustId, readJson, writeJson, getUserSettings } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
 
@@ -238,7 +245,7 @@ router.get('/', async (req, res) => {
 /**
  * POST / - Crear o actualizar una recarga con llave de idempotencia
  */
-router.post('/', async (req, res) => {
+router.post('/', validate(createRechargeSchema), async (req, res) => {
     try {
         await ensureTableReady();
         const compId = String(req.user?.companyId || '2');
@@ -355,7 +362,7 @@ router.post('/', async (req, res) => {
 /**
  * PUT /:id/complete - Confirmar recarga exitosa, registrar referencia Movilway y sumar a Caja
  */
-router.put('/:id/complete', async (req, res) => {
+router.put('/:id/complete', validate(completeRechargeSchema), async (req, res) => {
     try {
         await ensureTableReady();
         const { id } = req.params;
@@ -421,7 +428,7 @@ router.put('/:id/complete', async (req, res) => {
 /**
  * PUT /:id/cancel - Anular recarga y revertir ingreso de caja si existía
  */
-router.put('/:id/cancel', requirePermission('canVoidSales', 'canManageCashShift'), async (req, res) => {
+router.put('/:id/cancel', requirePermission('canVoidSales', 'canManageCashShift'), validate(cancelRechargeSchema), async (req, res) => {
     try {
         await ensureTableReady();
         const { id } = req.params;
@@ -459,7 +466,7 @@ router.put('/:id/cancel', requirePermission('canVoidSales', 'canManageCashShift'
 /**
  * POST /wallet-balance - Actualizar saldo disponible en bolsa Movilway
  */
-router.post('/wallet-balance', requirePermission('canManageSettings', 'canManageCashShift'), async (req, res) => {
+router.post('/wallet-balance', requirePermission('canManageSettings', 'canManageCashShift'), validate(walletBalanceSchema), async (req, res) => {
     try {
         const compId = String(req.user?.companyId || '2');
         const balance = Number(req.body?.balanceBs ?? req.body?.saldo ?? 0);

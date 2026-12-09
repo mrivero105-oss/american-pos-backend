@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const { sequelize } = require('../database/models');
+const validate = require('../middleware/validate');
+const { telemetryOtaStatsSchema, telemetryMobileEventsSchema } = require('../schemas/miscRoutesSchema');
 
 const SENSITIVE_KEY_PATTERN = /(pass(word)?|token|jwt|secret|pin|synckey|auth(orization)?|cookie|apikey|api_key|email|phone|telefono|celular|cedula|dni|rif|credit|card)/i;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
@@ -68,7 +70,7 @@ function normalizeDistribution(val) {
 }
 
 // POST /telemetry/ota-stats — Telemetría de adopción OTA (statsUrl real)
-router.post('/ota-stats', async (req, res) => {
+router.post('/ota-stats', validate(telemetryOtaStatsSchema), async (req, res) => {
     try {
         await ensureTelemetryTable();
         const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -117,7 +119,7 @@ router.post('/ota-stats', async (req, res) => {
 });
 
 // POST /telemetry/mobile-events — Crashes nativos/JS, ANR, LMK y chequeos de integridad de dispositivo
-router.post('/mobile-events', async (req, res) => {
+router.post('/mobile-events', validate(telemetryMobileEventsSchema), async (req, res) => {
     try {
         await ensureTelemetryTable();
         const body = req.body && typeof req.body === 'object' ? req.body : {};

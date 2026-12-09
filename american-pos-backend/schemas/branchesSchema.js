@@ -35,8 +35,16 @@ const switchBranchSchema = z.object({
     }).passthrough()
 });
 
+const branchIdActionSchema = z.object({
+    params: z.object({
+        id: z.string().trim().min(1).max(128)
+    }),
+    body: z.object({}).passthrough().optional()
+});
+
 module.exports = {
     createBranchSchema,
     updateBranchSchema,
-    switchBranchSchema
+    switchBranchSchema,
+    branchIdActionSchema
 };

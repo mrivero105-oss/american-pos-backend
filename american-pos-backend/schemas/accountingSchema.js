@@ -28,7 +28,12 @@ const createEntrySchema = z.object({
     }).passthrough()
 });
 
+const seedCatalogSchema = z.object({
+    body: z.object({}).passthrough().optional()
+});
+
 module.exports = {
     createAccountSchema,
-    createEntrySchema
+    createEntrySchema,
+    seedCatalogSchema
 };

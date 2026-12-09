@@ -17,7 +17,18 @@ const {
     autoLaunchSchema,
     printRawSchema,
     networkPrinterSchema,
-    dbConfigSchema
+    dbConfigSchema,
+    bcvSyncSchema,
+    businessSettingsSchema,
+    emailTestSchema,
+    testNetworkPrinterSchema,
+    testClusterPrintersSchema,
+    printNetworkRawSchema,
+    openDrawerSchema,
+    scaleCommandSchema,
+    mobileRemoteUrlSchema,
+    customerDisplaySchema,
+    customerDisplayUploadSchema
 } = require('../schemas/settingsSchema');
 
 const getCachedSettings = () => {
@@ -160,7 +171,7 @@ router.get('/bcv/euro', async (req, res) => {
     }
 });
 
-router.post('/bcv/sync', verifyToken, isAdmin, async (req, res) => {
+router.post('/bcv/sync', verifyToken, isAdmin, validate(bcvSyncSchema), async (req, res) => {
     try {
         const callerName = req.user?.username || req.user?.name || req.user?.id || 'Admin';
         const result = await BCVAutoSyncService.syncRate({ force: true, reason: `MANUAL_API_TRIGGER (${callerName})` });
@@ -469,7 +480,7 @@ router.get('/pago-movil', async (req, res) => {
     }
 });
 
-router.post('/business', async (req, res) => {
+router.post('/business', validate(businessSettingsSchema), async (req, res) => {
     try {
         const rawBody = req.body;
         if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
@@ -1023,7 +1034,7 @@ router.post('/auto-launch', requirePermission('canManageSettings'), validate(aut
     }
 });
 
-router.post('/email-test', requirePermission('canManageSettings'), async (req, res) => {
+router.post('/email-test', requirePermission('canManageSettings'), validate(emailTestSchema), async (req, res) => {
     try {
         const { user, pass } = req.body;
         const InvoiceEmailService = require('../services/InvoiceEmailService');
@@ -1087,7 +1098,7 @@ const isSafeSerialPortName = (rawPort) => {
     return /^COM\d{1,3}$/i.test(p) || /^\/dev\/tty[A-Za-z0-9_-]+$/.test(p);
 };
 
-router.post('/test-network-printer', requirePermission('canManageSettings'), async (req, res) => {
+router.post('/test-network-printer', requirePermission('canManageSettings'), validate(testNetworkPrinterSchema), async (req, res) => {
     try {
         const { host, port } = req.body;
         if (!host) {
@@ -1138,7 +1149,7 @@ router.get('/scan-network-printers', requirePermission('canManageSettings'), asy
  * POST /settings/test-cluster-printers
  * Dispara un pulso de diagnóstico integral a las 3 impresoras del clúster
  */
-router.post('/test-cluster-printers', requirePermission('canManageSettings'), async (req, res) => {
+router.post('/test-cluster-printers', requirePermission('canManageSettings'), validate(testClusterPrintersSchema), async (req, res) => {
     try {
         const { networkHost, networkPort } = req.body;
         if (networkHost && !isSafeLanPrinterHost(networkHost)) {
@@ -1237,7 +1248,7 @@ router.post('/print-raw', verifyToken, requirePermission(['canAccessPOS', 'canMa
  * POST /settings/print-network-raw
  * Envía comandos ESC/POS en Base64 a una impresora térmica LAN (TCP 9100) con protección anti-SSRF.
  */
-router.post('/print-network-raw', verifyToken, requirePermission(['canAccessPOS', 'canManageSettings']), async (req, res) => {
+router.post('/print-network-raw', verifyToken, requirePermission(['canAccessPOS', 'canManageSettings']), validate(printNetworkRawSchema), async (req, res) => {
     try {
         const { ip, host, port = 9100, dataBase64, content } = req.body || {};
         const targetHost = String(ip || host || '').trim();
@@ -1270,7 +1281,7 @@ router.post('/print-network-raw', verifyToken, requirePermission(['canAccessPOS'
  * POST /settings/open-drawer
  * Envía comando de apertura de gaveta a una impresora local de Windows vía backend
  */
-router.post('/open-drawer', verifyToken, async (req, res) => {
+router.post('/open-drawer', verifyToken, validate(openDrawerSchema), async (req, res) => {
     try {
         const { printerName, sequence, supervisorApprovalId, autoPrint = false } = req.body;
         const LocalPrinterService = require('../services/LocalPrinterService');
@@ -1397,7 +1408,7 @@ router.get('/scale/read', verifyToken, requirePermission(['canAccessPOS', 'canMa
     }
 });
 
-router.post('/scale/tare', verifyToken, requirePermission(['canAccessPOS', 'canManageSettings']), async (req, res) => {
+router.post('/scale/tare', verifyToken, requirePermission(['canAccessPOS', 'canManageSettings']), validate(scaleCommandSchema), async (req, res) => {
     try {
         const port = req.body.port || 'COM1';
         if (!isSafeSerialPortName(port)) {
@@ -1410,7 +1421,7 @@ router.post('/scale/tare', verifyToken, requirePermission(['canAccessPOS', 'canM
     }
 });
 
-router.post('/scale/zero', verifyToken, requirePermission(['canAccessPOS', 'canManageSettings']), async (req, res) => {
+router.post('/scale/zero', verifyToken, requirePermission(['canAccessPOS', 'canManageSettings']), validate(scaleCommandSchema), async (req, res) => {
     try {
         const port = req.body.port || 'COM1';
         if (!isSafeSerialPortName(port)) {
@@ -1553,7 +1564,7 @@ router.get('/mobile-pairing-payload', verifyToken, (req, res) => {
  * POST /settings/mobile-remote-url
  * Guarda la URL HTTPS de Tailscale Funnel para incluirla automáticamente en el QR de vinculación móvil.
  */
-router.post('/mobile-remote-url', verifyToken, async (req, res) => {
+router.post('/mobile-remote-url', verifyToken, validate(mobileRemoteUrlSchema), async (req, res) => {
     try {
         const isAuthorized = isCompanyAdminRole(req.user?.role) || req.user?.permissions?.canManageSettings === true;
         if (!isAuthorized) {
@@ -1805,7 +1816,7 @@ router.get('/customer-display', (req, res) => {
     }
 });
 
-router.post('/customer-display', async (req, res) => {
+router.post('/customer-display', validate(customerDisplaySchema), async (req, res) => {
     try {
         if (!canManageDisplayAds(req)) {
             return res.status(403).json({
@@ -1841,7 +1852,7 @@ router.post('/customer-display', async (req, res) => {
     }
 });
 
-router.post('/customer-display/upload', (req, res) => {
+router.post('/customer-display/upload', validate(customerDisplayUploadSchema), (req, res) => {
     if (!canManageDisplayAds(req)) {
         return res.status(403).json({
             success: false,

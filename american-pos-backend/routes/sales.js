@@ -6,12 +6,18 @@ const { Op } = require('sequelize');
 const { sequelize } = require('../database/connection');
 const cacheService = require('../utils/cacheService');
 const validate = require('../middleware/validate');
-const { saleSchema } = require('../schemas/saleSchema');
+const {
+    saleSchema,
+    publicSyncSalesSchema,
+    registerDraftSchema,
+    emailSaleReceiptSchema,
+    remoteHeldSaleSchema
+} = require('../schemas/saleSchema');
 
 /**
  * POST /public-sync - Sync local mobile sales to server (Protected)
  */
-router.post('/public-sync', require('../middleware/auth').verifyToken, async (req, res) => {
+router.post('/public-sync', require('../middleware/auth').verifyToken, validate(publicSyncSalesSchema), async (req, res) => {
     try {
         const { sales } = req.body;
         if (!Array.isArray(sales)) return res.status(400).json({ error: 'Formato de ventas inválido' });
@@ -559,7 +565,7 @@ router.get('/register-draft/:registerId', async (req, res) => {
 /**
  * PUT /register-draft/:registerId - Guarda o actualiza atómicamente el borrador en caliente en PostgreSQL
  */
-router.put('/register-draft/:registerId', async (req, res) => {
+router.put('/register-draft/:registerId', validate(registerDraftSchema), async (req, res) => {
     try {
         const { registerId } = req.params;
         const compId = String(req.user?.companyId || '2');
@@ -778,7 +784,7 @@ router.get('/:id/items', async (req, res) => {
 /**
  * POST /:id/email - Enviar factura por correo electrónico
  */
-router.post('/:id/email', async (req, res) => {
+router.post('/:id/email', validate(emailSaleReceiptSchema), async (req, res) => {
     try {
         const { recipientEmail, recipientName } = req.body;
         
@@ -1014,7 +1020,7 @@ router.get('/reports/controlled-meds', require('../middleware/auth').requirePerm
 /**
  * POST /remote-held-sale - Recibe una preventa o comanda móvil (Canal de respaldo HTTP REST + Socket)
  */
-router.post('/remote-held-sale', async (req, res) => {
+router.post('/remote-held-sale', validate(remoteHeldSaleSchema), async (req, res) => {
     try {
         const payload = req.body;
         if (!payload || !payload.items || !Array.isArray(payload.items) || payload.items.length === 0) {

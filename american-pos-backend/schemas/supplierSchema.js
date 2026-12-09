@@ -63,10 +63,44 @@ const supplierProductsSyncSchema = z.object({
     })
 });
 
+const downloadSupplierLogoSchema = z.object({
+    body: z.object({
+        imageUrl: z.string().trim().min(1, 'URL de imagen requerida').max(2048),
+        supplierId: z.union([z.string().max(128), z.number()]).optional().nullable()
+    }).passthrough()
+});
+
+const scanSupplierInvoiceSchema = z.object({
+    body: z.object({
+        deviceId: z.string().max(256).optional().nullable(),
+        dpi: z.coerce.number().int().min(72).max(1200).optional(),
+        colorMode: z.string().max(32).optional().nullable()
+    }).passthrough().optional()
+});
+
+const analyzeSupplierInvoiceSchema = z.object({
+    body: z.object({
+        invoiceUrl: z.string().max(2048).optional().nullable()
+    }).passthrough().optional()
+});
+
+const bulkImportSuppliersSchema = z.object({
+    body: z.union([
+        z.array(z.object({}).passthrough()).min(1).max(5000),
+        z.object({
+            suppliers: z.array(z.object({}).passthrough()).min(1).max(5000)
+        }).passthrough()
+    ])
+});
+
 module.exports = {
     createSupplierSchema,
     updateSupplierSchema,
     supplierInvoiceSchema,
     supplierPaymentSchema,
-    supplierProductsSyncSchema
+    supplierProductsSyncSchema,
+    downloadSupplierLogoSchema,
+    scanSupplierInvoiceSchema,
+    analyzeSupplierInvoiceSchema,
+    bulkImportSuppliersSchema
 };

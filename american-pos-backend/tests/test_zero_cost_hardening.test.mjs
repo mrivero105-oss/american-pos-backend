@@ -158,3 +158,155 @@ test('4. Fuente única de versión sincronizada entre backend y frontend (24.5.2
     const fePkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'american-pos-frontend', 'package.json'), 'utf8'));
     assert.equal(bePkg.version, fePkg.version, 'Backend y Frontend deben compartir la misma versión en package.json');
 });
+
+test('5. Gate CI: 100% de rutas mutantes POST/PUT/PATCH en routes/*.js deben usar validate(schema) válido', () => {
+    const backendDir = process.cwd();
+    const routesDir = path.join(backendDir, 'routes');
+    const schemasDir = path.join(backendDir, 'schemas');
+
+    const schemaExportsByFile = {};
+    for (const file of fs.readdirSync(schemasDir).filter((f) => f.endsWith('.js')).sort()) {
+        const mod = require(path.join(schemasDir, file));
+        const keys = Object.keys(mod);
+        assert.ok(keys.length > 0, `schemas/${file} no puede estar vacío`);
+        for (const key of keys) {
+            assert.equal(typeof mod[key]?.safeParse, 'function', `schemas/${file}.${key} debe ser un esquema Zod válido`);
+        }
+        schemaExportsByFile[file.replace(/\.js$/, '')] = new Set(keys);
+    }
+
+    let totalMutations = 0;
+    let coveredMutations = 0;
+    const missing = [];
+    const brokenRefs = [];
+
+    for (const file of fs.readdirSync(routesDir).filter((f) => f.endsWith('.js')).sort()) {
+        const src = fs.readFileSync(path.join(routesDir, file), 'utf8');
+        const lines = src.split(/\r?\n/);
+
+        const reqRe = /const\s*\{([^}]+)\}\s*=\s*require\s*\(\s*['"]\.\.\/schemas\/([^'"]+)['"]\s*\)/g;
+        const importedSchemas = new Set();
+        let rm;
+        while ((rm = reqRe.exec(src)) !== null) {
+            const schemaFile = rm[2].replace(/\.js$/, '');
+            const avail = schemaExportsByFile[schemaFile];
+            if (!avail) {
+                brokenRefs.push(`${file}: ../schemas/${schemaFile} no existe`);
+                continue;
+            }
+            for (const rawName of rm[1].split(',').map((s) => s.trim()).filter(Boolean)) {
+                const [orig, alias] = rawName.split(':').map((s) => s.trim());
+                if (!avail.has(orig)) {
+                    brokenRefs.push(`${file}: export "${orig}" no existe en schemas/${schemaFile}.js`);
+                }
+                importedSchemas.add(alias || orig);
+            }
+        }
+
+        lines.forEach((line, idx) => {
+            const trimmed = line.trim();
+            if (trimmed.startsWith('//') || trimmed.startsWith('*')) return;
+            const match = line.match(/\brouter\.(post|put|patch)\s*\(\s*(['"`][^'"`]+['"`])/);
+            if (!match) return;
+            totalMutations++;
+            const snippet = lines.slice(idx, Math.min(idx + 6, lines.length)).join(' ');
+            const vm = snippet.match(/\bvalidate\s*\(\s*([A-Za-z0-9_$.]+)\s*\)/);
+            if (vm) {
+                coveredMutations++;
+                const refName = vm[1];
+                if (/^[A-Za-z0-9_$]+$/.test(refName)
+                    && !importedSchemas.has(refName)
+                    && !new RegExp(`(?:const|let|var)\\s+${refName}\\b`).test(src)) {
+                    brokenRefs.push(`${file}:${idx + 1} validate(${refName}) no está importado ni definido`);
+                }
+            } else {
+                missing.push(`${file}:${idx + 1} ${match[1].toUpperCase()} ${match[2]}`);
+            }
+        });
+    }
+
+    assert.ok(totalMutations >= 200, `Se esperaban >=200 rutas mutantes auditadas, encontradas: ${totalMutations}`);
+    assert.deepEqual(brokenRefs, [], `Referencias de esquemas Zod rotas:\n${brokenRefs.join('\n')}`);
+    assert.deepEqual(missing, [], `Rutas mutantes sin middleware validate(...) (${coveredMutations}/${totalMutations}):\n${missing.join('\n')}`);
+    assert.equal(coveredMutations, totalMutations, 'La cobertura Zod en mutaciones debe ser 100%');
+});
+
+test('6. Esquemas Zod ampliados (Pasos 1-4) aceptan payloads legítimos y bloquean entradas inválidas', () => {
+    const { publicAiQuerySchema, lanQuarantineResolveSchema } = require('../schemas/miscRoutesSchema');
+    const { updateServiceStatusSchema } = require('../schemas/serviceOrderSchema');
+    const { sendDirectWhatsappSchema } = require('../schemas/whatsappSchema');
+    const { createProductLotSchema, quickStockAdjustSchema } = require('../schemas/productSchema');
+    const { createRechargeSchema } = require('../schemas/rechargeSchema');
+    const { quarantineActionSchema, testOwnerAlertSchema } = require('../schemas/systemSchema');
+
+    // publicAi (corrige además bug Zod v3 .errors en publicAi.js)
+    assert.doesNotThrow(() => publicAiQuerySchema.parse({
+        body: { companyId: '2', query: '¿Cuál es el horario?', history: [{ role: 'user', content: 'Hola' }] }
+    }));
+    assert.throws(() => publicAiQuerySchema.parse({
+        body: { companyId: '', query: '' }
+    }));
+
+    // lanCluster quarantine resolve (incluye APPROVE, FORCE_APPROVE y DISCARD)
+    assert.doesNotThrow(() => lanQuarantineResolveSchema.parse({
+        params: { id: 'q-10' },
+        body: { action: 'FORCE_APPROVE' }
+    }));
+    assert.throws(() => lanQuarantineResolveSchema.parse({
+        params: { id: 'q-10' },
+        body: { action: 'EXECUTE_SHELL' }
+    }));
+
+    // system quarantine action (incluye reprocess y force_approve reales de routes/system.js)
+    assert.doesNotThrow(() => quarantineActionSchema.parse({
+        params: { id: 'q-99' },
+        body: { action: 'reprocess' }
+    }));
+    assert.doesNotThrow(() => quarantineActionSchema.parse({
+        params: { id: 'q-99' },
+        body: { action: 'force_approve', supervisorPin: '1234' }
+    }));
+    assert.doesNotThrow(() => testOwnerAlertSchema.parse({
+        body: { ownerWhatsappPhone: '+584141234567', ownerTelegramChatId: 123456789 }
+    }));
+
+    // serviceOrders
+    assert.doesNotThrow(() => updateServiceStatusSchema.parse({
+        params: { id: 'srv-1' },
+        body: { status: 'IN_PROGRESS', notes: 'Diagnóstico completado' }
+    }));
+    assert.throws(() => updateServiceStatusSchema.parse({
+        params: { id: 'srv-1' },
+        body: { status: 'INVALID_STATUS' }
+    }));
+
+    // whatsapp
+    assert.doesNotThrow(() => sendDirectWhatsappSchema.parse({
+        body: { phone: '584141234567', message: 'Recibo #100' }
+    }));
+    assert.throws(() => sendDirectWhatsappSchema.parse({
+        body: { phone: '584141234567', message: 'x'.repeat(25000) }
+    }));
+
+    // products lots & quick stock
+    assert.doesNotThrow(() => createProductLotSchema.parse({
+        params: { id: 'prod-1' },
+        body: { lotNumber: 'L-2026-01', quantity: 50, expirationDate: '2027-01-01' }
+    }));
+    assert.throws(() => createProductLotSchema.parse({
+        params: { id: 'prod-1' },
+        body: { lotNumber: 'L-1', quantity: -10 }
+    }));
+    assert.doesNotThrow(() => quickStockAdjustSchema.parse({
+        params: { id: 'prod-1' },
+        body: { stockQuantity: 15 }
+    }));
+
+    // recharges
+    assert.doesNotThrow(() => createRechargeSchema.parse({
+        body: { operator: 'MOVILNET', phoneNumber: '04161234567', nominalAmountBs: 150 }
+    }));
+    assert.throws(() => createRechargeSchema.parse({
+        body: { nominalAmountBs: -50 }
+    }));
+});

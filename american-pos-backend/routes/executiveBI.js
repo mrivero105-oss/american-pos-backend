@@ -2,6 +2,13 @@ const express = require('express');
 const router = express.Router();
 const biService = require('../services/ExecutiveBIService');
 const { isAdmin, requirePermission } = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const {
+    closePeriodSchema,
+    reopenPeriodSchema,
+    setCommissionRateSchema,
+    settleCommissionSchema
+} = require('../schemas/executiveBiSchema');
 
 // ==========================================
 // 1. ESTADO DE RESULTADOS (P&L)
@@ -31,7 +38,7 @@ router.get('/periods', requirePermission('canViewReports'), async (req, res) => 
     }
 });
 
-router.post('/periods/close', isAdmin, async (req, res) => {
+router.post('/periods/close', isAdmin, validate(closePeriodSchema), async (req, res) => {
     try {
         const companyId = req.user?.companyId || 'default';
         const userId = req.user?.username || req.user?.id || 'admin';
@@ -46,7 +53,7 @@ router.post('/periods/close', isAdmin, async (req, res) => {
     }
 });
 
-router.post('/periods/reopen', isAdmin, async (req, res) => {
+router.post('/periods/reopen', isAdmin, validate(reopenPeriodSchema), async (req, res) => {
     try {
         const companyId = req.user?.companyId || 'default';
         const userId = req.user?.username || req.user?.id || 'supervisor';
@@ -85,7 +92,7 @@ router.get('/commissions', requirePermission('canViewReports'), async (req, res)
     }
 });
 
-router.post('/commissions/rate', isAdmin, async (req, res) => {
+router.post('/commissions/rate', isAdmin, validate(setCommissionRateSchema), async (req, res) => {
     try {
         const companyId = req.user?.companyId || 'default';
         const { userId, year, month, rate, notes } = req.body;
@@ -99,7 +106,7 @@ router.post('/commissions/rate', isAdmin, async (req, res) => {
     }
 });
 
-router.post('/commissions/:id/settle', isAdmin, async (req, res) => {
+router.post('/commissions/:id/settle', isAdmin, validate(settleCommissionSchema), async (req, res) => {
     try {
         const companyId = req.user?.companyId || 'default';
         const result = await biService.settleCommission(req.params.id, companyId, req.body.notes);

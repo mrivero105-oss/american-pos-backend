@@ -49,10 +49,51 @@ const updatePaymentStatusSchema = z.object({
     }).passthrough()
 });
 
+const scanInvoicePurchaseSchema = z.object({
+    body: z.object({
+        deviceId: z.string().max(256).optional().nullable(),
+        dpi: z.coerce.number().int().min(72).max(1200).optional(),
+        colorMode: z.string().max(32).optional().nullable(),
+        supplierId: z.union([z.string().max(128), z.number()]).optional().nullable()
+    }).passthrough().optional()
+});
+
+const uploadInvoicePurchaseSchema = z.object({
+    body: z.object({
+        supplierId: z.union([z.string().max(128), z.number()]).optional().nullable()
+    }).passthrough().optional()
+});
+
+const reconcileInvoicePurchaseSchema = z.object({
+    body: z.object({
+        invoiceUrl: z.string().max(2048).optional().nullable()
+    }).passthrough().optional()
+});
+
+const attachInvoicePurchaseSchema = z.object({
+    params: idParam,
+    body: z.object({
+        invoiceUrl: z.string().max(2048).optional().nullable()
+    }).passthrough().optional()
+});
+
+const sendPurchaseWhatsappSchema = z.object({
+    params: idParam,
+    body: z.object({
+        phone: z.string().max(40).optional().nullable(),
+        message: z.string().max(4000).optional().nullable()
+    }).passthrough().optional()
+});
+
 module.exports = {
     createPurchaseOrderSchema,
     receivePurchaseOrderSchema,
     cancelPurchaseOrderSchema,
     payPurchaseOrderSchema,
-    updatePaymentStatusSchema
+    updatePaymentStatusSchema,
+    scanInvoicePurchaseSchema,
+    uploadInvoicePurchaseSchema,
+    reconcileInvoicePurchaseSchema,
+    attachInvoicePurchaseSchema,
+    sendPurchaseWhatsappSchema
 };

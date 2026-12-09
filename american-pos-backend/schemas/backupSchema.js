@@ -25,9 +25,49 @@ const cloudMirrorSyncSchema = z.object({
     }).optional().default({})
 });
 
+const cloudMirrorConfigSchema = z.object({
+    body: z.object({
+        enabled: z.boolean().optional(),
+        mirrorPath: z.string().max(600).optional().nullable(),
+        autoSync: z.boolean().optional()
+    }).passthrough().optional().default({})
+});
+
+const cloudMirrorBrowseSchema = z.object({
+    body: z.object({
+        initialDir: z.string().max(600).optional().nullable()
+    }).passthrough().optional().default({})
+});
+
+const uploadBackupSchema = z.object({
+    body: z.object({}).passthrough().optional()
+});
+
+const generateBackupSchema = z.object({
+    body: z.object({
+        encrypt: z.boolean().optional(),
+        password: z.string().max(256).optional().nullable(),
+        label: z.string().max(128).optional().nullable()
+    }).passthrough().optional()
+});
+
+const restoreFilenameSchema = z.object({
+    params: z.object({
+        filename: z.string().trim().min(1).max(255)
+    }),
+    body: z.object({
+        password: z.string().max(256).optional().nullable()
+    }).passthrough().optional()
+});
+
 module.exports = {
     exploreBackupSchema,
     encryptBackupSchema,
     restorePathSchema,
-    cloudMirrorSyncSchema
+    cloudMirrorSyncSchema,
+    cloudMirrorConfigSchema,
+    cloudMirrorBrowseSchema,
+    uploadBackupSchema,
+    generateBackupSchema,
+    restoreFilenameSchema
 };

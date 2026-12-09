@@ -12,13 +12,15 @@ const {
     stressTriggerSchema,
     updaterConfigSchema,
     updaterTriggerSchema,
-    maintenanceRunSchema
+    maintenanceRunSchema,
+    emptySystemBodySchema,
+    testOwnerAlertSchema
 } = require('../schemas/systemSchema');
 
 /**
  * POST /system/restart-service - Graceful exit so Windows/Service relaunches with latest code
  */
-router.post('/restart-service', requirePermission('canManageSettings'), (req, res) => {
+router.post('/restart-service', requirePermission('canManageSettings'), validate(emptySystemBodySchema), (req, res) => {
     res.json({ success: true, message: 'Reiniciando proceso backend...' });
     setTimeout(() => {
         process.exit(0);
@@ -227,7 +229,7 @@ router.get('/telemetry', requirePermission('canManageSettings'), async (req, res
 /**
  * POST /system/purge-cache - Enterprise Cache Invalidation & Memory Optimization
  */
-router.post('/purge-cache', requirePermission('canManageSettings'), async (req, res) => {
+router.post('/purge-cache', requirePermission('canManageSettings'), validate(emptySystemBodySchema), async (req, res) => {
     try {
         const memBefore = process.memoryUsage().heapUsed;
         const { invalidateUserAuthCache } = require('../middleware/auth');
@@ -255,7 +257,7 @@ router.post('/purge-cache', requirePermission('canManageSettings'), async (req, 
 /**
  * POST /system/test-owner-alert - Test owner WhatsApp & Telegram notification
  */
-router.post('/test-owner-alert', requirePermission('canManageSettings'), async (req, res) => {
+router.post('/test-owner-alert', requirePermission('canManageSettings'), validate(testOwnerAlertSchema), async (req, res) => {
     try {
         const companyId = (!req.user?.companyId || req.user?.companyId === 'default' || req.user?.companyId === 'admin') ? '2' : req.user.companyId;
         const OwnerNotificationService = require('../services/OwnerNotificationService');

@@ -5,6 +5,13 @@ const path = require('path');
 const fs = require('fs');
 const { ServiceOrder, Sale, SaleItem } = require('../database/models');
 const { requirePermission } = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const {
+    createServiceOrderSchema,
+    updateServiceStatusSchema,
+    addServicePaymentSchema,
+    finalizeServiceOrderSchema
+} = require('../schemas/serviceOrderSchema');
 
 router.use(requirePermission('canAccessPOS'));
 
@@ -89,7 +96,7 @@ router.get('/', async (req, res) => {
  * POST /api/services
  * Create a new service order with optional photos
  */
-router.post('/', upload.array('evidencia', 4), async (req, res) => {
+router.post('/', upload.array('evidencia', 4), validate(createServiceOrderSchema), async (req, res) => {
   try {
     let orderData;
     try {
@@ -123,7 +130,7 @@ router.post('/', upload.array('evidencia', 4), async (req, res) => {
  * PATCH /api/services/:id/status
  * Update order status
  */
-router.patch('/:id/status', async (req, res) => {
+router.patch('/:id/status', validate(updateServiceStatusSchema), async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
@@ -149,7 +156,7 @@ router.patch('/:id/status', async (req, res) => {
  * POST /api/services/:id/payments
  * Register a payment for a service order
  */
-router.post('/:id/payments', async (req, res) => {
+router.post('/:id/payments', validate(addServicePaymentSchema), async (req, res) => {
   try {
     const { id } = req.params;
     const { amount } = req.body;
@@ -177,7 +184,7 @@ router.post('/:id/payments', async (req, res) => {
  * POST /api/services/:id/finalize
  * Finalize a service order with ACID transactions and mirroring
  */
-router.post('/:id/finalize', async (req, res) => {
+router.post('/:id/finalize', validate(finalizeServiceOrderSchema), async (req, res) => {
   const { sequelize } = require('../database/connection');
   const t = await sequelize.transaction();
 

@@ -8,7 +8,8 @@ const validate = require('../middleware/validate');
 const {
     createBranchSchema,
     updateBranchSchema,
-    switchBranchSchema
+    switchBranchSchema,
+    branchIdActionSchema
 } = require('../schemas/branchesSchema');
 
 // Fetch all branches enriched with operational stats
@@ -179,7 +180,7 @@ router.put('/:id', isAdmin, validate(updateBranchSchema), async (req, res) => {
 });
 
 // Toggle Branch Active/Inactive Status
-router.patch('/:id/toggle-status', isAdmin, async (req, res) => {
+router.patch('/:id/toggle-status', isAdmin, validate(branchIdActionSchema), async (req, res) => {
     try {
         const { id } = req.params;
         const compId = req.user.companyId || '2';
@@ -200,7 +201,7 @@ router.patch('/:id/toggle-status', isAdmin, async (req, res) => {
 });
 
 // Set branch as Main (Matriz)
-router.patch('/:id/set-main', isAdmin, async (req, res) => {
+router.patch('/:id/set-main', isAdmin, validate(branchIdActionSchema), async (req, res) => {
     try {
         const { id } = req.params;
         const compId = req.user.companyId || '2';

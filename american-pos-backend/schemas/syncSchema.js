@@ -27,8 +27,13 @@ const offlineSalesSyncSchema = z.object({
     ])
 });
 
+const cloudFullSyncSchema = z.object({
+    body: z.object({}).passthrough().optional()
+});
+
 module.exports = {
     cloudConfigPutSchema,
     cloudConfigTestSchema,
-    offlineSalesSyncSchema
+    offlineSalesSyncSchema,
+    cloudFullSyncSchema
 };

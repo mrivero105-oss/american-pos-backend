@@ -5,7 +5,7 @@ const quarantineActionSchema = z.object({
         id: z.string().trim().min(1).max(128)
     }),
     body: z.object({
-        action: z.enum(['approve', 'retry', 'reject', 'discard', 'resolve', 'delete']),
+        action: z.enum(['reprocess', 'force_approve', 'approve', 'retry', 'reject', 'discard', 'resolve', 'delete']),
         supervisorPin: z.string().max(64).optional().nullable(),
         auditNote: z.string().max(1000).optional().nullable()
     }).passthrough()
@@ -37,10 +37,27 @@ const maintenanceRunSchema = z.object({
     }).passthrough().optional()
 });
 
+const emptySystemBodySchema = z.object({
+    body: z.object({}).passthrough().optional()
+});
+
+const testOwnerAlertSchema = z.object({
+    body: z.object({
+        ownerPhone: z.string().max(40).optional().nullable(),
+        ownerWhatsappPhone: z.string().max(40).optional().nullable(),
+        telegramBotToken: z.string().max(256).optional().nullable(),
+        ownerTelegramBotToken: z.string().max(256).optional().nullable(),
+        telegramChatId: z.union([z.string().max(64), z.number()]).optional().nullable(),
+        ownerTelegramChatId: z.union([z.string().max(64), z.number()]).optional().nullable()
+    }).passthrough().optional()
+});
+
 module.exports = {
     quarantineActionSchema,
     stressTriggerSchema,
     updaterConfigSchema,
     updaterTriggerSchema,
-    maintenanceRunSchema
+    maintenanceRunSchema,
+    emptySystemBodySchema,
+    testOwnerAlertSchema
 };

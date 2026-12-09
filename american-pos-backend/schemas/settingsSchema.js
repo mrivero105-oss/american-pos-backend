@@ -76,6 +76,75 @@ const dbConfigSchema = z.object({
     })
 });
 
+const bcvSyncSchema = z.object({
+    body: z.object({}).passthrough().optional()
+});
+
+const businessSettingsSchema = z.object({
+    body: z.object({}).passthrough()
+});
+
+const emailTestSchema = z.object({
+    body: z.object({
+        user: z.string().trim().min(1, 'Usuario de correo requerido').max(200),
+        pass: z.string().min(1, 'Contraseña de aplicación requerida').max(256)
+    }).passthrough()
+});
+
+const testNetworkPrinterSchema = z.object({
+    body: z.object({
+        host: z.string().trim().min(1, 'IP de impresora requerida').max(255),
+        port: z.coerce.number().int().min(1).max(65535).optional()
+    }).passthrough()
+});
+
+const testClusterPrintersSchema = z.object({
+    body: z.object({
+        networkHost: z.string().trim().max(255).optional().nullable(),
+        networkPort: z.coerce.number().int().min(1).max(65535).optional()
+    }).passthrough().optional()
+});
+
+const printNetworkRawSchema = z.object({
+    body: z.object({
+        ip: z.string().trim().max(255).optional().nullable(),
+        host: z.string().trim().max(255).optional().nullable(),
+        port: z.coerce.number().int().min(1).max(65535).optional(),
+        dataBase64: z.string().max(1_500_000).optional().nullable(),
+        content: z.string().max(500_000).optional().nullable()
+    }).passthrough()
+});
+
+const openDrawerSchema = z.object({
+    body: z.object({
+        printerName: z.string().max(200).optional().nullable(),
+        sequence: z.union([z.string().max(128), z.array(z.number().int().min(0).max(255)).max(32)]).optional().nullable(),
+        supervisorApprovalId: z.string().max(128).optional().nullable(),
+        autoPrint: z.boolean().optional()
+    }).passthrough().optional()
+});
+
+const scaleCommandSchema = z.object({
+    body: z.object({
+        port: z.string().trim().max(32).optional()
+    }).passthrough().optional()
+});
+
+const mobileRemoteUrlSchema = z.object({
+    body: z.object({
+        funnelUrl: z.string().max(512).optional().nullable(),
+        url: z.string().max(512).optional().nullable()
+    }).passthrough()
+});
+
+const customerDisplaySchema = z.object({
+    body: z.object({}).passthrough()
+});
+
+const customerDisplayUploadSchema = z.object({
+    body: z.object({}).passthrough().optional()
+});
+
 module.exports = {
     positiveRateSchema,
     taxesSchema,
@@ -85,5 +154,16 @@ module.exports = {
     autoLaunchSchema,
     printRawSchema,
     networkPrinterSchema,
-    dbConfigSchema
+    dbConfigSchema,
+    bcvSyncSchema,
+    businessSettingsSchema,
+    emailTestSchema,
+    testNetworkPrinterSchema,
+    testClusterPrintersSchema,
+    printNetworkRawSchema,
+    openDrawerSchema,
+    scaleCommandSchema,
+    mobileRemoteUrlSchema,
+    customerDisplaySchema,
+    customerDisplayUploadSchema
 };

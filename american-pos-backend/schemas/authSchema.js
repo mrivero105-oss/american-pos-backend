@@ -62,11 +62,42 @@ const initialSetupSchema = z.object({
     })
 });
 
+const logoutSchema = z.object({
+    body: z.object({}).passthrough().optional()
+});
+
+const biometricChallengeSchema = z.object({
+    body: z.object({
+        userId: z.union([z.string().max(128), z.number()]).optional().nullable(),
+        username: z.string().max(160).optional().nullable()
+    }).passthrough().optional()
+});
+
+const biometricRegisterSchema = z.object({
+    body: z.object({
+        publicKeySpki: z.string().max(4096).optional().nullable(),
+        deviceName: z.string().max(200).optional().nullable()
+    }).passthrough().optional()
+});
+
+const biometricLoginSchema = z.object({
+    body: z.object({
+        userId: z.union([z.string().max(128), z.number()]).optional().nullable(),
+        username: z.string().max(160).optional().nullable(),
+        challengeId: z.string().max(128).optional().nullable(),
+        signature: z.string().max(1024).optional().nullable()
+    }).passthrough()
+});
+
 module.exports = {
     loginSchema,
     quickUnlockSchema,
     supervisorAuthorizeSchema,
     changePinSchema,
     setQuickPinSchema,
-    initialSetupSchema
+    initialSetupSchema,
+    logoutSchema,
+    biometricChallengeSchema,
+    biometricRegisterSchema,
+    biometricLoginSchema
 };

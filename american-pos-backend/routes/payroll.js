@@ -8,7 +8,8 @@ const validate = require('../middleware/validate');
 const {
     createEmployeeSchema,
     updateEmployeeSchema,
-    createPeriodSchema
+    createPeriodSchema,
+    periodActionParamSchema
 } = require('../schemas/payrollSchema');
 
 router.use(requirePermission('canManagePayroll'));
@@ -128,7 +129,7 @@ router.post('/periods', validate(createPeriodSchema), async (req, res) => {
 });
 
 // Calcular nómina de un período
-router.post('/periods/:id/calculate', async (req, res) => {
+router.post('/periods/:id/calculate', validate(periodActionParamSchema), async (req, res) => {
     try {
         const { id } = req.params;
         const result = await PayrollService.calculatePeriod(id);
@@ -139,7 +140,7 @@ router.post('/periods/:id/calculate', async (req, res) => {
 });
 
 // Cerrar y desembolsar período
-router.post('/periods/:id/close', async (req, res) => {
+router.post('/periods/:id/close', validate(periodActionParamSchema), async (req, res) => {
     try {
         const { id } = req.params;
         const userId = req.user?.id || 'admin';

@@ -5,6 +5,8 @@ const { generateRobustId } = require('../utils/helpers');
 const { requirePermission } = require('../middleware/auth');
 const { idempotencyMiddleware } = require('../middleware/idempotency');
 const { isSupervisorOrAboveRole } = require('../constants/roles');
+const validate = require('../middleware/validate');
+const { createQuotationSchema, updateQuotationSchema } = require('../schemas/miscRoutesSchema');
 
 async function sanitizeCustomerId(customerId, companyId, customerName) {
     if (customerId && customerId !== '') {
@@ -85,7 +87,7 @@ router.get('/:id', async (req, res) => {
 });
 
 // POST Create Quotation
-router.post('/', requirePermission(['canAccessPOS', 'canManageQuotations']), idempotencyMiddleware, async (req, res) => {
+router.post('/', requirePermission(['canAccessPOS', 'canManageQuotations']), validate(createQuotationSchema), idempotencyMiddleware, async (req, res) => {
     try {
         const safeFields = pickQuotationFields(req.body || {});
         const customerId = await sanitizeCustomerId(safeFields.customerId, req.user.companyId, safeFields.customerName);
@@ -107,7 +109,7 @@ router.post('/', requirePermission(['canAccessPOS', 'canManageQuotations']), ide
 });
 
 // PUT Update Quotation
-router.put('/:id', requirePermission(['canAccessPOS', 'canManageQuotations']), async (req, res) => {
+router.put('/:id', requirePermission(['canAccessPOS', 'canManageQuotations']), validate(updateQuotationSchema), async (req, res) => {
     try {
         const updateData = pickQuotationFields(req.body || {});
         if (updateData.customerId !== undefined) {

@@ -20,7 +20,12 @@ const {
     receivePurchaseOrderSchema,
     cancelPurchaseOrderSchema,
     payPurchaseOrderSchema,
-    updatePaymentStatusSchema
+    updatePaymentStatusSchema,
+    scanInvoicePurchaseSchema,
+    uploadInvoicePurchaseSchema,
+    reconcileInvoicePurchaseSchema,
+    attachInvoicePurchaseSchema,
+    sendPurchaseWhatsappSchema
 } = require('../schemas/purchaseOrderSchema');
 
 router.use(requirePermission(['canManagePurchases', 'canManageSuppliers']));
@@ -373,7 +378,7 @@ async function processOrderReception(orderId, userId, activeBranchId, t, company
 /**
  * POST /scan-invoice - Escanea directamente la factura física desde la impresora/escáner y la guarda permanentemente
  */
-router.post('/scan-invoice', verifyToken, async (req, res) => {
+router.post('/scan-invoice', verifyToken, validate(scanInvoicePurchaseSchema), async (req, res) => {
     const { deviceId, dpi, colorMode, supplierId } = req.body || {};
 
     let scannedFilePath = null;
@@ -436,7 +441,7 @@ router.post('/scan-invoice', verifyToken, async (req, res) => {
 /**
  * POST /upload-invoice - Carga una factura física (PDF o Imagen) y la guarda permanentemente
  */
-router.post('/upload-invoice', verifyToken, invoiceUpload.single('file'), async (req, res) => {
+router.post('/upload-invoice', verifyToken, invoiceUpload.single('file'), validate(uploadInvoicePurchaseSchema), async (req, res) => {
     try {
         if (!req.file) {
             return res.status(400).json({ error: 'No se subió ningún archivo de factura' });
@@ -497,7 +502,7 @@ router.post('/upload-invoice', verifyToken, invoiceUpload.single('file'), async 
  * POST /reconcile-invoice - Procesa una factura escaneada/adjuntada con IA Multimodal
  * y reconcilia automáticamente las cantidades recibidas, costos con/sin IVA, tasa BCV y desmarca lo no llegado.
  */
-router.post('/reconcile-invoice', verifyToken, invoiceUpload.single('file'), async (req, res) => {
+router.post('/reconcile-invoice', verifyToken, invoiceUpload.single('file'), validate(reconcileInvoicePurchaseSchema), async (req, res) => {
     let tempPath = req.file ? req.file.path : null;
     try {
         let buffer = null;
@@ -551,7 +556,7 @@ router.post('/reconcile-invoice', verifyToken, invoiceUpload.single('file'), asy
 /**
  * POST /:id/attach-invoice - Adjunta o actualiza la factura digital de una orden existente
  */
-router.post('/:id/attach-invoice', verifyToken, invoiceUpload.single('file'), async (req, res) => {
+router.post('/:id/attach-invoice', verifyToken, invoiceUpload.single('file'), validate(attachInvoicePurchaseSchema), async (req, res) => {
     try {
         const order = await PurchaseOrder.findOne({
             where: { id: req.params.id, companyId: req.user.companyId }
@@ -810,7 +815,7 @@ router.put('/:id/payment-status', verifyToken, validate(updatePaymentStatusSchem
 /**
  * POST /:id/send-whatsapp - Envía la orden de compra existente directamente al WhatsApp del proveedor
  */
-router.post('/:id/send-whatsapp', verifyToken, async (req, res) => {
+router.post('/:id/send-whatsapp', verifyToken, validate(sendPurchaseWhatsappSchema), async (req, res) => {
     try {
         const order = await PurchaseOrder.findOne({
             where: { id: req.params.id, companyId: req.user.companyId }

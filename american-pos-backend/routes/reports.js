@@ -3,6 +3,8 @@ const router = express.Router();
 const reportService = require('../services/ReportService');
 const productService = require('../services/ProductService');
 const { isAdmin, requirePermission } = require('../middleware/auth');
+const validate = require('../middleware/validate');
+const { pgAnalyticsRefreshSchema } = require('../schemas/miscRoutesSchema');
 
 // GET /audit-logs
 router.get('/audit-logs', requirePermission('canAccessAudit'), async (req, res) => {
@@ -327,7 +329,7 @@ router.get('/pg-analytics/payment-breakdown', requirePermission('canViewReports'
 });
 
 // POST /reports/pg-analytics/refresh - Refresco concurrente sin bloqueos
-router.post('/pg-analytics/refresh', requirePermission('canManageSettings'), async (req, res) => {
+router.post('/pg-analytics/refresh', requirePermission('canManageSettings'), validate(pgAnalyticsRefreshSchema), async (req, res) => {
     try {
         const result = await PostgresAnalyticsService.refreshViews();
         res.json(result);
