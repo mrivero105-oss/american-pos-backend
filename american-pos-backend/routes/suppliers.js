@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId, resolveCompanyId } = require('../utils/tenantScope');
 const supplierService = require('../services/SupplierService');
 const multer = require('multer');
 const path = require('path');
@@ -129,7 +130,7 @@ const upload = multer({
  */
 router.get('/public-list', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const suppliers = await Supplier.findAll({
             where: { isActive: true, companyId },
             attributes: [
@@ -342,7 +343,7 @@ router.post('/download-logo', validate(downloadSupplierLogoSchema), async (req, 
 
         // Persistir en base de datos (aislado estrictamente a la empresa del usuario)
         if (supplierId) {
-            const finalCompanyId = String(req.user?.companyId || 'default');
+            const finalCompanyId = resolveRequestCompanyId(req);
             const companyCondition = (finalCompanyId === '2' || finalCompanyId === 'default')
                 ? { [Op.or]: [{ companyId: '2' }, { companyId: 'default' }] }
                 : { companyId: finalCompanyId };
@@ -373,7 +374,7 @@ router.post('/download-logo', validate(downloadSupplierLogoSchema), async (req, 
 // GET / - List all suppliers
 router.get('/', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const role = req.user?.role || 'admin';
         const suppliers = await supplierService.getAllSuppliers(companyId, role);
         res.json(suppliers || []);
@@ -386,7 +387,7 @@ router.get('/', async (req, res) => {
 // GET /export - Export suppliers (data only)
 router.get('/export', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const role = req.user?.role || 'admin';
         const suppliers = await supplierService.getAllSuppliers(companyId, role);
         // Exclude internal IDs for cleaner export
@@ -537,7 +538,7 @@ const aiService = require('../services/AIService');
 router.post('/analyze-invoice-data', invoiceUpload.single('file'), validate(analyzeSupplierInvoiceSchema), async (req, res) => {
     try {
         const user = req.user || { id: 'admin', companyId: 'default' };
-        const companyId = user.companyId || 'default';
+        const companyId = resolveCompanyId(user.companyId);
         const { invoiceUrl } = req.body;
 
         let buffer = null;
@@ -620,7 +621,7 @@ router.post('/analyze-invoice-data', invoiceUpload.single('file'), validate(anal
 router.post('/invoices', invoiceUpload.single('file'), validate(supplierInvoiceSchema), async (req, res) => {
     try {
         const user = req.user || { id: 'admin', companyId: 'default' };
-        const companyId = user.companyId || 'default';
+        const companyId = resolveCompanyId(user.companyId);
         const {
             supplierId,
             referenceNumber,
@@ -734,7 +735,7 @@ router.post('/invoices', invoiceUpload.single('file'), validate(supplierInvoiceS
 // GET /:id/credit-history - Supplier credit movements
 router.get('/:id/credit-history', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { SupplierCreditHistory, PurchaseOrder } = require('../database/models');
         const supplier = await supplierService.getSupplierById(req.params.id, companyId);
         if (!supplier) return res.status(404).json({ error: 'Proveedor no encontrado' });
@@ -826,7 +827,7 @@ router.post('/:id/payment', validate(supplierPaymentSchema), async (req, res) =>
 // POST /:id/products - Synchronize products list
 router.post('/:id/products', validate(supplierProductsSyncSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         await supplierService.syncProducts(companyId, req.params.id, req.body.productIds);
         res.json({ success: true, message: 'Productos sincronizados exitosamente' });
     } catch (error) {
@@ -838,7 +839,7 @@ router.post('/:id/products', validate(supplierProductsSyncSchema), async (req, r
 // GET /invoices/history - Listado completo de facturas de proveedores (Pendientes y Canceladas/Pagadas)
 router.get('/invoices/history', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { Supplier, SupplierCreditHistory, PurchaseOrder } = require('../database/models');
 
         const charges = await SupplierCreditHistory.findAll({
@@ -984,7 +985,7 @@ router.get('/invoices/history', async (req, res) => {
 // POST /suppliers/import - Importación masiva de proveedores
 router.post('/import', requirePermission('canManageSuppliers'), validate(bulkImportSuppliersSchema), async (req, res) => {
     try {
-        const companyId = req.user.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const suppliersList = Array.isArray(req.body?.suppliers)
             ? req.body.suppliers
             : (Array.isArray(req.body) ? req.body : []);

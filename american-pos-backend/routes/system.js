@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const fs = require('fs');
 const path = require('path');
 const { sequelize } = require('../database/connection');
@@ -32,7 +33,7 @@ router.post('/restart-service', requirePermission('canManageSettings'), validate
  */
 router.get('/health', requirePermission('canManageSettings'), async (req, res) => {
     try {
-        const companyId = String(req.user?.companyId || '1');
+        const companyId = resolveRequestCompanyId(req);
         const mem = process.memoryUsage();
         const activeDialect = sequelize ? sequelize.getDialect() : 'unknown';
 
@@ -303,7 +304,7 @@ router.post('/test-owner-alert', requirePermission('canManageSettings'), validat
  */
 router.get('/quarantine', isAdmin, async (req, res) => {
     try {
-        const companyId = String(req.user.companyId || '1');
+        const companyId = resolveRequestCompanyId(req);
         const limit = parseInt(req.query.limit) || 50;
         const page = parseInt(req.query.page) || 1;
         const offset = (page - 1) * limit;
@@ -358,7 +359,7 @@ router.get('/quarantine', isAdmin, async (req, res) => {
  */
 router.post('/quarantine/:id/action', isAdmin, validate(quarantineActionSchema), async (req, res) => {
     try {
-        const companyId = String(req.user.companyId || '1');
+        const companyId = resolveRequestCompanyId(req);
         const { id } = req.params;
         const { action, supervisorPin, auditNote } = req.body;
 

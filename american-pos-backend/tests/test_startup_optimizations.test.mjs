@@ -73,6 +73,7 @@ test('Startup 4 — SupabaseSyncService consolida mutaciones duplicadas en el lo
     const origUrl = SupabaseSyncService.supabaseUrl;
     const origKey = SupabaseSyncService.serviceKey;
     const origIsoCheck = SupabaseSyncService._isRealCloudTargetInIsolatedEnv;
+    const origEnsureOwnership = SupabaseSyncService._ensureOwnershipForSync;
     const origPost = axios.post;
 
     const sentPayloads = [];
@@ -91,9 +92,10 @@ test('Startup 4 — SupabaseSyncService consolida mutaciones duplicadas en el lo
             await SyncOutbox.update({ status: 'TEST_PAUSED' }, { where: { id: { [Op.in]: pausedOutboxIds } } });
         }
 
-        SupabaseSyncService.supabaseUrl = 'http://mock.supabase.local';
+        SupabaseSyncService.supabaseUrl = 'https://mock-startup.supabase.co';
         SupabaseSyncService.serviceKey = 'mock-key';
         SupabaseSyncService._isRealCloudTargetInIsolatedEnv = () => false;
+        SupabaseSyncService._ensureOwnershipForSync = async () => true;
         axios.post = async (url, body) => {
             sentPayloads.push({ url, body });
             return { status: 201, data: [] };
@@ -121,6 +123,7 @@ test('Startup 4 — SupabaseSyncService consolida mutaciones duplicadas en el lo
         SupabaseSyncService.supabaseUrl = origUrl;
         SupabaseSyncService.serviceKey = origKey;
         SupabaseSyncService._isRealCloudTargetInIsolatedEnv = origIsoCheck;
+        SupabaseSyncService._ensureOwnershipForSync = origEnsureOwnership;
         await SyncOutbox.destroy({ where: { entity_id: prodId } }).catch(() => {});
         if (pausedOutboxIds.length > 0) {
             await SyncOutbox.update({ status: 'PENDING' }, { where: { id: pausedOutboxIds, status: 'TEST_PAUSED' } }).catch(() => {});

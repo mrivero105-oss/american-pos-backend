@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const PromotionService = require('../services/PromotionService');
 const { requirePermission } = require('../middleware/auth');
 const validate = require('../middleware/validate');
@@ -10,7 +11,7 @@ const { evaluatePromotionsSchema, createPromotionSchema, updatePromotionSchema }
  */
 router.get('/', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const promotions = await PromotionService.getAllPromotions(companyId);
         res.json({ success: true, promotions });
     } catch (err) {
@@ -24,7 +25,7 @@ router.get('/', async (req, res) => {
  */
 router.get('/active', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const activePromotions = await PromotionService.getActivePromotions(companyId);
         res.json({ success: true, promotions: activePromotions });
     } catch (err) {
@@ -38,7 +39,7 @@ router.get('/active', async (req, res) => {
  */
 router.post('/evaluate', validate(evaluatePromotionsSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { items, paymentMethod } = req.body || {};
         const evaluation = await PromotionService.evaluateCart(items || [], companyId, paymentMethod);
         res.json({ success: true, ...evaluation });
@@ -53,7 +54,7 @@ router.post('/evaluate', validate(evaluatePromotionsSchema), async (req, res) =>
  */
 router.post('/', requirePermission('canManagePromotions'), validate(createPromotionSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const promo = await PromotionService.createPromotion(req.body, companyId);
         
         // Emitir cambio vía sockets si está disponible
@@ -72,7 +73,7 @@ router.post('/', requirePermission('canManagePromotions'), validate(createPromot
  */
 router.put('/:id', requirePermission('canManagePromotions'), validate(updatePromotionSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const promo = await PromotionService.updatePromotion(req.params.id, req.body, companyId);
         
         const io = req.app.get('io');
@@ -90,7 +91,7 @@ router.put('/:id', requirePermission('canManagePromotions'), validate(updateProm
  */
 router.delete('/:id', requirePermission('canManagePromotions'), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const result = await PromotionService.deletePromotion(req.params.id, companyId);
         
         const io = req.app.get('io');

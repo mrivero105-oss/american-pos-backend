@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const CollectionIntelligenceService = require('../services/CollectionIntelligenceService');
 const { requirePermission } = require('../middleware/auth');
 const { SupervisorApproval } = require('../database/models');
@@ -15,7 +16,7 @@ const ALLOWED_UNLOCK_APPROVAL_ACTIONS = new Set(['CREDIT_LIMIT_OVERRIDE', 'CREDI
 // Perfil de crédito y semáforo para el POS (accesible a cualquier cajero autenticado)
 router.get('/customer-profile/:customerId', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { customerId } = req.params;
         const profile = await CollectionIntelligenceService.getCustomerCreditProfile(customerId, companyId);
         res.json({ success: true, ok: true, profile });
@@ -29,7 +30,7 @@ router.get('/customer-profile/:customerId', async (req, res) => {
 // o mediante aprobación criptográfica única de supervisor (supervisorApprovalId) desde caja.
 router.post('/toggle-block/:customerId', validate(toggleBlockSchema), async (req, res) => {
     try {
-        const companyId = String(req.user?.companyId || 'default');
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.id || null;
         const userRole = String(req.user?.role || '').toLowerCase();
         const hasDirectPermission = ALLOWED_CREDIT_UNLOCK_ROLES.has(userRole)
@@ -103,7 +104,7 @@ router.use(requirePermission('canAccessCollections'));
 // Matriz de Antigüedad de Saldos (Aging Analysis)
 router.get('/aging', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const includeZero = req.query.includeZero === 'true' || req.query.includeZero === '1';
         const data = await CollectionIntelligenceService.getAgingAnalysis(companyId, includeZero);
         res.json({ success: true, ok: true, ...data });
@@ -115,7 +116,7 @@ router.get('/aging', async (req, res) => {
 // Generar mensaje personalizado de WhatsApp
 router.get('/whatsapp-message/:customerId', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { customerId } = req.params;
         let exchangeRate = parseFloat(req.query.exchangeRate || req.query.rate);
         if (isNaN(exchangeRate) || exchangeRate <= 1) {
@@ -138,7 +139,7 @@ router.get('/whatsapp-message/:customerId', async (req, res) => {
 // Registrar gestión de cobranza o promesa de pago
 router.post('/log', validate(logCollectionActionSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.id || null;
         const log = await CollectionIntelligenceService.logAction({
             companyId,
@@ -154,7 +155,7 @@ router.post('/log', validate(logCollectionActionSchema), async (req, res) => {
 // Historial de gestiones de cobro de un cliente
 router.get('/history/:customerId', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { customerId } = req.params;
         const history = await CollectionIntelligenceService.getCustomerActionsHistory(customerId, companyId);
         res.json({ success: true, ok: true, history, logs: history });

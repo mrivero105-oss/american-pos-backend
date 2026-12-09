@@ -24,30 +24,13 @@ const safeSecretEqual = (a, b) => {
     return crypto.timingSafeEqual(digestA, digestB);
 };
 
-/**
- * Unifica el identificador canónico de empresa preservando compatibilidad con BD legada ('2' / 'default' / 'admin').
- * @param {string|null|undefined} rawCompanyId
- * @returns {string}
- */
-const normalizeCompanyId = (rawCompanyId) => {
-    if (!rawCompanyId || rawCompanyId === 'default' || rawCompanyId === 'admin') {
-        return '2';
-    }
-    return String(rawCompanyId);
-};
-
-/**
- * Construye condición Sequelize compatible con tenants legados ('2' / 'default' / null).
- * @param {string|null|undefined} companyId
- * @param {object} Op
- */
-const buildLegacyCompanyCondition = (companyId, Op) => {
-    const compId = normalizeCompanyId(companyId);
-    if (compId === '2' || compId === 'default') {
-        return { [Op.or]: ['2', 'default', null] };
-    }
-    return compId;
-};
+const {
+    DEFAULT_COMPANY_ID,
+    normalizeCompanyId,
+    resolveCompanyId,
+    resolveRequestCompanyId,
+    buildLegacyCompanyCondition
+} = require('./tenantScope');
 
 let settingsCache = null;
 
@@ -225,7 +208,10 @@ const getUserSettings = (allSettings, userId) => {
 module.exports = {
     generateRobustId,
     safeSecretEqual,
+    DEFAULT_COMPANY_ID,
     normalizeCompanyId,
+    resolveCompanyId,
+    resolveRequestCompanyId,
     buildLegacyCompanyCondition,
     readJson,
     readJsonAsync,

@@ -145,11 +145,13 @@ test('R6. SupabaseSyncService marca entidades desconocidas como FAILED en vez de
     const origKey = SupabaseSyncService.serviceKey;
     let markedFailed = false;
 
-    SupabaseSyncService.supabaseUrl = 'https://mock.supabase.local';
+    SupabaseSyncService.supabaseUrl = 'https://mock-test.supabase.co';
     SupabaseSyncService.serviceKey = 'mock-service-key';
     SupabaseSyncService.isSyncing = false;
     const origIsolCheck = SupabaseSyncService._isRealCloudTargetInIsolatedEnv;
+    const origEnsureOwnership = SupabaseSyncService._ensureOwnershipForSync;
     SupabaseSyncService._isRealCloudTargetInIsolatedEnv = () => false;
+    SupabaseSyncService._ensureOwnershipForSync = async () => true;
 
     sequelize.transaction = async () => ({
         LOCK: { UPDATE: 'UPDATE' },
@@ -176,6 +178,7 @@ test('R6. SupabaseSyncService marca entidades desconocidas como FAILED en vez de
         SupabaseSyncService.serviceKey = origKey;
         SupabaseSyncService.isSyncing = false;
         SupabaseSyncService._isRealCloudTargetInIsolatedEnv = origIsolCheck;
+        SupabaseSyncService._ensureOwnershipForSync = origEnsureOwnership;
     }
 });
 

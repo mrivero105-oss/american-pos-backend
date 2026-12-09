@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const SaleService = require('../services/SaleService');
 const { Sale, SaleItem, RegisterDraft } = require('../database/models');
 const { Op } = require('sequelize');
@@ -963,7 +964,7 @@ router.post('/', validate(saleSchema), async (req, res) => {
  */
 router.get('/reports/controlled-meds', require('../middleware/auth').requirePermission('canViewReports'), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const items = await SaleItem.findAll({
             where: {
                 companyId,
@@ -1033,7 +1034,7 @@ router.post('/remote-held-sale', validate(remoteHeldSaleSchema), async (req, res
         const requesterRole = String(req.user?.role || '').toLowerCase();
         const effectiveCompanyId = (requesterRole === 'superadmin' && payload.companyId)
             ? String(payload.companyId)
-            : String(req.user?.companyId || 'default');
+            : resolveRequestCompanyId(req);
         const enriched = {
             ...payload,
             id: saleId,

@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const biService = require('../services/ExecutiveBIService');
 const { isAdmin, requirePermission } = require('../middleware/auth');
 const validate = require('../middleware/validate');
@@ -15,7 +16,7 @@ const {
 // ==========================================
 router.get('/profit-loss', requirePermission('canViewReports'), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const pnl = await biService.getProfitAndLoss(companyId, req.query);
         res.json(pnl);
     } catch (error) {
@@ -29,7 +30,7 @@ router.get('/profit-loss', requirePermission('canViewReports'), async (req, res)
 // ==========================================
 router.get('/periods', requirePermission('canViewReports'), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const periods = await biService.getAccountingPeriods(companyId, req.query.year);
         res.json(periods);
     } catch (error) {
@@ -40,7 +41,7 @@ router.get('/periods', requirePermission('canViewReports'), async (req, res) => 
 
 router.post('/periods/close', isAdmin, validate(closePeriodSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.username || req.user?.id || 'admin';
         const { year, month, notes } = req.body;
         if (!year || !month) return res.status(400).json({ error: 'Año y mes son requeridos' });
@@ -55,7 +56,7 @@ router.post('/periods/close', isAdmin, validate(closePeriodSchema), async (req, 
 
 router.post('/periods/reopen', isAdmin, validate(reopenPeriodSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.username || req.user?.id || 'supervisor';
         const { year, month, reason } = req.body;
         if (!year || !month) return res.status(400).json({ error: 'Año y mes son requeridos' });
@@ -70,7 +71,7 @@ router.post('/periods/reopen', isAdmin, validate(reopenPeriodSchema), async (req
 
 router.get('/check-date-lock', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const isLocked = await biService.isDateInClosedPeriod(companyId, req.query.date);
         res.json({ isLocked });
     } catch (error) {
@@ -83,7 +84,7 @@ router.get('/check-date-lock', async (req, res) => {
 // ==========================================
 router.get('/commissions', requirePermission('canViewReports'), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const commissions = await biService.getSellerCommissions(companyId, req.query.year, req.query.month);
         res.json(commissions);
     } catch (error) {
@@ -94,7 +95,7 @@ router.get('/commissions', requirePermission('canViewReports'), async (req, res)
 
 router.post('/commissions/rate', isAdmin, validate(setCommissionRateSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { userId, year, month, rate, notes } = req.body;
         if (!userId || !year || !month) return res.status(400).json({ error: 'Parámetros incompletos' });
 
@@ -108,7 +109,7 @@ router.post('/commissions/rate', isAdmin, validate(setCommissionRateSchema), asy
 
 router.post('/commissions/:id/settle', isAdmin, validate(settleCommissionSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const result = await biService.settleCommission(req.params.id, companyId, req.body.notes);
         res.json({ success: true, message: 'Comisión liquidada y marcada como pagada', commission: result });
     } catch (error) {

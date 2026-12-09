@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const FixedAssetService = require('../services/FixedAssetService');
 const { verifyToken, isAdmin, requirePermission } = require('../middleware/auth');
 const validate = require('../middleware/validate');
@@ -14,7 +15,7 @@ router.use(requirePermission('canManageAssets'));
 // Listar activos fijos
 router.get('/', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const assets = await FixedAssetService.getAssets(companyId);
         res.json({ success: true, assets });
     } catch (err) {
@@ -25,7 +26,7 @@ router.get('/', async (req, res) => {
 // Registrar nuevo activo
 router.post('/', validate(registerAssetSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const asset = await FixedAssetService.registerAsset({
             companyId,
             ...req.body
@@ -39,7 +40,7 @@ router.post('/', validate(registerAssetSchema), async (req, res) => {
 // Ejecutar corrida mensual de depreciación
 router.post('/depreciate', isAdmin, validate(depreciateAssetsSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.id || null;
         const { period } = req.body;
         const result = await FixedAssetService.runMonthlyDepreciation(companyId, period, userId);
@@ -52,7 +53,7 @@ router.post('/depreciate', isAdmin, validate(depreciateAssetsSchema), async (req
 // Historial de depreciación de un activo
 router.get('/:id/history', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { id } = req.params;
         const history = await FixedAssetService.getAssetDepreciationHistory(id, companyId);
         res.json({ success: true, history });

@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveCompanyId } = require('../utils/tenantScope');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -96,7 +97,7 @@ async function processOrderReception(orderId, userId, activeBranchId, t, company
     }
 
     const isAlreadyReceived = order.status === 'received';
-    const finalCompanyId = order.companyId || companyId || 'default';
+    const finalCompanyId = resolveCompanyId(order.companyId || companyId);
     const originalItems = typeof order.items === 'string' ? JSON.parse(order.items || '[]') : (order.items || []);
     
     // Si viene una lista detallada de recepción enviada por el usuario desde el modal

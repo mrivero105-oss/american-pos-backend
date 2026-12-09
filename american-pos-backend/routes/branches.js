@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const { Branch, User, BranchStock, Product, Sale, CashShift } = require('../database/models');
 const { isAdmin, invalidateUserAuthCache } = require('../middleware/auth');
 const { generateRobustId } = require('../utils/helpers');
@@ -92,7 +93,7 @@ router.get('/', async (req, res) => {
 // Create new branch
 router.post('/', isAdmin, validate(createBranchSchema), async (req, res) => {
     try {
-        const companyId = req.user.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { isMain, name, address, phone, email, code, type, managerName, color, invoicePrefix, isActive } = req.body;
 
         // If marked as main, unset any other main branch

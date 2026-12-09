@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const AccountingEngineService = require('../services/AccountingEngineService');
 const { AccountCatalog } = require('../database/models');
 const { generateRobustId } = require('../utils/helpers');
@@ -13,7 +14,7 @@ router.use(requirePermission(['canAccessFinance', 'canManageAccounting']));
 // Obtener todas las cuentas del catálogo
 router.get('/accounts', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         let accounts = await AccountCatalog.findAll({
             where: { companyId },
             order: [['code', 'ASC']]
@@ -37,7 +38,7 @@ router.get('/accounts', async (req, res) => {
 // Sembrar o resetear PUC estándar
 router.post('/seed-catalog', validate(seedCatalogSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const result = await AccountingEngineService.seedDefaultChartOfAccounts(companyId);
         res.json(result);
     } catch (err) {
@@ -48,7 +49,7 @@ router.post('/seed-catalog', validate(seedCatalogSchema), async (req, res) => {
 // Crear nueva cuenta contable
 router.post('/accounts', validate(createAccountSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { code, name, accountType, nature, parentId, isSelectable, description } = req.body;
 
         if (!code || !name || !accountType) {
@@ -81,7 +82,7 @@ router.post('/accounts', validate(createAccountSchema), async (req, res) => {
 // Listar asientos de Diario
 router.get('/entries', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { startDate, endDate, entryType, limit, offset } = req.query;
         const result = await AccountingEngineService.getJournalEntries({
             companyId,
@@ -100,7 +101,7 @@ router.get('/entries', async (req, res) => {
 // Crear asiento contable manual
 router.post('/entries', validate(createEntrySchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.id || null;
         const { entryDate, description, currency, exchangeRate, lines } = req.body;
 
@@ -129,7 +130,7 @@ router.post('/entries', validate(createEntrySchema), async (req, res) => {
 // Libro Mayor de una cuenta
 router.get('/ledger/:accountId', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { accountId } = req.params;
         const { startDate, endDate } = req.query;
         const result = await AccountingEngineService.getGeneralLedger(accountId, { companyId, startDate, endDate });
@@ -142,7 +143,7 @@ router.get('/ledger/:accountId', async (req, res) => {
 // Balance de Comprobación
 router.get('/trial-balance', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { asOfDate } = req.query;
         const result = await AccountingEngineService.getTrialBalance({ companyId, asOfDate });
         res.json({ success: true, ...result });
@@ -154,7 +155,7 @@ router.get('/trial-balance', async (req, res) => {
 // Balance General / Situación Financiera
 router.get('/balance-sheet', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { asOfDate } = req.query;
         const result = await AccountingEngineService.getBalanceSheet({ companyId, asOfDate });
         res.json({ success: true, ...result });

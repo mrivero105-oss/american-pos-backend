@@ -80,6 +80,7 @@ test('4C. SupabaseSyncService prioriza stockQuantity y aísla fallos por fila cu
     // Probar aislamiento de fallo en processBatch
     const origServiceKey = SupabaseSyncService.serviceKey;
     const origSupabaseUrl = SupabaseSyncService.supabaseUrl;
+    const origEnsureOwnership = SupabaseSyncService._ensureOwnershipForSync;
     const origTransaction = sequelize.transaction;
     const origQuery = sequelize.query;
     const origAxiosPost = axios.post;
@@ -87,6 +88,7 @@ test('4C. SupabaseSyncService prioriza stockQuantity y aísla fallos por fila cu
     SupabaseSyncService.serviceKey = 'test-key';
     SupabaseSyncService.supabaseUrl = 'https://example.supabase.co';
     SupabaseSyncService.isSyncing = false;
+    SupabaseSyncService._ensureOwnershipForSync = async () => true;
 
     const statusUpdates = [];
     sequelize.transaction = async () => ({
@@ -138,6 +140,7 @@ test('4C. SupabaseSyncService prioriza stockQuantity y aísla fallos por fila cu
     } finally {
         SupabaseSyncService.serviceKey = origServiceKey;
         SupabaseSyncService.supabaseUrl = origSupabaseUrl;
+        SupabaseSyncService._ensureOwnershipForSync = origEnsureOwnership;
         sequelize.transaction = origTransaction;
         sequelize.query = origQuery;
         axios.post = origAxiosPost;

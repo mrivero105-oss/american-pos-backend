@@ -357,6 +357,14 @@ test('Bloque 2 (2A-2D): Hardening Criptográfico, RLS PostgreSQL, Auth/Sessions,
 
     await t.test('2B: Cifrado db-config.json, getPublicConfig sin password, validación dbName y HMAC UDP discovery', async () => {
         const plainSecretPwd = 'SuperPgSecret_2026!';
+        const cfgFilePath = DbConfigManager.getConfigFilePath();
+        const hadPrevCfg = fs.existsSync(cfgFilePath);
+        const prevCfgRaw = hadPrevCfg ? fs.readFileSync(cfgFilePath, 'utf8') : null;
+        const prevEnvDbPassword = process.env.DB_PASSWORD;
+        const prevEnvDbHost = process.env.DB_HOST;
+        const prevEnvDbPort = process.env.DB_PORT;
+        const prevEnvDbUser = process.env.DB_USER;
+        try {
         const saveRes = DbConfigManager.saveConfig({
             host: '127.0.0.1',
             port: 5432,
@@ -366,7 +374,7 @@ test('Bloque 2 (2A-2D): Hardening Criptográfico, RLS PostgreSQL, Auth/Sessions,
         });
         assert.equal(saveRes.success, true);
 
-        const rawDisk = fs.readFileSync(DbConfigManager.getConfigFilePath(), 'utf8');
+        const rawDisk = fs.readFileSync(cfgFilePath, 'utf8');
         assert.equal(rawDisk.includes(plainSecretPwd), false, 'db-config.json en disco NO puede guardar contraseña en texto claro');
         const parsedDisk = JSON.parse(rawDisk);
         assert.equal(parsedDisk.password, undefined);
@@ -380,7 +388,7 @@ test('Bloque 2 (2A-2D): Hardening Criptográfico, RLS PostgreSQL, Auth/Sessions,
         assert.equal(DbConfigManager.getConfig().password, plainSecretPwd);
 
         // Migración automática desde archivo legado en texto plano
-        fs.writeFileSync(DbConfigManager.getConfigFilePath(), JSON.stringify({
+        fs.writeFileSync(cfgFilePath, JSON.stringify({
             mode: 'server',
             dialect: 'postgres',
             host: '127.0.0.1',
@@ -391,9 +399,24 @@ test('Bloque 2 (2A-2D): Hardening Criptográfico, RLS PostgreSQL, Auth/Sessions,
         }), 'utf8');
         const loadedCfg = DbConfigManager.getConfig();
         assert.equal(loadedCfg.password, plainSecretPwd);
-        const migratedDisk = JSON.parse(fs.readFileSync(DbConfigManager.getConfigFilePath(), 'utf8'));
+        const migratedDisk = JSON.parse(fs.readFileSync(cfgFilePath, 'utf8'));
         assert.equal(migratedDisk.passwordEncrypted, true);
         assert.equal(migratedDisk.password, undefined);
+        } finally {
+            if (hadPrevCfg) {
+                fs.writeFileSync(cfgFilePath, prevCfgRaw, 'utf8');
+            } else {
+                fs.rmSync(cfgFilePath, { force: true });
+            }
+            if (prevEnvDbPassword === undefined) delete process.env.DB_PASSWORD;
+            else process.env.DB_PASSWORD = prevEnvDbPassword;
+            if (prevEnvDbHost === undefined) delete process.env.DB_HOST;
+            else process.env.DB_HOST = prevEnvDbHost;
+            if (prevEnvDbPort === undefined) delete process.env.DB_PORT;
+            else process.env.DB_PORT = prevEnvDbPort;
+            if (prevEnvDbUser === undefined) delete process.env.DB_USER;
+            else process.env.DB_USER = prevEnvDbUser;
+        }
 
         // DPAPI fail-closed en Windows producción cuando DPAPI no está disponible + lectura legacy
         const { protectString, unprotectString } = require('../utils/dpapiCrypto');

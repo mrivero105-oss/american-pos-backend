@@ -310,3 +310,184 @@ test('6. Esquemas Zod ampliados (Pasos 1-4) aceptan payloads legítimos y bloque
         body: { nominalAmountBs: -50 }
     }));
 });
+
+test('7. tenantScope unifica companyId y gate CI impide fallbacks divergentes "1" o "default" en routes/*.js', () => {
+    const {
+        DEFAULT_COMPANY_ID,
+        normalizeCompanyId,
+        resolveCompanyId,
+        resolveRequestCompanyId,
+        buildLegacyCompanyCondition,
+        isSameTenant
+    } = require('../utils/tenantScope');
+
+    assert.equal(DEFAULT_COMPANY_ID, '2');
+    assert.equal(normalizeCompanyId(undefined), '2');
+    assert.equal(normalizeCompanyId(null), '2');
+    assert.equal(normalizeCompanyId(''), '2');
+    assert.equal(normalizeCompanyId('default'), '2');
+    assert.equal(normalizeCompanyId('admin'), '2');
+    assert.equal(normalizeCompanyId('comp_abc'), 'comp_abc');
+
+    // resolveRequestCompanyId conserva tenants explícitos para RLS pero unifica vacíos/'admin' -> '2'
+    assert.equal(resolveCompanyId(undefined), '2');
+    assert.equal(resolveCompanyId('admin'), '2');
+    assert.equal(resolveCompanyId('default'), 'default');
+    assert.equal(resolveRequestCompanyId({ user: { companyId: 'comp_xyz' } }), 'comp_xyz');
+    assert.equal(resolveRequestCompanyId({ user: {} }), '2');
+    assert.equal(resolveRequestCompanyId({}), '2');
+
+    const fakeOp = { or: Symbol('or') };
+    assert.deepEqual(buildLegacyCompanyCondition('2', fakeOp)[fakeOp.or], ['2', 'default', null]);
+    assert.equal(buildLegacyCompanyCondition('comp_xyz', fakeOp), 'comp_xyz');
+
+    assert.equal(isSameTenant('2', { companyId: 'default', role: 'admin' }), true);
+    assert.equal(isSameTenant('comp_a', { companyId: 'comp_b', role: 'admin' }), false);
+    assert.equal(isSameTenant('comp_a', { companyId: 'comp_b', role: 'superadmin' }), true);
+
+    // Gate CI permanente: prohibir fallbacks companyId || '1' o || 'default' en routes/*.js
+    const routesDir = path.join(process.cwd(), 'routes');
+    const offenders = [];
+    for (const file of fs.readdirSync(routesDir).filter((f) => f.endsWith('.js')).sort()) {
+        const lines = fs.readFileSync(path.join(routesDir, file), 'utf8').split(/\r?\n/);
+        lines.forEach((line, idx) => {
+            if (/companyId\s*\|\|\s*'(1|default)'|companyId\s*\?\?\s*'(1|default)'/.test(line)) {
+                offenders.push(`${file}:${idx + 1} ${line.trim()}`);
+            }
+        });
+    }
+    assert.deepEqual(offenders, [], `Fallbacks companyId divergentes encontrados en routes/:\n${offenders.join('\n')}`);
+});
+
+function buildSyntheticZip(entries) {
+    const zlib = require('zlib');
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    for (const entry of entries) {
+        const nameBuf = Buffer.from(entry.name, 'utf8');
+        const rawData = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(String(entry.data || ''), 'utf8');
+        const method = entry.store ? 0 : 8;
+        const compData = method === 0 ? rawData : zlib.deflateRawSync(rawData, { level: 9 });
+        const declaredUncomp = entry.spoofUncompressedSize !== undefined ? entry.spoofUncompressedSize : rawData.length;
+
+        const local = Buffer.alloc(30 + nameBuf.length);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt16LE(0, 6);
+        local.writeUInt16LE(method, 8);
+        local.writeUInt32LE(0, 14); // CRC omitido para pruebas sintéticas
+        local.writeUInt32LE(compData.length, 18);
+        local.writeUInt32LE(declaredUncomp, 22);
+        local.writeUInt16LE(nameBuf.length, 26);
+        local.writeUInt16LE(0, 28);
+        nameBuf.copy(local, 30);
+
+        localParts.push(local, compData);
+
+        const central = Buffer.alloc(46 + nameBuf.length);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(0, 8);
+        central.writeUInt16LE(method, 10);
+        central.writeUInt32LE(0, 16);
+        central.writeUInt32LE(compData.length, 20);
+        central.writeUInt32LE(declaredUncomp, 24);
+        central.writeUInt16LE(nameBuf.length, 28);
+        central.writeUInt16LE(0, 30);
+        central.writeUInt16LE(0, 32);
+        central.writeUInt32LE(offset, 42);
+        nameBuf.copy(central, 46);
+        centralParts.push(central);
+
+        offset += local.length + compData.length;
+    }
+
+    const centralBuf = Buffer.concat(centralParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(centralBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    eocd.writeUInt16LE(0, 20);
+
+    return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+test('8. safeExcelReader valida XLSX legítimo y bloquea zip-bomb (real y spoofed), Zip Slip y XXE', async () => {
+    const { validateXlsxBuffer, loadWorkbookSafely, ExcelSecurityError } = require('../utils/safeExcelReader');
+    const ExcelJS = require('exceljs');
+
+    // 1. XLSX legítimo creado por ExcelJS debe pasar y leerse intacto
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Productos');
+    ws.addRow(['Nombre', 'Precio', 'Stock']);
+    ws.addRow(['Harina PAN 1Kg', 1.45, 50]);
+    const validBuf = Buffer.from(await wb.xlsx.writeBuffer());
+
+    const meta = validateXlsxBuffer(validBuf);
+    assert.equal(meta.valid, true);
+    assert.ok(meta.entriesCount > 0);
+    const loadedWb = await loadWorkbookSafely(validBuf);
+    assert.equal(loadedWb.worksheets[0].getRow(2).getCell(1).value, 'Harina PAN 1Kg');
+
+    // 2. Archivo no-ZIP rechazado
+    assert.throws(
+        () => validateXlsxBuffer(Buffer.from('NO ES UN ARCHIVO EXCEL VALIDO 1234567890')),
+        (err) => err instanceof ExcelSecurityError && err.code === 'INVALID_ZIP_SIGNATURE'
+    );
+
+    // 3. Zip Slip / Path Traversal rechazado
+    const zipSlipBuf = buildSyntheticZip([
+        { name: '[Content_Types].xml', data: '<Types/>' },
+        { name: '../../Windows/System32/evil.xml', data: '<x/>' }
+    ]);
+    assert.throws(
+        () => validateXlsxBuffer(zipSlipBuf),
+        (err) => err instanceof ExcelSecurityError && err.code === 'ZIP_PATH_TRAVERSAL'
+    );
+
+    // 4. Zip-bomb con ratio extremo (> 120x) rechazado
+    const bombBuf = buildSyntheticZip([
+        { name: '[Content_Types].xml', data: '<Types/>' },
+        { name: 'xl/worksheets/sheet1.xml', data: Buffer.alloc(1024 * 1024, 0x41) }
+    ]);
+    assert.throws(
+        () => validateXlsxBuffer(bombBuf),
+        (err) => err instanceof ExcelSecurityError && err.code === 'ZIP_BOMB_DETECTED'
+    );
+
+    // 5. Zip-bomb con cabecera uncompressedSize mentirosa (declara 100 bytes pero infla a 1 MB) cortado en C++
+    const spoofedBombBuf = buildSyntheticZip([
+        { name: '[Content_Types].xml', data: '<Types/>' },
+        { name: 'xl/worksheets/sheet1.xml', data: Buffer.alloc(1024 * 1024, 0x42), spoofUncompressedSize: 100 }
+    ]);
+    assert.throws(
+        () => validateXlsxBuffer(spoofedBombBuf, { maxTotalUncompressedBytes: 256 * 1024, maxEntryUncompressedBytes: 256 * 1024 }),
+        (err) => err instanceof ExcelSecurityError && err.code === 'ZIP_BOMB_DETECTED'
+    );
+
+    // 6. XXE / Billion Laughs DOCTYPE/ENTITY en XML embebido rechazado
+    const xxeBuf = buildSyntheticZip([
+        { name: '[Content_Types].xml', data: '<Types/>' },
+        { name: 'xl/workbook.xml', data: '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><workbook/>' }
+    ]);
+    assert.throws(
+        () => validateXlsxBuffer(xxeBuf),
+        (err) => err instanceof ExcelSecurityError && err.code === 'XXE_DISALLOWED'
+    );
+
+    // 7. ZIP sin [Content_Types].xml rechazado
+    const noContentTypesBuf = buildSyntheticZip([
+        { name: 'random.txt', data: 'hola mundo' }
+    ]);
+    assert.throws(
+        () => validateXlsxBuffer(noContentTypesBuf),
+        (err) => err instanceof ExcelSecurityError && err.code === 'INVALID_XLSX_STRUCTURE'
+    );
+});

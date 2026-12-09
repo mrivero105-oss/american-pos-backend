@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const { Message, User } = require('../database/models');
 const { Op } = require('sequelize');
 const crypto = require('crypto');
@@ -52,7 +53,7 @@ const upload = multer({
 // Obtener mensajes recientes (historial) con aislamiento estricto por empresa
 router.get('/', async (req, res) => {
     try {
-        const userCompanyId = req.user?.companyId || 'default';
+        const userCompanyId = resolveRequestCompanyId(req);
         let whereClause = { companyId: userCompanyId };
 
         // Si no es superadmin, filtramos los mensajes privados de la empresa
@@ -87,7 +88,7 @@ router.post('/', validate(createMessageSchema), async (req, res) => {
         const { content, targetRole, type, fileUrl } = req.body;
         // SEGURIDAD: El senderId proviene de la sesión verificada, impidiendo suplantación
         const senderId = req.user?.id || req.body.senderId;
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         
         if (!content || !senderId) {
             return res.status(400).json({ error: 'SenderId y Content son obligatorios' });
@@ -139,7 +140,7 @@ router.post('/upload', upload.single('file'), validate(uploadMessageFileSchema),
 router.put('/read', validate(markMessagesReadSchema), async (req, res) => {
     try {
         const userId = req.user?.id;
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         
         if (!userId) {
             return res.json({ success: true, note: 'No userId provided' });
@@ -179,7 +180,7 @@ router.put('/read', validate(markMessagesReadSchema), async (req, res) => {
 // Vaciar el chat interno (PROTEGIDO: Solo administradores y acotado a su propia empresa)
 router.delete('/clear', isAdmin, async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         await Message.destroy({
             where: { companyId }
         });

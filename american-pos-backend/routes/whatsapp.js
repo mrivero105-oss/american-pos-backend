@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const WhatsappBotService = require('../services/WhatsappBotService');
 const { Supplier, PurchaseOrder } = require('../database/models');
 const { getUserSettings } = require('../utils/helpers');
@@ -69,7 +70,7 @@ router.post('/send-order', requirePermission(['canManagePurchases', 'canManageSu
         let supplierContact = req.body?.supplierContact || '';
 
         if (supplierId) {
-            const companyId = req.user?.companyId || 'default';
+            const companyId = resolveRequestCompanyId(req);
             const supplier = await Supplier.findOne({ where: { id: supplierId, companyId } });
             if (supplier) {
                 targetPhone = targetPhone || supplier.phone;

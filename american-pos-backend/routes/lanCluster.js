@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveCompanyId } = require('../utils/tenantScope');
 const LANClusterService = require('../services/LANClusterService');
 const { QuarantineSale, Sale, Product, VarianteProducto, sequelize } = require('../database/models');
 const SaleService = require('../services/SaleService');
@@ -147,7 +148,7 @@ router.post('/quarantine/:id/resolve', isAdmin, validate(lanQuarantineResolveSch
 
         const mockUser = {
             id: req.user?.id || item.userId || '1',
-            companyId: item.companyId || '1',
+            companyId: resolveCompanyId(item.companyId),
             activeBranchId: req.user?.activeBranchId || '1',
             name: req.user?.name || 'Supervisor P2P'
         };

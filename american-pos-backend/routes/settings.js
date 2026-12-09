@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const { readJson, writeJson, getUserSettings, normalizeCompanyId } = require('../utils/helpers');
 const { verifyToken, isAdmin, requirePermission, computeDisplayPairingToken } = require('../middleware/auth');
 const { BASE_PATH, SETTINGS_FILE, PAYMENT_METHODS_FILE } = require('../config/paths');
@@ -1110,7 +1111,7 @@ router.post('/test-network-printer', requirePermission('canManageSettings'), val
         }
         const NetworkPrinterService = require('../services/NetworkPrinterService');
         const allSettings = getCachedSettings();
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userSettings = getUserSettings(allSettings, companyId);
         const bizName = userSettings.businessInfo?.name || 'Isaac POS';
 
@@ -1156,7 +1157,7 @@ router.post('/test-cluster-printers', requirePermission('canManageSettings'), va
             return res.status(400).json({ error: 'Solo se permiten direcciones IP de red local privada (LAN) para impresoras.' });
         }
         const io = req.app.get('io') || global.io;
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
 
         const testPayload = {
             id: 'test-' + Date.now(),
@@ -1310,7 +1311,7 @@ router.post('/open-drawer', verifyToken, validate(openDrawerSchema), async (req,
             try {
                 const { Op } = require('sequelize');
                 const { SupervisorApproval } = require('../database/models');
-                const companyId = req.user?.companyId || 'default';
+                const companyId = resolveRequestCompanyId(req);
                 const now = new Date();
                 const approval = await SupervisorApproval.findOne({
                     where: {

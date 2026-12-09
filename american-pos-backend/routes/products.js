@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const path = require('path');
 const fs = require('fs');
 const { isAdmin, requirePermission } = require('../middleware/auth');
@@ -90,7 +91,7 @@ const cache = require('../utils/cacheService');
  */
 router.get('/categories', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const cacheKey = `categories_v2_${companyId}`;
         const cached = cache.get(cacheKey);
         if (cached) {
@@ -1376,7 +1377,7 @@ router.post('/apply-mapping', requirePermission('canCreateProducts'), validate(a
 
         const io = req.app.get('io');
         if (io && result.updateCount > 0) {
-            const compRoom = String(req.user.companyId || 'default');
+            const compRoom = resolveRequestCompanyId(req);
             io.to(compRoom).emit('inventory_changed');
             if (result.creditCharged) {
                 io.to(compRoom).emit('suppliers_updated');
@@ -1405,9 +1406,8 @@ router.post('/import/excel', requirePermission('canCreateProducts'), validate(im
         if (!base64) return res.status(400).json({ error: 'No se proporcionaron datos del archivo Excel' });
 
         const buffer = Buffer.from(base64, 'base64');
-        const ExcelJS = getExcelJS();
-        const workbook = new ExcelJS.Workbook();
-        await workbook.xlsx.load(buffer);
+        const { loadWorkbookSafely } = require('../utils/safeExcelReader');
+        const workbook = await loadWorkbookSafely(buffer);
         const sheet = workbook.worksheets[0];
         if (!sheet || sheet.rowCount < 2) {
             return res.status(400).json({ error: 'El archivo Excel está vacío o es inválido' });
@@ -1664,6 +1664,9 @@ router.post('/import/excel', requirePermission('canCreateProducts'), validate(im
 
         res.json({ success: true, createdCount, updatedCount });
     } catch (error) {
+        if (error && (error.name === 'ExcelSecurityError' || error.statusCode === 400)) {
+            return res.status(400).json({ error: error.message, code: error.code || 'INVALID_XLSX' });
+        }
         console.error('Excel import endpoint error:', error);
         res.status(500).json({ error: 'Error al importar datos de Excel: ' + error.message });
     }
@@ -1787,7 +1790,7 @@ router.post('/transfer', requirePermission('canManageInventory'), validate(trans
     const { sequelize, Product, BranchStock, StockMovement } = require('../database/models');
     const t = await sequelize.transaction();
     try {
-        const companyId = req.user.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { productId, fromBranchId, toBranchId, quantity, reason } = req.body;
         const qty = Number(quantity);
 

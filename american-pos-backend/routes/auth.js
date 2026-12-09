@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveCompanyId } = require('../utils/tenantScope');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
@@ -928,7 +929,7 @@ router.post('/biometrics/register', require('../middleware/auth').verifyToken, v
 
         auditController.logAction(
             user.id,
-            user.companyId || 'default',
+            resolveCompanyId(user.companyId),
             'BIOMETRIC_REGISTER',
             `Huella dactilar ECDSA P-256 v2 registrada en dispositivo: ${user.biometricDeviceName}`,
             user.id
@@ -1075,7 +1076,7 @@ router.post('/biometrics/login', validate(biometricLoginSchema), async (req, res
                     ipLock ? 'critical' : 'high',
                     `Fallo biométrico remoto (${ipCount}/5) para usuario: ${user.username || user.email}`,
                     user.id,
-                    user.companyId || 'default',
+                    resolveCompanyId(user.companyId),
                     { ip: clientIp, ipCount, ipLocked: Boolean(ipLock) }
                 );
                 return res.status(ipLock ? 429 : 401).json({
@@ -1108,7 +1109,7 @@ router.post('/biometrics/login', validate(biometricLoginSchema), async (req, res
                 attempts >= 5 ? 'critical' : 'high',
                 `Fallo de autenticación biométrica ECDSA v2 (${attempts}/5) para usuario: ${user.username || user.email}`,
                 user.id,
-                user.companyId || 'default',
+                resolveCompanyId(user.companyId),
                 { ip: clientIp, attempts, lockUntil }
             );
 
@@ -1172,7 +1173,7 @@ router.post('/biometrics/login', validate(biometricLoginSchema), async (req, res
 
         auditController.logAction(
             user.id,
-            user.companyId || 'default',
+            resolveCompanyId(user.companyId),
             'LOGIN_BIOMETRIC',
             `Inicio de sesión ECDSA P-256 v2 con Huella Dactilar (Dispositivo: ${user.biometricDeviceName || 'POS Terminal'})`,
             user.id
@@ -1203,7 +1204,7 @@ router.delete('/biometrics/revoke', require('../middleware/auth').verifyToken, a
 
         auditController.logAction(
             user.id,
-            user.companyId || 'default',
+            resolveCompanyId(user.companyId),
             'BIOMETRIC_REVOKE',
             'Huella dactilar desvinculada exitosamente',
             user.id

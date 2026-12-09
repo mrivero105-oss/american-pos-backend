@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const PayrollService = require('../services/PayrollService');
 const { Employee, PayrollPeriod, PayrollReceipt } = require('../database/models');
 const { generateRobustId } = require('../utils/helpers');
@@ -17,7 +18,7 @@ router.use(requirePermission('canManagePayroll'));
 // Listar empleados
 router.get('/employees', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const employees = await Employee.findAll({
             where: { companyId },
             order: [['lastName', 'ASC'], ['firstName', 'ASC']]
@@ -31,7 +32,7 @@ router.get('/employees', async (req, res) => {
 // Registrar nuevo empleado
 router.post('/employees', validate(createEmployeeSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const {
             idCard, firstName, lastName, email, phone, position,
             department, hireDate, contractType, salaryType,
@@ -74,7 +75,7 @@ router.post('/employees', validate(createEmployeeSchema), async (req, res) => {
 // Actualizar empleado
 router.put('/employees/:id', validate(updateEmployeeSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { id } = req.params;
         const employee = await Employee.findOne({ where: { id, companyId } });
         if (!employee) return res.status(404).json({ success: false, error: 'Empleado no encontrado.' });
@@ -89,7 +90,7 @@ router.put('/employees/:id', validate(updateEmployeeSchema), async (req, res) =>
 // Listar períodos de nómina
 router.get('/periods', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const periods = await PayrollPeriod.findAll({
             where: { companyId },
             order: [['startDate', 'DESC']]
@@ -103,7 +104,7 @@ router.get('/periods', async (req, res) => {
 // Crear nuevo período de nómina
 router.post('/periods', validate(createPeriodSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { periodName, frequency, startDate, endDate, paymentDate, exchangeRate } = req.body;
 
         if (!periodName || !startDate || !endDate || !paymentDate) {
@@ -144,7 +145,7 @@ router.post('/periods/:id/close', validate(periodActionParamSchema), async (req,
     try {
         const { id } = req.params;
         const userId = req.user?.id || 'admin';
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
 
         const result = await PayrollService.closeAndDisbursePeriod(id, {
             userId,

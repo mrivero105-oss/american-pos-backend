@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const ProductionService = require('../services/ProductionService');
 const { requirePermission } = require('../middleware/auth');
 const validate = require('../middleware/validate');
@@ -13,7 +14,7 @@ const { BillOfMaterials, BillOfMaterialsItem, ProductionOrder, Product, Warehous
 // Listar recetas (BOM)
 router.get('/recipes', requirePermission(['canManageInventory', 'canViewReports']), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const recipes = await BillOfMaterials.findAll({
             where: { companyId },
             include: [
@@ -35,7 +36,7 @@ router.get('/recipes', requirePermission(['canManageInventory', 'canViewReports'
 // Crear nueva receta
 router.post('/recipes', requirePermission('canManageInventory'), validate(createRecipeSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const recipe = await ProductionService.createRecipe({
             companyId,
             ...req.body
@@ -50,7 +51,7 @@ router.post('/recipes', requirePermission('canManageInventory'), validate(create
 router.get('/recipes/:id/cost', requirePermission(['canManageInventory', 'canViewReports']), async (req, res) => {
     try {
         const { id } = req.params;
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const costData = await ProductionService.calculateRecipeCost(id, companyId);
         res.json({ success: true, ...costData });
     } catch (err) {
@@ -61,7 +62,7 @@ router.get('/recipes/:id/cost', requirePermission(['canManageInventory', 'canVie
 // Listar órdenes de producción
 router.get('/orders', requirePermission(['canManageInventory', 'canViewReports']), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const orders = await ProductionOrder.findAll({
             where: { companyId },
             include: [
@@ -84,7 +85,7 @@ router.get('/orders', requirePermission(['canManageInventory', 'canViewReports']
 // Iniciar orden de producción
 router.post('/orders', requirePermission('canManageInventory'), validate(createProductionOrderSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.id || 'admin';
         const order = await ProductionService.createProductionOrder({
             companyId,
@@ -101,7 +102,7 @@ router.post('/orders', requirePermission('canManageInventory'), validate(createP
 router.post('/orders/:id/complete', requirePermission('canManageInventory'), validate(completeProductionOrderSchema), async (req, res) => {
     try {
         const { id } = req.params;
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.id || 'admin';
         const { quantityActual, notes } = req.body;
 

@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const reportService = require('../services/ReportService');
 const productService = require('../services/ProductService');
 const { isAdmin, requirePermission } = require('../middleware/auth');
@@ -215,7 +216,7 @@ router.get('/bi/export', requirePermission('canViewReports'), async (req, res) =
 
         if (req.query.type === 'accounts-payable') {
             const { Supplier } = require('../database/models');
-            const companyId = req.user.companyId || 'default';
+            const companyId = resolveRequestCompanyId(req);
             const suppliers = await Supplier.findAll({
                 where: { companyId },
                 order: [['debt', 'DESC'], ['name', 'ASC']]
@@ -289,7 +290,7 @@ const PostgresAnalyticsService = require('../services/PostgresAnalyticsService')
 // GET /reports/pg-analytics/daily-summary - Resumen diario de ventas instantáneo
 router.get('/pg-analytics/daily-summary', requirePermission('canViewReports'), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const data = await PostgresAnalyticsService.getDailySalesSummary(companyId, req.query);
         res.json({ success: true, count: data.length, data });
     } catch (error) {
@@ -301,7 +302,7 @@ router.get('/pg-analytics/daily-summary', requirePermission('canViewReports'), a
 // GET /reports/pg-analytics/top-products - Rotación y ranking de productos
 router.get('/pg-analytics/top-products', requirePermission('canViewReports'), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const data = await PostgresAnalyticsService.getTopProducts(companyId, req.query);
         res.json({ success: true, count: data.length, data });
     } catch (error) {
@@ -313,7 +314,7 @@ router.get('/pg-analytics/top-products', requirePermission('canViewReports'), as
 // GET /reports/pg-analytics/payment-breakdown - Desglose financiero SQL/JSON de alta velocidad
 router.get('/pg-analytics/payment-breakdown', requirePermission('canViewReports'), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const data = await PostgresAnalyticsService.getShiftPaymentBreakdownNative({
             companyId,
             openedAt: req.query.openedAt,

@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 const logisticsService = require('../services/LogisticsService');
 const { isAdmin, requirePermission } = require('../middleware/auth');
 const validate = require('../middleware/validate');
@@ -23,7 +24,7 @@ const {
 // ==========================================
 router.get('/', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const branchId = req.query.branchId || null;
         const warehouses = await logisticsService.getWarehouses(companyId, branchId);
         res.json(warehouses);
@@ -35,7 +36,7 @@ router.get('/', async (req, res) => {
 
 router.post('/', requirePermission('canManageInventory'), validate(createWarehouseSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const warehouse = await logisticsService.createWarehouse(req.body, companyId);
         res.status(201).json(warehouse);
     } catch (error) {
@@ -46,7 +47,7 @@ router.post('/', requirePermission('canManageInventory'), validate(createWarehou
 
 router.put('/:id', requirePermission('canManageInventory'), validate(updateWarehouseSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const warehouse = await logisticsService.updateWarehouse(req.params.id, req.body, companyId);
         res.json(warehouse);
     } catch (error) {
@@ -57,7 +58,7 @@ router.put('/:id', requirePermission('canManageInventory'), validate(updateWareh
 
 router.delete('/:id', isAdmin, async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const result = await logisticsService.deleteWarehouse(req.params.id, companyId);
         res.json(result);
     } catch (error) {
@@ -71,7 +72,7 @@ router.delete('/:id', isAdmin, async (req, res) => {
 // ==========================================
 router.get('/:id/stock', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const query = req.query.query || '';
         const stocks = await logisticsService.getWarehouseStock(req.params.id, query, companyId);
         res.json(stocks);
@@ -83,7 +84,7 @@ router.get('/:id/stock', async (req, res) => {
 
 router.post('/:id/adjust-stock', requirePermission('canManageInventory'), validate(adjustWarehouseStockSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.username || req.user?.id || 'admin';
         const { productId, newQuantity, reason } = req.body;
         
@@ -111,7 +112,7 @@ router.post('/:id/adjust-stock', requirePermission('canManageInventory'), valida
 // ==========================================
 router.get('/transfers/list', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const filters = {
             status: req.query.status,
             fromWarehouseId: req.query.fromWarehouseId,
@@ -127,7 +128,7 @@ router.get('/transfers/list', async (req, res) => {
 
 router.get('/transfers/:id', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const transfer = await logisticsService.getTransferById(req.params.id, companyId);
         res.json(transfer);
     } catch (error) {
@@ -138,7 +139,7 @@ router.get('/transfers/:id', async (req, res) => {
 
 router.post('/transfers', requirePermission('canManageInventory'), validate(createTransferSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.username || req.user?.id || 'admin';
         const transfer = await logisticsService.createTransfer(req.body, userId, companyId);
         res.status(201).json(transfer);
@@ -150,7 +151,7 @@ router.post('/transfers', requirePermission('canManageInventory'), validate(crea
 
 router.post('/transfers/:id/dispatch', requirePermission('canManageInventory'), validate(dispatchTransferSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.username || req.user?.id || 'admin';
         const transfer = await logisticsService.dispatchTransfer(req.params.id, userId, companyId);
         res.json(transfer);
@@ -162,7 +163,7 @@ router.post('/transfers/:id/dispatch', requirePermission('canManageInventory'), 
 
 router.post('/transfers/:id/receive', requirePermission('canManageInventory'), validate(receiveTransferSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const userId = req.user?.username || req.user?.id || 'admin';
         const { receivedItems, notes } = req.body;
         const transfer = await logisticsService.receiveTransfer(req.params.id, receivedItems, userId, notes, companyId);
@@ -178,7 +179,7 @@ router.post('/transfers/:id/receive', requirePermission('canManageInventory'), v
 // ==========================================
 router.get('/counts/list', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const warehouseId = req.query.warehouseId || null;
         const counts = await logisticsService.getInventoryCounts(warehouseId, companyId);
         res.json(counts);
@@ -190,7 +191,7 @@ router.get('/counts/list', async (req, res) => {
 
 router.post('/counts', requirePermission('canManageInventory'), validate(createInventoryCountSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const countedBy = req.body.countedBy || req.user?.username || 'admin';
         const { warehouseId, blindCount } = req.body;
         if (!warehouseId) return res.status(400).json({ error: 'warehouseId es requerido' });
@@ -205,7 +206,7 @@ router.post('/counts', requirePermission('canManageInventory'), validate(createI
 
 router.put('/counts/:id/progress', requirePermission('canManageInventory'), validate(updateCountProgressSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const { items, notes } = req.body;
         const count = await logisticsService.saveCountProgress(req.params.id, items, notes, companyId);
         res.json(count);
@@ -217,7 +218,7 @@ router.put('/counts/:id/progress', requirePermission('canManageInventory'), vali
 
 router.post('/counts/:id/apply', requirePermission('canManageInventory'), validate(applyInventoryCountSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const approvedBy = req.user?.username || req.user?.id || 'supervisor';
         const { notes } = req.body;
         const count = await logisticsService.applyInventoryCount(req.params.id, approvedBy, notes, companyId);
@@ -233,7 +234,7 @@ router.post('/counts/:id/apply', requirePermission('canManageInventory'), valida
 // ==========================================
 router.get('/price-lists/list', async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const lists = await logisticsService.getPriceLists(companyId);
         res.json(lists);
     } catch (error) {
@@ -244,7 +245,7 @@ router.get('/price-lists/list', async (req, res) => {
 
 router.post('/price-lists', requirePermission('canManageInventory'), validate(createPriceListSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const list = await logisticsService.createPriceList(req.body, companyId);
         res.status(201).json(list);
     } catch (error) {
@@ -255,7 +256,7 @@ router.post('/price-lists', requirePermission('canManageInventory'), validate(cr
 
 router.put('/price-lists/:id', requirePermission('canManageInventory'), validate(updatePriceListSchema), async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const list = await logisticsService.updatePriceList(req.params.id, req.body, companyId);
         res.json(list);
     } catch (error) {
@@ -266,7 +267,7 @@ router.put('/price-lists/:id', requirePermission('canManageInventory'), validate
 
 router.delete('/price-lists/:id', isAdmin, async (req, res) => {
     try {
-        const companyId = req.user?.companyId || 'default';
+        const companyId = resolveRequestCompanyId(req);
         const result = await logisticsService.deletePriceList(req.params.id, companyId);
         res.json(result);
     } catch (error) {

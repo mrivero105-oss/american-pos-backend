@@ -1,14 +1,13 @@
-const ExcelJS = require('exceljs');
 const fs = require('fs');
 const path = require('path');
+const { loadWorkbookSafely } = require('../utils/safeExcelReader');
 
 const EXCEL_FILE = 'productos_exportacion_20251210.xlsx';
 const DB_FILE = 'db.json';
 const DB_BACKUP = 'db.json.bak_update_' + Date.now();
 
 async function readExcelRows(filePath) {
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.readFile(filePath);
+    const wb = await loadWorkbookSafely(fs.readFileSync(filePath));
     const ws = wb.worksheets[0];
     if (!ws || ws.rowCount < 2) return [];
     const headers = [];
