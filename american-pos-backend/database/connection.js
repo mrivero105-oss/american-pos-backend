@@ -301,7 +301,8 @@ async function runInSavepoint(transaction, rawName, fn) {
     }
     const safeName = `sp_${String(rawName || 'op').replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 48)}_${Math.floor(Math.random() * 100000)}`;
     const isPg = typeof sequelize.getDialect === 'function' ? sequelize.getDialect() === 'postgres' : true;
-    if (!isPg || typeof transaction.commit !== 'function') {
+    const isRealSequelizeTx = typeof transaction.commit === 'function' && Boolean(transaction.connection);
+    if (!isPg || !isRealSequelizeTx) {
         return await fn();
     }
     await sequelize.query(`SAVEPOINT "${safeName}"`, { transaction });

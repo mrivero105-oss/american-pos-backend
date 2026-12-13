@@ -60,7 +60,7 @@ test('P2-B2: runInSavepoint ejecuta SAVEPOINT/RELEASE/ROLLBACK TO SAVEPOINT, evi
     };
 
     try {
-        const fakeTx = { id: 'tx-1', commit: async () => {}, rollback: async () => {} };
+        const fakeTx = { id: 'tx-1', connection: { uuid: 'fake-conn' }, commit: async () => {}, rollback: async () => {} };
         const okVal = await runInSavepoint(fakeTx, 'test-ok', async () => 'done');
         assert.equal(okVal, 'done');
         assert.equal(executedSql.length, 2);
@@ -106,6 +106,15 @@ test('P2-B2: runInSavepoint ejecuta SAVEPOINT/RELEASE/ROLLBACK TO SAVEPOINT, evi
     const expenseSrc = fs.readFileSync(path.join(backendRoot, 'services/ExpenseService.js'), 'utf8');
     assert.match(expenseSrc, /runInSavepoint\(t,\s*'expense_cash_upd'/);
     assert.match(expenseSrc, /runInSavepoint\(t,\s*'expense_cash_del'/);
+
+    const refundSrc = fs.readFileSync(path.join(backendRoot, 'services/RefundService.js'), 'utf8');
+    assert.match(refundSrc, /runInSavepoint\(t,\s*'refund_revert_advance'/);
+
+    const cashReconSrc = fs.readFileSync(path.join(backendRoot, 'services/cash/CashReconciliationService.js'), 'utf8');
+    assert.match(cashReconSrc, /runInSavepoint\(t,\s*'force_close_declaration'/);
+    assert.match(cashReconSrc, /runInSavepoint\(t,\s*'force_close_audit'/);
+    assert.match(cashReconSrc, /runInSavepoint\(t,\s*'close_shift_items_summary'/);
+    assert.match(cashReconSrc, /runInSavepoint\(t,\s*'close_blind_items_summary'/);
 });
 
 test('P2-B3: Supabase Edge Functions usan IP confiable anti-spoofing XFF, graceDays=0 tiene ventana 15 min y RLS filtra por cashier_id', () => {
@@ -184,6 +193,9 @@ test('P2-D: Parche CSS Legacy Win7/8 convierte color-mix() y sombras anidadas a 
     const win7Ps1 = fs.readFileSync(path.join(repoRoot, 'compilar_instalador_win7_8.ps1'), 'utf8');
     assert.match(win7Ps1, /patch_legacy_css_win7\.cjs/);
     assert.match(win7Ps1, /best-effort \/ deprecated/);
+
+    const viteMobileSrc = fs.readFileSync(path.join(repoRoot, 'american-pos-frontend/vite.mobile.config.js'), 'utf8');
+    assert.match(viteMobileSrc, /patchLegacyCssForChromium108/);
 
     const releaseYml = fs.readFileSync(path.join(repoRoot, '.github/workflows/release-desktop.yml'), 'utf8');
     assert.match(releaseYml, /trusted-signing-action/);

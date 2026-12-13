@@ -1,5 +1,5 @@
 const { CashShift, Sale, CashMovement, AuditLog, CashDeclaration, Alert, User, Refund } = require('../../database/models');
-const { sequelize } = require('../../database/connection');
+const { sequelize, runInSavepoint } = require('../../database/connection');
 const { generateRobustId, readJson, getUserSettings } = require('../../utils/helpers');
 const { SETTINGS_FILE } = require('../../config/paths');
 const { Op } = require('sequelize');
@@ -516,41 +516,45 @@ module.exports = {
 
             // Crear declaración administrativa para registrar el cierre forzado en el libro inmutable
             try {
-                const crypto = require('crypto');
-                const expectedCashUSD = currentShiftData?.expectedCashUsd || 0;
-                const expectedCashVES = currentShiftData?.expectedCashBs || 0;
-                const hash = crypto.createHash('sha256').update(shiftId + 'FORCED_CLOSE' + Date.now()).digest('hex');
-                await CashDeclaration.create({
-                    id: generateRobustId(),
-                    shiftId: shift.id,
-                    userId: String(shift.userId || adminUser.id),
-                    companyId: adminUser.companyId,
-                    declaredCashUSD: expectedCashUSD,
-                    declaredCashVES: expectedCashVES,
-                    expectedCashUSD,
-                    expectedCashVES,
-                    differenceUSD: 0,
-                    differenceVES: 0,
-                    hash,
-                    notes: `[CIERRE FORZADO REMOTO] Administrador: ${adminUser.name || adminUser.username}. Motivo: ${reason}`
-                }, { transaction: t });
+                await runInSavepoint(t, 'force_close_declaration', async () => {
+                    const crypto = require('crypto');
+                    const expectedCashUSD = currentShiftData?.expectedCashUsd || 0;
+                    const expectedCashVES = currentShiftData?.expectedCashBs || 0;
+                    const hash = crypto.createHash('sha256').update(shiftId + 'FORCED_CLOSE' + Date.now()).digest('hex');
+                    await CashDeclaration.create({
+                        id: generateRobustId(),
+                        shiftId: shift.id,
+                        userId: String(shift.userId || adminUser.id),
+                        companyId: adminUser.companyId,
+                        declaredCashUSD: expectedCashUSD,
+                        declaredCashVES: expectedCashVES,
+                        expectedCashUSD,
+                        expectedCashVES,
+                        differenceUSD: 0,
+                        differenceVES: 0,
+                        hash,
+                        notes: `[CIERRE FORZADO REMOTO] Administrador: ${adminUser.name || adminUser.username}. Motivo: ${reason}`
+                    }, { transaction: t });
+                });
             } catch (decErr) {
                 console.warn('[CASH] Error al registrar CashDeclaration de cierre forzado:', decErr.message);
             }
 
             // Registrar en AuditLog
             try {
-                await AuditLog.create({
-                    id: generateRobustId(),
-                    userId: adminUser.id,
-                    companyId: adminUser.companyId,
-                    action: 'FORCE_CLOSE_SHIFT',
-                    description: `Turno ${shiftId} en Caja ${shift.registerId} cerrado forzosamente por administrador`,
-                    entityId: shiftId,
-                    oldValue: JSON.stringify({ status: 'open' }),
-                    newValue: JSON.stringify({ status: 'forced_closed', reason }),
-                    timestamp: new Date().toISOString()
-                }, { transaction: t });
+                await runInSavepoint(t, 'force_close_audit', async () => {
+                    await AuditLog.create({
+                        id: generateRobustId(),
+                        userId: adminUser.id,
+                        companyId: adminUser.companyId,
+                        action: 'FORCE_CLOSE_SHIFT',
+                        description: `Turno ${shiftId} en Caja ${shift.registerId} cerrado forzosamente por administrador`,
+                        entityId: shiftId,
+                        oldValue: JSON.stringify({ status: 'open' }),
+                        newValue: JSON.stringify({ status: 'forced_closed', reason }),
+                        timestamp: new Date().toISOString()
+                    }, { transaction: t });
+                });
             } catch (auditErr) {
                 console.warn('[CASH] Error al registrar AuditLog de cierre forzado:', auditErr.message);
             }
@@ -962,7 +966,9 @@ module.exports = {
 
             let itemsSummary = [];
             try {
-                itemsSummary = await this.getShiftProductsSummary(currentShift, companyId, t);
+                itemsSummary = await runInSavepoint(t, 'close_shift_items_summary', () =>
+                    this.getShiftProductsSummary(currentShift, companyId, t)
+                );
             } catch (itErr) {
                 console.warn('[CASH] itemsSummary calculation error:', itErr.message);
             }
@@ -1469,7 +1475,9 @@ module.exports = {
 
             let itemsSummary = [];
             try {
-                itemsSummary = await this.getShiftProductsSummary(currentShift, companyId, t);
+                itemsSummary = await runInSavepoint(t, 'close_blind_items_summary', () =>
+                    this.getShiftProductsSummary(currentShift, companyId, t)
+                );
             } catch (itErr) {
                 console.warn('[CASH] itemsSummary calculation error in closeShiftBlind:', itErr.message);
             }

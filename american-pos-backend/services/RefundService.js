@@ -1,6 +1,6 @@
 const { Op } = require('sequelize');
 const { Refund, Sale, SaleItem, Product, BranchStock, StockMovement, AuditLog, Customer, CreditHistory, CashShift, CashMovement, Branch, ProductLot, SupervisorApproval } = require('../database/models');
-const { sequelize } = require('../database/connection');
+const { sequelize, runInSavepoint } = require('../database/connection');
 const { generateRobustId, getUserSettings, readJson } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
 const precision = require('../utils/precision');
@@ -597,9 +597,11 @@ class RefundService {
 
             if (isFullRefund || hasCashAdvanceItem) {
                 try {
-                    await CashMovement.destroy({
-                        where: { id: `ADV-${saleId}`, companyId },
-                        transaction: t
+                    await runInSavepoint(t, 'refund_revert_advance', async () => {
+                        await CashMovement.destroy({
+                            where: { id: `ADV-${saleId}`, companyId },
+                            transaction: t
+                        });
                     });
                 } catch (advErr) {
                     console.warn('[RefundService] No se pudo revertir movimiento de avance:', advErr.message);

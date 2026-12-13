@@ -1,10 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import process from 'node:process';
+import { createRequire } from 'node:module';
 import babel from '@rolldown/plugin-babel';
 import react, { reactCompilerPreset } from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, loadEnv } from 'vite';
+
+const require = createRequire(import.meta.url);
+const { patchLegacyCssForChromium108 } = require('./scripts/patch_legacy_css_win7.cjs');
 
 /**
  * Plugin que inyecta el punto de entrada móvil (/src/mobile-main.jsx) en memoria
@@ -194,7 +198,9 @@ function webViewColorFixPlugin() {
         if (fileName.endsWith('.css')) {
           const chunk = bundle[fileName];
           if (chunk && chunk.source) {
-            chunk.source = remapPrunedMobileFontsCss(patchTailwindPrimaryOpacity(chunk.source.toString()));
+            const primaryPatched = patchTailwindPrimaryOpacity(chunk.source.toString());
+            const fullPatched = patchLegacyCssForChromium108(primaryPatched).css;
+            chunk.source = remapPrunedMobileFontsCss(fullPatched);
           }
         }
       }
