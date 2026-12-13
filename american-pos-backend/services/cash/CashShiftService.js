@@ -1,6 +1,6 @@
 const { CashShift, Sale, SaleItem, Product, CashMovement, User, Refund } = require('../../database/models');
 const { sequelize } = require('../../database/connection');
-const { generateRobustId, readJson, getUserSettings } = require('../../utils/helpers');
+const { generateRobustId, readJsonAsync, getUserSettings } = require('../../utils/helpers');
 const { SETTINGS_FILE } = require('../../config/paths');
 const { Op } = require('sequelize');
 const precision = require('../../utils/precision');
@@ -73,7 +73,7 @@ module.exports = {
             expectedBreakdown[canon] = precision.round(precision.add([expectedBreakdown[canon] || 0, Number(amount) || 0]));
         });
 
-        const allSettings = readJson(SETTINGS_FILE);
+        const allSettings = (await readJsonAsync(SETTINGS_FILE)) || {};
         const userSettings = getUserSettings(allSettings, companyId);
         const pMethods = userSettings.paymentMethods || [];
 
@@ -351,7 +351,7 @@ module.exports = {
             companyId = effectiveCompanyId;
         }
 
-        const allSettings = readJson(SETTINGS_FILE);
+        const allSettings = (await readJsonAsync(SETTINGS_FILE));
         const userSettings = getUserSettings(allSettings, companyId);
         const pMethods = userSettings.paymentMethods || [];
         const isSingleMode = userSettings.currencyMode === 'SINGLE' || isSingleCurrencyCountry(userSettings.businessInfo?.country);
@@ -733,7 +733,7 @@ module.exports = {
             transaction
         });
 
-        const allSettings = readJson(SETTINGS_FILE);
+        const allSettings = (await readJsonAsync(SETTINGS_FILE));
         const userSettings = getUserSettings(allSettings, companyId);
         const pMethods = userSettings.paymentMethods || [];
 

@@ -71,8 +71,8 @@ export default function TaxSettings({ taxes, setTaxes, saving, onSave, country }
 
                                     {taxes.ivaEnabled && (
                                         <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700">
-                                            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">Tasa {taxLabel} Vigente (%)</label>
-                                            <input
+                                            <label htmlFor="field-taxsettings-1" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">Tasa {taxLabel} Vigente (%)</label>
+                                            <input id="field-taxsettings-1"
                                                 type="number"
                                                 step="any"
                                                 min="0"
@@ -105,8 +105,8 @@ export default function TaxSettings({ taxes, setTaxes, saving, onSave, country }
 
                                         {taxes.igtfEnabled && (
                                             <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700">
-                                                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">Tasa IGTF Divisas (%)</label>
-                                                <input
+                                                <label htmlFor="field-taxsettings-2" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">Tasa IGTF Divisas (%)</label>
+                                                <input id="field-taxsettings-2"
                                                     type="number"
                                                     step="any"
                                                     min="0"

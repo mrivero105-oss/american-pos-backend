@@ -2,6 +2,7 @@ const {
     sequelize, BillOfMaterials, BillOfMaterialsItem, ProductionOrder, 
     Product, WarehouseStock, StockMovement, Warehouse, BranchStock, Branch 
 } = require('../database/models');
+const { runInSavepoint } = require('../database/connection');
 const AccountingEngineService = require('./AccountingEngineService');
 const { generateRobustId } = require('../utils/helpers');
 const { Op } = require('sequelize');
@@ -370,13 +371,14 @@ class ProductionService {
             // 3. Generar Asiento Contable de Transformación
             let journalEntry = null;
             try {
-                const accProdTerminado = await AccountingEngineService.findAccountByCode('1.1.3.03.001', companyId) ||
-                    await AccountingEngineService.findAccountByCode('1.1.3.01.001', companyId);
-                const accMateriaPrima = await AccountingEngineService.findAccountByCode('1.1.3.02.001', companyId) ||
-                    await AccountingEngineService.findAccountByCode('1.1.3.01.001', companyId);
-                const accCostosFab = await AccountingEngineService.findAccountByCode('5.1.2.01.001', companyId);
+                journalEntry = await runInSavepoint(t, 'production_complete_entry', async () => {
+                    const accProdTerminado = await AccountingEngineService.findAccountByCode('1.1.3.03.001', companyId) ||
+                        await AccountingEngineService.findAccountByCode('1.1.3.01.001', companyId);
+                    const accMateriaPrima = await AccountingEngineService.findAccountByCode('1.1.3.02.001', companyId) ||
+                        await AccountingEngineService.findAccountByCode('1.1.3.01.001', companyId);
+                    const accCostosFab = await AccountingEngineService.findAccountByCode('5.1.2.01.001', companyId);
 
-                if (accProdTerminado && accMateriaPrima) {
+                    if (!accProdTerminado || !accMateriaPrima) return null;
                     const lines = [
                         // Cargo a Producto Terminado
                         {
@@ -405,7 +407,7 @@ class ProductionService {
                         });
                     }
 
-                    journalEntry = await AccountingEngineService.createEntry({
+                    return await AccountingEngineService.createEntry({
                         companyId,
                         entryDate: new Date().toISOString().split('T')[0],
                         description: `Contabilización Producción: ${order.orderNumber} (${bom.recipeName})`,
@@ -417,7 +419,7 @@ class ProductionService {
                         lines,
                         transaction: t
                     });
-                }
+                });
             } catch (accErr) {
                 console.warn('[Production] Aviso al generar asiento contable de producción:', accErr.message);
             }

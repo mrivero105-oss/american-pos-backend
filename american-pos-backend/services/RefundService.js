@@ -1,7 +1,7 @@
 const { Op } = require('sequelize');
 const { Refund, Sale, SaleItem, Product, BranchStock, StockMovement, AuditLog, Customer, CreditHistory, CashShift, CashMovement, Branch, ProductLot, SupervisorApproval } = require('../database/models');
 const { sequelize, runInSavepoint } = require('../database/connection');
-const { generateRobustId, getUserSettings, readJson } = require('../utils/helpers');
+const { generateRobustId, getUserSettings, readJsonAsync } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
 const precision = require('../utils/precision');
 const AccountingEngineService = require('./AccountingEngineService');
@@ -699,9 +699,9 @@ class RefundService {
             }
 
             // 6C. Revertir proporcionalmente puntos de lealtad otorgados al cliente
+            const cachedAllSettings = (await readJsonAsync(SETTINGS_FILE)) || {};
             if (customer) {
-                const allSettings = readJson(SETTINGS_FILE);
-                const userSettings = getUserSettings(allSettings, companyId) || {};
+                const userSettings = getUserSettings(cachedAllSettings, companyId) || {};
                 const loyaltyRate = Number(userSettings.loyaltyPointsRate || refundData.loyaltyPointsRate || 0.10);
                 const pointsToDeduct = precision.round(precision.multiply(totalToRefund, loyaltyRate), 0);
                 const currentPoints = Math.max(0, Number(customer.loyaltyPoints) || 0);
@@ -714,7 +714,7 @@ class RefundService {
             }
 
             // 6D. Emitir Nota de Crédito fiscal y Libro de Ventas en la misma transacción (tasa IVA dinámica por país/config)
-            const refundSettings = getUserSettings(readJson(SETTINGS_FILE) || {}, companyId) || {};
+            const refundSettings = getUserSettings(cachedAllSettings, companyId) || {};
             const configuredIvaPct = Number(refundSettings.taxConfig?.ivaRate ?? refundSettings.ivaRate ?? 16);
             const ivaFraction = configuredIvaPct > 0 ? precision.divide(configuredIvaPct, 100) : 0.16;
             const netAfterTaxAndIgtf = Math.max(0, precision.round(precision.subtract(totalToRefund, precision.add([taxRefundUsd, igtfRefundUsd])), 2));

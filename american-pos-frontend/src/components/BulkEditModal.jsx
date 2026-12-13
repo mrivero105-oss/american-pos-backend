@@ -157,10 +157,10 @@ export default function BulkEditModal({ isOpen, onClose, onSave, products = [], 
                 {/* Conditional Selectors */}
                 {applyTo === 'category' && (
                     <div>
-                        <label className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1.5">
+                        <label htmlFor="field-bulkeditmodal-1" className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1.5">
                             Seleccionar Categoría
                         </label>
-                        <select
+                        <select id="field-bulkeditmodal-1"
                             value={selectedCategory}
                             onChange={(e) => setSelectedCategory(e.target.value)}
                             className="w-full px-4 py-3 min-h-[44px] bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-2xl text-slate-900 dark:text-white text-base sm:text-xs font-black uppercase focus:border-amber-500 focus:outline-none cursor-pointer"
@@ -175,10 +175,10 @@ export default function BulkEditModal({ isOpen, onClose, onSave, products = [], 
 
                 {applyTo === 'supplier' && (
                     <div>
-                        <label className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1.5">
+                        <label htmlFor="field-bulkeditmodal-2" className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1.5">
                             Seleccionar Proveedor
                         </label>
-                        <select
+                        <select id="field-bulkeditmodal-2"
                             value={selectedSupplier}
                             onChange={(e) => setSelectedSupplier(e.target.value)}
                             className="w-full px-4 py-3 min-h-[44px] bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-2xl text-slate-900 dark:text-white text-base sm:text-xs font-black uppercase focus:border-amber-500 focus:outline-none cursor-pointer"
@@ -263,11 +263,11 @@ export default function BulkEditModal({ isOpen, onClose, onSave, products = [], 
 
                 {/* Value Input */}
                 <div>
-                    <label className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1.5">
+                    <label htmlFor="field-bulkeditmodal-3" className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1.5">
                         {adjustmentType === 'margin' ? 'Margen / Markup sobre Costo (%)' : adjustmentType === 'percentage' ? 'Porcentaje de Ajuste (%)' : 'Monto Fijo a Sumar/Restar ($)'}
                     </label>
                     <div className="relative">
-                        <input
+                        <input id="field-bulkeditmodal-3"
                             type="number"
                             step="0.01"
                             min="0.01"

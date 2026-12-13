@@ -1284,10 +1284,10 @@ export default function ProductModal({ isOpen, onClose, onSave, product = null, 
                                 <div className="flex-1 flex flex-col gap-3 sm:gap-4 min-w-0">
                                     {/* Nombre del Producto */}
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                        <label htmlFor="field-productmodal-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                             Nombre del producto <span className="text-blue-600">*</span>
                                         </label>
-                                        <input
+                                        <input id="field-productmodal-1"
                                             required
                                             type="text"
                                             name="name"

@@ -1233,10 +1233,10 @@ export default function MobileCashView({
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block mb-1">
+                  <label htmlFor="field-mobilecashview-1" className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block mb-1">
                     Fondo Inicial USD ($)
                   </label>
-                  <input
+                  <input id="field-mobilecashview-1"
                     type="number"
                     inputMode="decimal"
                     enterKeyHint="next"
@@ -1248,10 +1248,10 @@ export default function MobileCashView({
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold text-amber-600 dark:text-amber-400 block mb-1">
+                  <label htmlFor="field-mobilecashview-2" className="text-[10px] font-bold text-amber-600 dark:text-amber-400 block mb-1">
                     Fondo Inicial Bs
                   </label>
-                  <input
+                  <input id="field-mobilecashview-2"
                     type="number"
                     inputMode="decimal"
                     enterKeyHint="next"
@@ -1265,10 +1265,10 @@ export default function MobileCashView({
               </div>
 
               <div>
-                <label className={`text-[10px] font-bold ${T.textMuted} block mb-1`}>
+                <label htmlFor="field-mobilecashview-3" className={`text-[10px] font-bold ${T.textMuted} block mb-1`}>
                   Notas / Observaciones (Opcional)
                 </label>
-                <input
+                <input id="field-mobilecashview-3"
                   type="text"
                   enterKeyHint="done"
                   value={openNotes}
@@ -1346,8 +1346,8 @@ export default function MobileCashView({
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className={`text-[10px] font-bold ${T.textSecondary} block mb-1`}>Moneda</label>
-                  <select
+                  <label htmlFor="field-mobilecashview-4" className={`text-[10px] font-bold ${T.textSecondary} block mb-1`}>Moneda</label>
+                  <select id="field-mobilecashview-4"
                     value={movementCurrency}
                     onChange={(e) => setMovementCurrency(e.target.value)}
                     className={`w-full min-h-[44px] ${T.inputBg} border ${T.border} rounded-lg p-2.5 text-base sm:text-sm font-bold ${T.textPrimary} outline-none`}
@@ -1358,8 +1358,8 @@ export default function MobileCashView({
                 </div>
 
                 <div>
-                  <label className={`text-[10px] font-bold ${T.textSecondary} block mb-1`}>Monto *</label>
-                  <input
+                  <label htmlFor="field-mobilecashview-5" className={`text-[10px] font-bold ${T.textSecondary} block mb-1`}>Monto *</label>
+                  <input id="field-mobilecashview-5"
                     type="number"
                     inputMode="decimal"
                     enterKeyHint="next"
@@ -1374,8 +1374,8 @@ export default function MobileCashView({
               </div>
 
               <div>
-                <label className={`text-[10px] font-bold ${T.textSecondary} block mb-1`}>Motivo / Concepto *</label>
-                <input
+                <label htmlFor="field-mobilecashview-6" className={`text-[10px] font-bold ${T.textSecondary} block mb-1`}>Motivo / Concepto *</label>
+                <input id="field-mobilecashview-6"
                   type="text"
                   enterKeyHint="done"
                   required
@@ -1437,10 +1437,10 @@ export default function MobileCashView({
               {/* Conteo físico */}
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block mb-1">
+                  <label htmlFor="field-mobilecashview-7" className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block mb-1">
                     Conteo Físico USD ($) *
                   </label>
-                  <input
+                  <input id="field-mobilecashview-7"
                     type="number"
                     inputMode="decimal"
                     enterKeyHint="next"
@@ -1462,10 +1462,10 @@ export default function MobileCashView({
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-bold text-amber-600 dark:text-amber-400 block mb-1">
+                  <label htmlFor="field-mobilecashview-8" className="text-[10px] font-bold text-amber-600 dark:text-amber-400 block mb-1">
                     Conteo Físico Bs *
                   </label>
-                  <input
+                  <input id="field-mobilecashview-8"
                     type="number"
                     inputMode="decimal"
                     enterKeyHint="next"
@@ -1490,10 +1490,10 @@ export default function MobileCashView({
               {isBlindCloseEnforced && (
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="text-[10px] font-bold text-blue-500 block mb-1">
+                    <label htmlFor="field-mobilecashview-9" className="text-[10px] font-bold text-blue-500 block mb-1">
                       Lote Punto
                     </label>
-                    <input
+                    <input id="field-mobilecashview-9"
                       type="number"
                       inputMode="decimal"
                       step="0.01"
@@ -1504,10 +1504,10 @@ export default function MobileCashView({
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-bold text-indigo-400 block mb-1">
+                    <label htmlFor="field-mobilecashview-10" className="text-[10px] font-bold text-indigo-400 block mb-1">
                       Zelle ($)
                     </label>
-                    <input
+                    <input id="field-mobilecashview-10"
                       type="number"
                       inputMode="decimal"
                       step="0.01"
@@ -1518,10 +1518,10 @@ export default function MobileCashView({
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] font-bold text-purple-400 block mb-1">
+                    <label htmlFor="field-mobilecashview-11" className="text-[10px] font-bold text-purple-400 block mb-1">
                       Pago Móvil (Bs)
                     </label>
-                    <input
+                    <input id="field-mobilecashview-11"
                       type="number"
                       inputMode="decimal"
                       step="0.01"
@@ -1550,10 +1550,10 @@ export default function MobileCashView({
               )}
 
               <div>
-                <label className={`text-[10px] font-bold ${T.textMuted} block mb-1`}>
+                <label htmlFor="field-mobilecashview-12" className={`text-[10px] font-bold ${T.textMuted} block mb-1`}>
                   Observaciones de Cierre (Opcional)
                 </label>
-                <input
+                <input id="field-mobilecashview-12"
                   type="text"
                   enterKeyHint="done"
                   value={closeNotes}

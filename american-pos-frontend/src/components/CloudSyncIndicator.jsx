@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { AlertCircle, RefreshCw, CheckCircle2, ShieldCheck, Wifi, X } from 'lucide-react';
+import { AlertCircle, RefreshCw, CheckCircle2, ShieldCheck, Wifi, X, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { createPortal } from 'react-dom';
 import { syncService } from '../services/syncService';
@@ -140,9 +140,30 @@ export default function CloudSyncIndicator({ compact = false }) {
     const [isHovered, setIsHovered] = useState(false);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isRefreshing, setIsRefreshing] = useState(false);
+    const [failedItems, setFailedItems] = useState([]);
+    const [loadingFailed, setLoadingFailed] = useState(false);
+    const [retryingFailed, setRetryingFailed] = useState(false);
+    const [showFailedDetails, setShowFailedDetails] = useState(true);
+    const [confirmDiscardId, setConfirmDiscardId] = useState(null);
+    const [syncFeedback, setSyncFeedback] = useState(null);
 
     const fetchStats = useCallback(async () => {
         await runSharedCloudPoll(canReadCloudStats);
+    }, [canReadCloudStats]);
+
+    const loadFailedItems = useCallback(async () => {
+        if (!canReadCloudStats || typeof syncService.getFailedSyncItems !== 'function') return;
+        setLoadingFailed(true);
+        try {
+            const res = await syncService.getFailedSyncItems(25);
+            if (res && Array.isArray(res.items)) {
+                setFailedItems(res.items);
+            }
+        } catch (_err) {
+            // Silencioso: el contador sigue visible en stats.FAILED
+        } finally {
+            setLoadingFailed(false);
+        }
     }, [canReadCloudStats]);
 
     // Suscripción compartida: aunque existan 2 instancias responsive montadas, solo corre 1 timer de 90s y 1 GET
@@ -164,23 +185,112 @@ export default function CloudSyncIndicator({ compact = false }) {
         };
     }, [canReadCloudStats]);
 
+    const stats = syncData?.stats || { PENDING: 0, SYNCED: 0, RETRYING: 0, FAILED: 0 };
+    const isCloudConfigured = syncData?.cloudConfigured !== false;
+    const pendingCount = isCloudConfigured ? ((Number(stats.PENDING) || 0) + (Number(stats.RETRYING) || 0)) : 0;
+    const failedCount = isCloudConfigured ? (Number(stats.FAILED) || 0) : 0;
+    const hasFailed = failedCount > 0;
+    const isSyncing = pendingCount > 0 && isOnline;
+
+    useEffect(() => {
+        if (!isModalOpen) {
+            setSyncFeedback(null);
+            setConfirmDiscardId(null);
+            return;
+        }
+        if (canReadCloudStats && failedCount > 0) {
+            loadFailedItems();
+        } else {
+            setFailedItems([]);
+        }
+    }, [isModalOpen, canReadCloudStats, failedCount, loadFailedItems]);
+
+    const applyUpdatedOutboxState = (res) => {
+        if (res?.stats) {
+            const nextData = { ...sharedCloudPollState.lastData, stats: res.stats };
+            sharedCloudPollState.lastData = nextData;
+            notifyCloudPollListeners(false);
+        }
+        if (Array.isArray(res?.failedItems)) {
+            setFailedItems(res.failedItems);
+        }
+    };
+
+    const handleRetryFailed = async (ids = null) => {
+        if (!canReadCloudStats || typeof syncService.retryFailedSyncItems !== 'function') return;
+        setRetryingFailed(true);
+        setSyncFeedback(null);
+        try {
+            const res = await syncService.retryFailedSyncItems(ids);
+            applyUpdatedOutboxState(res);
+            await fetchStats();
+            if (res?.success) {
+                const remainingFailed = Number(res?.stats?.FAILED ?? 0);
+                if (remainingFailed === 0) {
+                    setSyncFeedback({ type: 'success', text: 'Registros reenviados y sincronizados correctamente en la nube.' });
+                } else {
+                    setSyncFeedback({
+                        type: 'warning',
+                        text: `Se reintentaron ${res.requeued || 0} registro(s), pero ${remainingFailed} sigue(n) fallando. Revisa el detalle abajo.`
+                    });
+                }
+            } else {
+                setSyncFeedback({ type: 'error', text: res?.error || 'No se pudo reintentar la sincronización.' });
+            }
+        } catch (err) {
+            setSyncFeedback({ type: 'error', text: err?.message || 'Error al reintentar registros fallidos.' });
+        } finally {
+            setRetryingFailed(false);
+        }
+    };
+
+    const handleDiscardFailed = async (id) => {
+        if (!id || !canReadCloudStats || typeof syncService.discardFailedSyncItems !== 'function') return;
+        if (confirmDiscardId !== id) {
+            setConfirmDiscardId(id);
+            return;
+        }
+        setConfirmDiscardId(null);
+        setRetryingFailed(true);
+        setSyncFeedback(null);
+        try {
+            const res = await syncService.discardFailedSyncItems([id]);
+            applyUpdatedOutboxState(res);
+            await fetchStats();
+            if (res?.success) {
+                setSyncFeedback({ type: 'success', text: 'Evento obsoleto descartado de la cola de salida (tus datos locales no se borran).' });
+            } else {
+                setSyncFeedback({ type: 'error', text: res?.error || 'No se pudo descartar el registro.' });
+            }
+        } catch (err) {
+            setSyncFeedback({ type: 'error', text: err?.message || 'Error al descartar el registro.' });
+        } finally {
+            setRetryingFailed(false);
+        }
+    };
+
     const handleForceSync = async () => {
         if (navigator.vibrate) try { navigator.vibrate(25); } catch { /* Vibración háptica opcional no soportada */ }
         setIsRefreshing(true);
+        setSyncFeedback(null);
         try {
+            if (canReadCloudStats && isCloudConfigured && (failedCount > 0 || pendingCount > 0) && typeof syncService.retryFailedSyncItems === 'function') {
+                const retryRes = await syncService.retryFailedSyncItems();
+                applyUpdatedOutboxState(retryRes);
+                if (retryRes?.success && failedCount > 0 && Number(retryRes?.stats?.FAILED ?? 0) === 0) {
+                    setSyncFeedback({ type: 'success', text: 'Cola de nube sincronizada sin errores pendientes.' });
+                }
+            }
             if (syncService.performFullSync) {
                 await syncService.performFullSync();
             }
             await fetchStats();
+            if (canReadCloudStats && failedCount > 0) {
+                await loadFailedItems();
+            }
         } catch (caughtErr) { console.warn('[CloudSyncIndicator] Error en operación auxiliar:', caughtErr?.message || caughtErr); }
         setIsRefreshing(false);
     };
-
-    const stats = syncData?.stats || { PENDING: 0, SYNCED: 0, RETRYING: 0, FAILED: 0 };
-    const isCloudConfigured = syncData?.cloudConfigured !== false;
-    const pendingCount = isCloudConfigured ? ((Number(stats.PENDING) || 0) + (Number(stats.RETRYING) || 0)) : 0;
-    const hasFailed = isCloudConfigured && (Number(stats.FAILED) || 0) > 0;
-    const isSyncing = pendingCount > 0 && isOnline;
 
     const effectiveOnline = isOnline && syncData.isOnline !== false;
 
@@ -344,13 +454,114 @@ export default function CloudSyncIndicator({ compact = false }) {
                                 </div>
                             </div>
 
-                            {stats.FAILED > 0 && (
-                                <div className="p-3 bg-rose-50 dark:bg-rose-950/20 rounded-xl border border-rose-500/20 flex items-center justify-between">
-                                    <div className="flex items-center gap-2">
-                                        <AlertCircle size={15} className="text-rose-500" />
-                                        <span className="text-xs font-bold text-rose-700 dark:text-rose-300">Reintentos con error</span>
+                            {failedCount > 0 && (
+                                <div className="bg-rose-50 dark:bg-rose-950/20 rounded-xl border border-rose-500/25 overflow-hidden">
+                                    <div className="p-3 flex items-center justify-between gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowFailedDetails((v) => !v)}
+                                            className="flex items-center gap-2 text-left flex-1 min-w-0 cursor-pointer"
+                                            aria-label="Ver detalle de registros con error"
+                                        >
+                                            <AlertCircle size={15} className="text-rose-500 shrink-0" />
+                                            <span className="text-xs font-bold text-rose-700 dark:text-rose-300 truncate">
+                                                Reintentos con error
+                                            </span>
+                                            <span className="text-xs font-black font-mono text-rose-600 dark:text-rose-400">
+                                                {failedCount}
+                                            </span>
+                                            {showFailedDetails ? (
+                                                <ChevronUp size={14} className="text-rose-500 shrink-0" />
+                                            ) : (
+                                                <ChevronDown size={14} className="text-rose-500 shrink-0" />
+                                            )}
+                                        </button>
+                                        {canReadCloudStats && (
+                                            <button
+                                                type="button"
+                                                onClick={() => handleRetryFailed()}
+                                                disabled={retryingFailed}
+                                                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-black uppercase tracking-wide transition-all active:scale-95 disabled:opacity-50 shrink-0 cursor-pointer"
+                                            >
+                                                {retryingFailed ? 'Reintentando...' : 'Reintentar'}
+                                            </button>
+                                        )}
                                     </div>
-                                    <span className="text-xs font-black font-mono text-rose-600 dark:text-rose-400">{stats.FAILED}</span>
+
+                                    {showFailedDetails && canReadCloudStats && (
+                                        <div className="px-3 pb-3 pt-1 border-t border-rose-200/70 dark:border-rose-900/50 space-y-2 max-h-48 overflow-y-auto">
+                                            {loadingFailed ? (
+                                                <p className="text-[11px] text-rose-700/80 dark:text-rose-300/80 py-1">
+                                                    Cargando detalle de errores...
+                                                </p>
+                                            ) : failedItems.length === 0 ? (
+                                                <p className="text-[11px] text-rose-700/80 dark:text-rose-300/80 py-1">
+                                                    Tus datos locales están seguros. Pulsa <strong>Reintentar</strong> para reenviar la copia a la nube.
+                                                </p>
+                                            ) : (
+                                                failedItems.map((item) => {
+                                                    const dateStr = item.created_at
+                                                        ? new Date(item.created_at).toLocaleString('es-VE', { dateStyle: 'short', timeStyle: 'short' })
+                                                        : '';
+                                                    const isSchemaErr = /schema cache|column/i.test(String(item.last_error || ''));
+                                                    return (
+                                                        <div
+                                                            key={item.id}
+                                                            className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-rose-200/70 dark:border-rose-900/40 text-[11px] space-y-1"
+                                                        >
+                                                            <div className="flex items-start justify-between gap-2">
+                                                                <div className="min-w-0">
+                                                                    <span className="font-black text-slate-800 dark:text-slate-100">
+                                                                        {item.entity_label}: {item.summary}
+                                                                    </span>
+                                                                    {dateStr && (
+                                                                        <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                                                                            {dateStr} · {item.retry_count} intento(s)
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleDiscardFailed(item.id)}
+                                                                    disabled={retryingFailed}
+                                                                    className={`px-1.5 py-1 rounded text-[10px] font-bold transition-colors shrink-0 cursor-pointer flex items-center gap-1 ${
+                                                                        confirmDiscardId === item.id
+                                                                            ? 'bg-rose-600 text-white'
+                                                                            : 'text-slate-400 hover:text-rose-600 hover:bg-rose-100 dark:hover:bg-rose-950/60'
+                                                                    }`}
+                                                                    title="Descartar este aviso de la cola (no borra tus datos locales)"
+                                                                    aria-label={`Descartar error de ${item.summary}`}
+                                                                >
+                                                                    <Trash2 size={12} />
+                                                                    {confirmDiscardId === item.id ? 'Confirmar' : ''}
+                                                                </button>
+                                                            </div>
+                                                            <p className="text-[10.5px] text-rose-700 dark:text-rose-300 break-words leading-snug">
+                                                                {item.last_error}
+                                                            </p>
+                                                            {isSchemaErr && (
+                                                                <p className="text-[10px] text-slate-600 dark:text-slate-400 leading-snug">
+                                                                    Tip: si ya actualizaste tu SQL en Supabase, pulsa <strong>Reintentar</strong> para limpiarlo.
+                                                                </p>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {syncFeedback && (
+                                <div className={`p-2.5 rounded-xl border text-[11px] font-semibold ${
+                                    syncFeedback.type === 'success'
+                                        ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-500/30 text-emerald-800 dark:text-emerald-300'
+                                        : syncFeedback.type === 'warning'
+                                            ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-500/30 text-amber-800 dark:text-amber-300'
+                                            : 'bg-rose-50 dark:bg-rose-950/30 border-rose-500/30 text-rose-800 dark:text-rose-300'
+                                }`}>
+                                    {syncFeedback.text}
                                 </div>
                             )}
                         </div>

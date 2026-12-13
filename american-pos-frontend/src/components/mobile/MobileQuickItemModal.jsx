@@ -54,8 +54,8 @@ export default function MobileQuickItemModal({
               className="space-y-3"
             >
               <div>
-                <label className={`text-[11px] font-bold ${T.textSecondary} block mb-1`}>Descripción o Concepto</label>
-                <input 
+                <label htmlFor="field-mobilequickitemmodal-1" className={`text-[11px] font-bold ${T.textSecondary} block mb-1`}>Descripción o Concepto</label>
+                <input id="field-mobilequickitemmodal-1" 
                   type="text" 
                   enterKeyHint="next"
                   value={manualItemName}
@@ -68,12 +68,12 @@ export default function MobileQuickItemModal({
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[11px] font-black text-emerald-600 dark:text-emerald-400 block mb-1">
+                  <label htmlFor="field-mobilequickitemmodal-2" className="text-[11px] font-black text-emerald-600 dark:text-emerald-400 block mb-1">
                     Precio USD ($) *
                   </label>
                   <div className="relative">
                     <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-black text-emerald-500">$</span>
-                    <input 
+                    <input id="field-mobilequickitemmodal-2" 
                       type="number" 
                       inputMode="decimal"
                       enterKeyHint="next"
@@ -92,12 +92,12 @@ export default function MobileQuickItemModal({
                 </div>
 
                 <div>
-                  <label className="text-[11px] font-black text-amber-600 dark:text-amber-400 block mb-1">
+                  <label htmlFor="field-mobilequickitemmodal-3" className="text-[11px] font-black text-amber-600 dark:text-amber-400 block mb-1">
                     Precio en Bs (Bs) *
                   </label>
                   <div className="relative">
                     <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-black text-amber-500">Bs</span>
-                    <input 
+                    <input id="field-mobilequickitemmodal-3" 
                       type="number" 
                       inputMode="decimal"
                       enterKeyHint="next"
@@ -117,7 +117,7 @@ export default function MobileQuickItemModal({
               </div>
 
               <div>
-                <label className={`text-[11px] font-bold ${T.textSecondary} block mb-1`}>Cantidad</label>
+                <label htmlFor="field-mobilequickitemmodal-4" className={`text-[11px] font-bold ${T.textSecondary} block mb-1`}>Cantidad</label>
                 <div className="flex items-center gap-2 w-full">
                   <button
                     type="button"
@@ -129,7 +129,7 @@ export default function MobileQuickItemModal({
                   >
                     -
                   </button>
-                  <input 
+                  <input id="field-mobilequickitemmodal-4" 
                     type="number" 
                     inputMode="numeric"
                     enterKeyHint="done"

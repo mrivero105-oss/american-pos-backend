@@ -210,12 +210,12 @@ export default function SalesFilters({ onFilterChange, paymentMethods = [], user
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 xl:grid-cols-12 gap-2.5 items-end">
                 {/* 1. Date Range: Start -> End */}
                 <div className="sm:col-span-2 md:col-span-3 lg:col-span-3 xl:col-span-4 space-y-1">
-                    <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <label htmlFor="field-salesfilters-1" className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
                         <Calendar size={12} className="text-slate-400" /> Rango de Fechas
                     </label>
                     <div className="flex items-center gap-1.5">
                         <div className="relative flex-1">
-                            <input
+                            <input id="field-salesfilters-1"
                                 type="date"
                                 name="startDate"
                                 value={filters.startDate}
@@ -240,10 +240,10 @@ export default function SalesFilters({ onFilterChange, paymentMethods = [], user
 
                 {/* 2. Payment Method */}
                 <div className="sm:col-span-1 md:col-span-1 lg:col-span-1 xl:col-span-3 space-y-1">
-                    <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <label htmlFor="field-salesfilters-2" className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
                         <CreditCard size={12} className="text-slate-400" /> Método de Pago
                     </label>
-                    <select
+                    <select id="field-salesfilters-2"
                         name="paymentMethod"
                         value={filters.paymentMethod}
                         onChange={handleChange}
@@ -263,10 +263,10 @@ export default function SalesFilters({ onFilterChange, paymentMethods = [], user
 
                 {/* 3. Document Type */}
                 <div className="sm:col-span-1 md:col-span-1 lg:col-span-1 xl:col-span-2 space-y-1">
-                    <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <label htmlFor="field-salesfilters-3" className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
                         <FileText size={12} className="text-slate-400" /> Tipo Comprobante
                     </label>
-                    <select
+                    <select id="field-salesfilters-3"
                         name="documentType"
                         value={filters.documentType}
                         onChange={handleChange}
@@ -280,10 +280,10 @@ export default function SalesFilters({ onFilterChange, paymentMethods = [], user
 
                 {/* 4. Status */}
                 <div className="sm:col-span-1 md:col-span-1 lg:col-span-1 xl:col-span-3 space-y-1">
-                    <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <label htmlFor="field-salesfilters-4" className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
                         <CheckCircle2 size={12} className="text-slate-400" /> Estado
                     </label>
-                    <select
+                    <select id="field-salesfilters-4"
                         name="status"
                         value={filters.status}
                         onChange={handleChange}
@@ -304,10 +304,10 @@ export default function SalesFilters({ onFilterChange, paymentMethods = [], user
                         {/* Vendor / User */}
                         {users && users.length > 0 && (
                             <div className="sm:col-span-1 md:col-span-1 lg:col-span-1 xl:col-span-3 space-y-1">
-                                <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                                <label htmlFor="field-salesfilters-5" className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
                                     <User size={12} className="text-slate-400" /> Cajero / Operador
                                 </label>
-                                <select
+                                <select id="field-salesfilters-5"
                                     name="userId"
                                     value={filters.userId}
                                     onChange={handleChange}
@@ -324,10 +324,10 @@ export default function SalesFilters({ onFilterChange, paymentMethods = [], user
                         {/* Caja / Terminal */}
                         {canFilterByRegister && (
                             <div className="sm:col-span-1 md:col-span-1 lg:col-span-1 xl:col-span-3 space-y-1">
-                                <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                                <label htmlFor="field-salesfilters-6" className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
                                     <Monitor size={12} className="text-slate-400" /> Caja / Terminal
                                 </label>
-                                <select
+                                <select id="field-salesfilters-6"
                                     name="registerId"
                                     value={filters.registerId || ''}
                                     onChange={handleChange}
@@ -349,13 +349,13 @@ export default function SalesFilters({ onFilterChange, paymentMethods = [], user
 
                         {/* Amount Range (Min - Max) */}
                         <div className={`sm:col-span-2 md:col-span-1 lg:col-span-2 ${isAdmin ? 'xl:col-span-6' : 'xl:col-span-9'} space-y-1`}>
-                            <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                            <label htmlFor="field-salesfilters-7" className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1">
                                 <DollarSign size={12} className="text-slate-400" /> Rango de Importe ($)
                             </label>
                             <div className="flex items-center gap-1.5">
                                 <div className="relative flex-1">
                                     <DollarSign size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                                    <input
+                                    <input id="field-salesfilters-7"
                                         type="number"
                                         name="minAmount"
                                         placeholder="Mín"

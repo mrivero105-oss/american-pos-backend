@@ -843,9 +843,9 @@ router.post('/:id/email', validate(emailSaleReceiptSchema), async (req, res) => 
         if (!sale) return res.status(404).json({ error: 'Venta no encontrada' });
 
         // Load business settings
-        const { readJson, getUserSettings } = require('../utils/helpers');
+        const { readJsonAsync, getUserSettings } = require('../utils/helpers');
         const { SETTINGS_FILE } = require('../config/paths');
-        const settings = getUserSettings(readJson(SETTINGS_FILE), req.user.companyId);
+        const settings = getUserSettings((await readJsonAsync(SETTINGS_FILE)), req.user.companyId);
         const businessInfo = settings.businessInfo || {};
 
         // Send email
@@ -902,7 +902,7 @@ router.post('/', idempotencyMiddleware, validate(saleSchema), async (req, res) =
             try {
                 const { SETTINGS_FILE } = require('../config/paths');
                 const { readJson, getUserSettings } = require('../utils/helpers');
-                const allSettings = readJson(SETTINGS_FILE);
+                const allSettings = (await readJsonAsync(SETTINGS_FILE));
                 const userSettings = getUserSettings(allSettings, req.user.companyId);
                 const bizInfo = userSettings?.businessInfo || {};
 

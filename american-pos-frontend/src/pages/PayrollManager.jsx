@@ -830,10 +830,10 @@ export default function PayrollManager() {
                 <div className="space-y-4">
                     <div className="bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                         <div className="w-full sm:w-96">
-                            <label className="text-[10px] font-mono uppercase tracking-wider text-slate-500 block mb-1">
+                            <label htmlFor="field-payrollmanager-1" className="text-[10px] font-mono uppercase tracking-wider text-slate-500 block mb-1">
                                 Seleccionar Período Liquidado:
                             </label>
-                            <select
+                            <select id="field-payrollmanager-1"
                                 value={selectedPeriodForReceipts}
                                 onChange={(e) => setSelectedPeriodForReceipts(e.target.value)}
                                 className="w-full h-9 px-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-xs font-semibold"
@@ -999,8 +999,8 @@ export default function PayrollManager() {
                         <form onSubmit={handleSaveEmployee} className="space-y-3 text-xs">
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Cédula de Identidad *</label>
-                                    <input
+                                    <label htmlFor="field-payrollmanager-2" className="block font-semibold text-slate-500 mb-1">Cédula de Identidad *</label>
+                                    <input id="field-payrollmanager-2"
                                         type="text"
                                         placeholder="V-18452910"
                                         required
@@ -1010,8 +1010,8 @@ export default function PayrollManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Condición Laboral</label>
-                                    <select
+                                    <label htmlFor="field-payrollmanager-3" className="block font-semibold text-slate-500 mb-1">Condición Laboral</label>
+                                    <select id="field-payrollmanager-3"
                                         value={employeeForm.status}
                                         onChange={(e) => setEmployeeForm({ ...employeeForm, status: e.target.value })}
                                         className="w-full h-9 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
@@ -1026,8 +1026,8 @@ export default function PayrollManager() {
 
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Nombres *</label>
-                                    <input
+                                    <label htmlFor="field-payrollmanager-4" className="block font-semibold text-slate-500 mb-1">Nombres *</label>
+                                    <input id="field-payrollmanager-4"
                                         type="text"
                                         required
                                         value={employeeForm.firstName}
@@ -1036,8 +1036,8 @@ export default function PayrollManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Apellidos *</label>
-                                    <input
+                                    <label htmlFor="field-payrollmanager-5" className="block font-semibold text-slate-500 mb-1">Apellidos *</label>
+                                    <input id="field-payrollmanager-5"
                                         type="text"
                                         required
                                         value={employeeForm.lastName}
@@ -1049,8 +1049,8 @@ export default function PayrollManager() {
 
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Cargo Desempeñado</label>
-                                    <input
+                                    <label htmlFor="field-payrollmanager-6" className="block font-semibold text-slate-500 mb-1">Cargo Desempeñado</label>
+                                    <input id="field-payrollmanager-6"
                                         type="text"
                                         value={employeeForm.position}
                                         onChange={(e) => setEmployeeForm({ ...employeeForm, position: e.target.value })}
@@ -1058,8 +1058,8 @@ export default function PayrollManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Departamento</label>
-                                    <select
+                                    <label htmlFor="field-payrollmanager-7" className="block font-semibold text-slate-500 mb-1">Departamento</label>
+                                    <select id="field-payrollmanager-7"
                                         value={employeeForm.department}
                                         onChange={(e) => setEmployeeForm({ ...employeeForm, department: e.target.value })}
                                         className="w-full h-9 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
@@ -1074,8 +1074,8 @@ export default function PayrollManager() {
 
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Sueldo Base Mensual (USD) *</label>
-                                    <input
+                                    <label htmlFor="field-payrollmanager-8" className="block font-semibold text-slate-500 mb-1">Sueldo Base Mensual (USD) *</label>
+                                    <input id="field-payrollmanager-8"
                                         type="number"
                                         step="0.01"
                                         required
@@ -1089,8 +1089,8 @@ export default function PayrollManager() {
                                     </span>
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Cestaticket Mensual (USD)</label>
-                                    <input
+                                    <label htmlFor="field-payrollmanager-9" className="block font-semibold text-slate-500 mb-1">Cestaticket Mensual (USD)</label>
+                                    <input id="field-payrollmanager-9"
                                         type="number"
                                         step="0.01"
                                         placeholder="40.00"
@@ -1106,8 +1106,8 @@ export default function PayrollManager() {
 
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Banco Receptor</label>
-                                    <input
+                                    <label htmlFor="field-payrollmanager-10" className="block font-semibold text-slate-500 mb-1">Banco Receptor</label>
+                                    <input id="field-payrollmanager-10"
                                         type="text"
                                         placeholder="Banesco / BDV / Pago Móvil"
                                         value={employeeForm.bankName}
@@ -1116,8 +1116,8 @@ export default function PayrollManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Cuenta Bancaria (20 dígitos)</label>
-                                    <input
+                                    <label htmlFor="field-payrollmanager-11" className="block font-semibold text-slate-500 mb-1">Cuenta Bancaria (20 dígitos)</label>
+                                    <input id="field-payrollmanager-11"
                                         type="text"
                                         maxLength={20}
                                         placeholder="01340000000000000000"
@@ -1157,8 +1157,8 @@ export default function PayrollManager() {
                         </h3>
                         <form onSubmit={handleCreatePeriod} className="space-y-3 text-xs">
                             <div>
-                                <label className="block font-semibold text-slate-500 mb-1">Denominación del Período:</label>
-                                <input
+                                <label htmlFor="field-payrollmanager-12" className="block font-semibold text-slate-500 mb-1">Denominación del Período:</label>
+                                <input id="field-payrollmanager-12"
                                     type="text"
                                     required
                                     value={newPeriodForm.periodName}
@@ -1168,8 +1168,8 @@ export default function PayrollManager() {
                             </div>
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Fecha Inicio:</label>
-                                    <input
+                                    <label htmlFor="field-payrollmanager-13" className="block font-semibold text-slate-500 mb-1">Fecha Inicio:</label>
+                                    <input id="field-payrollmanager-13"
                                         type="date"
                                         required
                                         value={newPeriodForm.startDate}
@@ -1178,8 +1178,8 @@ export default function PayrollManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Fecha Cierre:</label>
-                                    <input
+                                    <label htmlFor="field-payrollmanager-14" className="block font-semibold text-slate-500 mb-1">Fecha Cierre:</label>
+                                    <input id="field-payrollmanager-14"
                                         type="date"
                                         required
                                         value={newPeriodForm.endDate}
@@ -1190,8 +1190,8 @@ export default function PayrollManager() {
                             </div>
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Fecha de Pago:</label>
-                                    <input
+                                    <label htmlFor="field-payrollmanager-15" className="block font-semibold text-slate-500 mb-1">Fecha de Pago:</label>
+                                    <input id="field-payrollmanager-15"
                                         type="date"
                                         required
                                         value={newPeriodForm.paymentDate}
@@ -1200,8 +1200,8 @@ export default function PayrollManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Modalidad:</label>
-                                    <select
+                                    <label htmlFor="field-payrollmanager-16" className="block font-semibold text-slate-500 mb-1">Modalidad:</label>
+                                    <select id="field-payrollmanager-16"
                                         value={newPeriodForm.frequency}
                                         onChange={(e) => setNewPeriodForm({ ...newPeriodForm, frequency: e.target.value })}
                                         className="w-full h-9 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"

@@ -27,6 +27,7 @@ import CheckoutExpressView from './checkout/CheckoutExpressView';
 import CheckoutSplitView from './checkout/CheckoutSplitView';
 import CheckoutSuccessOverlay from './checkout/CheckoutSuccessOverlay';
 import CheckoutPaymentQrModal from './checkout/CheckoutPaymentQrModal';
+import { computeCheckoutStats } from '../utils/checkoutStatsCalculator';
 
 export default function CheckoutModal({
     isOpen,
@@ -301,7 +302,6 @@ export default function CheckoutModal({
 
     // === VORTEX MATH ENGINE REFACTOR (BigInt exact 10^8 precision) ===
     const toInt = (val) => Number(VortexMathEngine.toBigInt(val));
-    const fromInt = (val) => VortexMathEngine.fromBigInt(BigInt(Math.round(val)));
 
     // Helper unificado para Binance Pay (USDT): respeta tasa P2P pactada si existe, o paridad 1:1 con BCV por defecto
     const getEffectiveBinanceRate = useCallback((methodId = null, explicitCryptoRate = null) => {
@@ -317,123 +317,18 @@ export default function CheckoutModal({
         return activeExchangeRate > 0 ? activeExchangeRate : 1;
     }, [methods, businessSettings?.binanceRate, activeExchangeRate]);
 
-    const stats = useMemo(() => {
-        const promoSavingsUsd = Number(activePaymentPromo?.savings) || 0;
-        const effectiveTotalUsd = Math.max(0, (Number(total) || 0) - promoSavingsUsd);
-        const totalUsdInt = toInt(effectiveTotalUsd);
-        const totalVesInt = toInt(precisionRound(effectiveTotalUsd * activeExchangeRate, 2));
-
-        let usableUsdInt = 0;
-        let usableVesInt = 0;
-        let igtfUsdInt = 0;
-        let activeBinanceRateUsed = 0;
-
-        Object.entries(payments).forEach(([methodId, data]) => {
-            const amountInt = toInt(data.amount);
-            if (amountInt === 0) return;
-
-            const isBinance = !isSingle && (data.currency === 'USDT' || methodId === 'binance_usdt' || methodId.includes('binance'));
-            const isForeignEur = !isSingle && (data.currency === 'EUR' || methodId === 'cash_eur');
-            if (isBinance) {
-                const binRate = getEffectiveBinanceRate(methodId, data.cryptoRate);
-                activeBinanceRateUsed = binRate;
-                const amountVesInt = toInt(precisionRound(fromInt(amountInt) * binRate, 2));
-                const amountUsdInt = activeExchangeRate > 0 ? Math.round(amountVesInt / activeExchangeRate) : amountInt;
-
-                const isCryptoIgtfApplicable = igtfEnabled && businessSettings?.binanceIgtfEnabled === true;
-                if (isCryptoIgtfApplicable) {
-                    const requiredPrincipal = Math.max(0, totalUsdInt - usableUsdInt);
-                    const maxUsableFromBill = Math.round(amountUsdInt / (1 + (igtfRate / 100)));
-                    const appliedPrincipal = Math.min(requiredPrincipal, maxUsableFromBill);
-                    const tax = Math.round(appliedPrincipal * (igtfRate / 100));
-                    const usable = amountUsdInt - tax;
-
-                    igtfUsdInt += tax;
-                    usableUsdInt += usable;
-                    usableVesInt += toInt(precisionRound(fromInt(usable) * activeExchangeRate, 2));
-                } else {
-                    usableUsdInt += amountUsdInt;
-                    usableVesInt += amountVesInt;
-                }
-            } else if (isForeignEur) {
-                const effEurRate = Number(data.eurRate || activeEuroRate || activeExchangeRate || 1);
-                const amountVesInt = toInt(precisionRound(fromInt(amountInt) * effEurRate, 2));
-                const amountUsdInt = activeExchangeRate > 0 ? Math.round(amountVesInt / activeExchangeRate) : amountInt;
-
-                if (igtfEnabled) {
-                    const requiredPrincipal = Math.max(0, totalUsdInt - usableUsdInt);
-                    const maxUsableFromBill = Math.round(amountUsdInt / (1 + (igtfRate / 100)));
-                    const appliedPrincipal = Math.min(requiredPrincipal, maxUsableFromBill);
-                    const tax = Math.round(appliedPrincipal * (igtfRate / 100));
-                    const usable = amountUsdInt - tax;
-
-                    igtfUsdInt += tax;
-                    usableUsdInt += usable;
-                    usableVesInt += toInt(precisionRound(fromInt(usable) * activeExchangeRate, 2));
-                } else {
-                    usableUsdInt += amountUsdInt;
-                    usableVesInt += amountVesInt;
-                }
-            } else if (isSingle || data.currency === 'USD') {
-                const isIgtfApplicable = !isSingle && igtfEnabled && data.currency === 'USD' && methodId !== 'zelle' && methodId !== 'fiado';
-                if (isIgtfApplicable) {
-                    const requiredPrincipal = Math.max(0, totalUsdInt - usableUsdInt);
-                    const maxUsableFromBill = Math.round(amountInt / (1 + (igtfRate / 100)));
-                    const appliedPrincipal = Math.min(requiredPrincipal, maxUsableFromBill);
-                    const tax = Math.round(appliedPrincipal * (igtfRate / 100));
-                    const usable = amountInt - tax;
-                    
-                    igtfUsdInt += tax;
-                    usableUsdInt += usable;
-                    usableVesInt += toInt(precisionRound(fromInt(usable) * activeExchangeRate, 2));
-                } else {
-                    usableUsdInt += amountInt;
-                    usableVesInt += toInt(precisionRound(fromInt(amountInt) * activeExchangeRate, 2));
-                }
-            } else {
-                usableVesInt += amountInt;
-                usableUsdInt += Math.round(amountInt / activeExchangeRate);
-            }
-        });
-
-        const hasBinancePayment = !isSingle && Object.entries(payments).some(([k, v]) => (v.currency === 'USDT' || k.includes('binance')) && toInt(v.amount) > 0);
-        const hasForeignEurPayment = !isSingle && Object.entries(payments).some(([k, v]) => (v.currency === 'EUR' || k === 'cash_eur') && toInt(v.amount) > 0);
-        // Tolerancia proporcional al redondeo de 2 decimales de USDT/EUR (±0.006) para evitar residuos fantasma
-        const baseBinanceTolBs = Number(businessSettings?.binanceRoundingToleranceBs ?? 0.50);
-        const effBinRate = activeBinanceRateUsed > 0 ? activeBinanceRateUsed : getEffectiveBinanceRate();
-        const dynamicBinanceTolBs = Math.max(baseBinanceTolBs, effBinRate * 0.006, activeExchangeRate * 0.006);
-        const dynamicEurTolBs = Math.max(0.50, activeEuroRate * 0.006, activeExchangeRate * 0.006);
-        // En cobros estándar, tolerar hasta 0.01 Bs (1 céntimo) evita bloqueos por discrepancias de redondeo USD<->VES a tasas altas
-        const roundingToleranceBs = hasBinancePayment
-            ? dynamicBinanceTolBs
-            : (hasForeignEurPayment ? dynamicEurTolBs : 0.01);
-        const toleranceInt = toInt(roundingToleranceBs);
-
-        const isInsufficient = (totalVesInt - usableVesInt) > toleranceInt;
-        const rawChangeBsInt = !isInsufficient ? Math.max(0, usableVesInt - totalVesInt) : 0;
-        const rawChangeUsdInt = !isInsufficient ? Math.max(0, usableUsdInt - totalUsdInt) : 0;
-
-        // Si el excedente es meramente por redondeo de medio centavo de USDT/EUR, no generar vuelto artificial
-        const hasFxRounding = hasBinancePayment || hasForeignEurPayment;
-        const changeBsInt = (hasFxRounding && rawChangeBsInt <= toleranceInt) ? 0 : rawChangeBsInt;
-        const changeUsdInt = (hasFxRounding && rawChangeBsInt <= toleranceInt) ? 0 : rawChangeUsdInt;
-
-        const remainingBsInt = isInsufficient ? Math.max(0, totalVesInt - usableVesInt) : 0;
-        const remainingUsdInt = isInsufficient ? Math.max(0, totalUsdInt - usableUsdInt) : 0;
-
-        return {
-            isInsufficient,
-            currentIgtfUsd: fromInt(igtfUsdInt),
-            totalToPayUsd: fromInt(totalUsdInt + igtfUsdInt),
-            totalToPayVes: fromInt(totalVesInt + Math.round(igtfUsdInt * activeExchangeRate)),
-            receivedVes: fromInt(usableVesInt + Math.round(igtfUsdInt * activeExchangeRate)),
-            receivedUsd: fromInt(usableUsdInt + igtfUsdInt),
-            changeBs: fromInt(changeBsInt),
-            changeUsd: fromInt(changeUsdInt),
-            remainingBs: fromInt(remainingBsInt),
-            remainingUsd: fromInt(remainingUsdInt)
-        };
-    }, [payments, total, activePaymentPromo?.savings, activeExchangeRate, activeEuroRate, isSingle, igtfEnabled, igtfRate, businessSettings, getEffectiveBinanceRate]);
+    const stats = useMemo(() => computeCheckoutStats({
+        payments,
+        total,
+        promoSavingsUsd: activePaymentPromo?.savings,
+        activeExchangeRate,
+        activeEuroRate,
+        isSingle,
+        igtfEnabled,
+        igtfRate,
+        businessSettings,
+        getEffectiveBinanceRate
+    }), [payments, total, activePaymentPromo?.savings, activeExchangeRate, activeEuroRate, isSingle, igtfEnabled, igtfRate, businessSettings, getEffectiveBinanceRate]);
 
     const {
         isInsufficient,

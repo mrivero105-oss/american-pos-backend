@@ -115,12 +115,12 @@ export default function MobileControlledMedModal({
             </div>
           )}
           <div>
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-300 block mb-1">
+            <label htmlFor="field-mobilecontrolledmedmod-1" className="text-[10px] font-bold uppercase tracking-wider text-slate-300 block mb-1">
               Médico Tratante / Especialista *
             </label>
             <div className="relative">
               <User size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
+              <input id="field-mobilecontrolledmedmod-1"
                 type="text"
                 enterKeyHint="next"
                 required
@@ -134,10 +134,10 @@ export default function MobileControlledMedModal({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-300 block mb-1">
+              <label htmlFor="field-mobilecontrolledmedmod-2" className="text-[10px] font-bold uppercase tracking-wider text-slate-300 block mb-1">
                 C.I. / RIF Paciente *
               </label>
-              <input
+              <input id="field-mobilecontrolledmedmod-2"
                 type="text"
                 enterKeyHint="next"
                 required
@@ -148,10 +148,10 @@ export default function MobileControlledMedModal({
               />
             </div>
             <div>
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-300 block mb-1">
+              <label htmlFor="field-mobilecontrolledmedmod-3" className="text-[10px] font-bold uppercase tracking-wider text-slate-300 block mb-1">
                 Nº de Récipe *
               </label>
-              <input
+              <input id="field-mobilecontrolledmedmod-3"
                 type="text"
                 enterKeyHint="next"
                 required
@@ -164,10 +164,10 @@ export default function MobileControlledMedModal({
           </div>
 
           <div>
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-300 block mb-1">
+            <label htmlFor="field-mobilecontrolledmedmod-4" className="text-[10px] font-bold uppercase tracking-wider text-slate-300 block mb-1">
               Fecha de Emisión de Récipe
             </label>
-            <input
+            <input id="field-mobilecontrolledmedmod-4"
               type="date"
               enterKeyHint="done"
               required

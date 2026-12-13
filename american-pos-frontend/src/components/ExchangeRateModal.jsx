@@ -297,7 +297,7 @@ export default function ExchangeRateModal({ isOpen, onClose, currentRate, curren
 
                 {/* Input de tasa aplicada */}
                 <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <label htmlFor="field-exchangeratemodal-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                         Tasa aplicada en caja (Bs por 1 USD)
                     </label>
                     <div className="relative">
@@ -305,7 +305,7 @@ export default function ExchangeRateModal({ isOpen, onClose, currentRate, curren
                             <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-r border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-500 dark:text-slate-400 select-none">
                                 $1.00 =
                             </div>
-                            <input
+                            <input id="field-exchangeratemodal-1"
                                 ref={inputRef}
                                 type="text"
                                 inputMode="decimal"
@@ -342,14 +342,14 @@ export default function ExchangeRateModal({ isOpen, onClose, currentRate, curren
                 {/* Input de tasa Euro BCV */}
                 {!isSingleDollar && (
                     <div className="space-y-1.5">
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        <label htmlFor="field-exchangeratemodal-2" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                             Tasa Euro BCV (Bs por 1 EUR) <span className="font-normal text-slate-400">· cobros en €</span>
                         </label>
                         <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-950 focus-within:ring-2 focus-within:ring-indigo-500/20 focus-within:border-indigo-500 transition-all overflow-hidden shadow-sm">
                             <div className="px-3.5 py-2 bg-indigo-50/70 dark:bg-indigo-950/40 border-r border-slate-200 dark:border-slate-700 text-xs font-bold text-indigo-600 dark:text-indigo-400 select-none">
                                 €1.00 =
                             </div>
-                            <input
+                            <input id="field-exchangeratemodal-2"
                                 type="text"
                                 inputMode="decimal"
                                 value={euroRate}
@@ -384,8 +384,8 @@ export default function ExchangeRateModal({ isOpen, onClose, currentRate, curren
 
                 {/* Sincronización automática */}
                 <div className="pt-1">
-                    <label className="flex items-start gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/50 dark:bg-slate-800/40 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer select-none">
-                        <input
+                    <label htmlFor="field-exchangeratemodal-3" className="flex items-start gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/50 dark:bg-slate-800/40 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer select-none">
+                        <input id="field-exchangeratemodal-3"
                             type="checkbox"
                             checked={autoUpdate}
                             onChange={(e) => setAutoUpdate(e.target.checked)}

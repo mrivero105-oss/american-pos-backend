@@ -31,9 +31,24 @@ const cloudFullSyncSchema = z.object({
     body: z.object({}).passthrough().optional()
 });
 
+const retryFailedOutboxSchema = z.object({
+    body: z.object({
+        ids: z.array(z.string().uuid()).max(100).optional(),
+        processNow: z.boolean().optional()
+    }).passthrough().optional()
+});
+
+const discardFailedOutboxSchema = z.object({
+    body: z.object({
+        ids: z.array(z.string().uuid()).min(1).max(100)
+    }).passthrough()
+});
+
 module.exports = {
     cloudConfigPutSchema,
     cloudConfigTestSchema,
     offlineSalesSyncSchema,
-    cloudFullSyncSchema
+    cloudFullSyncSchema,
+    retryFailedOutboxSchema,
+    discardFailedOutboxSchema
 };

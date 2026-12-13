@@ -117,7 +117,7 @@ export default function SupplierModal({ isOpen, onClose, onSave, supplier = null
                                 <div className="flex flex-col md:flex-row gap-5 items-start">
                                     {/* Logo Upload Section */}
                                     <div className="flex flex-col items-center gap-2 self-center md:self-start w-32 shrink-0">
-                                        <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider text-center">Logo</label>
+                                        <label htmlFor="field-suppliermodal-1" className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider text-center">Logo</label>
                                         <div 
                                             onClick={triggerFileInput}
                                             className={`w-28 h-28 rounded-2xl flex items-center justify-center cursor-pointer border-2 transition-all duration-200 overflow-hidden relative group shadow-sm hover:scale-[1.02] active:scale-95 ${
@@ -154,7 +154,7 @@ export default function SupplierModal({ isOpen, onClose, onSave, supplier = null
                                                 </div>
                                             )}
                                         </div>
-                                        <input 
+                                        <input id="field-suppliermodal-1" 
                                             type="file" 
                                             ref={fileInputRef} 
                                             onChange={handleImageChange} 
@@ -193,12 +193,12 @@ export default function SupplierModal({ isOpen, onClose, onSave, supplier = null
 
                                     <div className="flex-1 space-y-4 w-full">
                                         <div className="space-y-1.5">
-                                            <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Razón Social / Nombre *</label>
+                                            <label htmlFor="field-suppliermodal-2" className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Razón Social / Nombre *</label>
                                             <div className="relative">
                                                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
                                                     <User size={16} />
                                                 </div>
-                                                <input
+                                                <input id="field-suppliermodal-2"
                                                     required
                                                     type="text"
                                                     name="name"
@@ -212,12 +212,12 @@ export default function SupplierModal({ isOpen, onClose, onSave, supplier = null
 
                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                             <div className="space-y-1.5">
-                                                <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Persona de Contacto</label>
+                                                <label htmlFor="field-suppliermodal-3" className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Persona de Contacto</label>
                                                 <div className="relative">
                                                     <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
                                                         <User size={16} />
                                                     </div>
-                                                    <input
+                                                    <input id="field-suppliermodal-3"
                                                         type="text"
                                                         name="contact"
                                                         value={formData.contact}
@@ -229,12 +229,12 @@ export default function SupplierModal({ isOpen, onClose, onSave, supplier = null
                                             </div>
 
                                             <div className="space-y-1.5">
-                                                <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Teléfono</label>
+                                                <label htmlFor="field-suppliermodal-4" className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Teléfono</label>
                                                 <div className="relative">
                                                     <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
                                                         <Phone size={16} />
                                                     </div>
-                                                    <input
+                                                    <input id="field-suppliermodal-4"
                                                         type="tel"
                                                         name="phone"
                                                         value={formData.phone}
@@ -249,12 +249,12 @@ export default function SupplierModal({ isOpen, onClose, onSave, supplier = null
                                 </div>
 
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Correo Electrónico</label>
+                                    <label htmlFor="field-suppliermodal-5" className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Correo Electrónico</label>
                                     <div className="relative">
                                         <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
                                             <Mail size={16} />
                                         </div>
-                                        <input
+                                        <input id="field-suppliermodal-5"
                                             type="email"
                                             name="email"
                                             value={formData.email}
@@ -266,12 +266,12 @@ export default function SupplierModal({ isOpen, onClose, onSave, supplier = null
                                 </div>
 
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Dirección Fiscal / Operaciones</label>
+                                    <label htmlFor="field-suppliermodal-6" className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Dirección Fiscal / Operaciones</label>
                                     <div className="relative">
                                         <div className="absolute top-2.5 left-3 pointer-events-none text-slate-400">
                                             <MapPin size={16} />
                                         </div>
-                                        <textarea
+                                        <textarea id="field-suppliermodal-6"
                                             name="address"
                                             value={formData.address}
                                             onChange={handleChange}
@@ -283,12 +283,12 @@ export default function SupplierModal({ isOpen, onClose, onSave, supplier = null
                                 </div>
 
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Notas Adicionales</label>
+                                    <label htmlFor="field-suppliermodal-7" className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Notas Adicionales</label>
                                     <div className="relative">
                                         <div className="absolute top-2.5 left-3 pointer-events-none text-slate-400">
                                             <FileText size={16} />
                                         </div>
-                                        <textarea
+                                        <textarea id="field-suppliermodal-7"
                                             name="notes"
                                             value={formData.notes}
                                             onChange={handleChange}

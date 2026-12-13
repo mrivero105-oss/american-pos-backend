@@ -185,10 +185,10 @@ export default function QuickStockAdjustModal({ isOpen, onClose, product, onSave
                     {/* Quantity Input & Projected Stock */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                         <div>
-                            <label className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1.5">
+                            <label htmlFor="field-quickstockadjustmodal-1" className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1.5">
                                 {adjustType === 'set' ? 'Nuevo Stock Real' : 'Cantidad a Ajustar'}
                             </label>
-                            <input
+                            <input id="field-quickstockadjustmodal-1"
                                 type="number"
                                 step={product.isSoldByWeight ? '0.001' : '1'}
                                 min="0"
@@ -216,10 +216,10 @@ export default function QuickStockAdjustModal({ isOpen, onClose, product, onSave
 
                     {/* Reason Selector */}
                     <div>
-                        <label className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1.5">
+                        <label htmlFor="field-quickstockadjustmodal-2" className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1.5">
                             Motivo del Ajuste (Kardex)
                         </label>
-                        <select
+                        <select id="field-quickstockadjustmodal-2"
                             value={reason}
                             onChange={(e) => setReason(e.target.value)}
                             className="w-full px-4 py-3 min-h-[44px] bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-2xl text-slate-900 dark:text-white text-base sm:text-xs font-black uppercase tracking-wider focus:border-primary-500 focus:outline-none cursor-pointer"

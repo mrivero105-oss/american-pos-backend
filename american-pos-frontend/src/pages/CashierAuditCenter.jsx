@@ -1394,10 +1394,10 @@ export default function CashierAuditCenter() {
                         </div>
 
                         <div>
-                            <label className="text-[10px] font-black uppercase text-slate-400 tracking-wider block mb-1.5">
+                            <label htmlFor="field-cashierauditcenter-1" className="text-[10px] font-black uppercase text-slate-400 tracking-wider block mb-1.5">
                                 Motivo del Cierre Forzado *
                             </label>
-                            <textarea
+                            <textarea id="field-cashierauditcenter-1"
                                 value={forceCloseModal.reason}
                                 onChange={e => setForceCloseModal({ ...forceCloseModal, reason: e.target.value })}
                                 placeholder="Ej: Cajero abandonó el puesto / Corte de energía en terminal..."
@@ -1448,10 +1448,10 @@ export default function CashierAuditCenter() {
                         </div>
 
                         <div>
-                            <label className="text-[10px] font-black uppercase text-slate-400 tracking-wider block mb-1.5">
+                            <label htmlFor="field-cashierauditcenter-2" className="text-[10px] font-black uppercase text-slate-400 tracking-wider block mb-1.5">
                                 Nombre de Caja / Terminal
                             </label>
-                            <input
+                            <input id="field-cashierauditcenter-2"
                                 type="text"
                                 value={renameModal.name}
                                 onChange={e => setRenameModal({ ...renameModal, name: e.target.value })}

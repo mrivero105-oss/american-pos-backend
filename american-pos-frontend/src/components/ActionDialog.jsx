@@ -667,10 +667,10 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                         {type === 'ADD_MANUAL' && (
                             <div className="space-y-3">
                                 <div>
-                                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                                    <label htmlFor="field-actiondialog-1" className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
                                         Descripción
                                     </label>
-                                    <input
+                                    <input id="field-actiondialog-1"
                                         type="text"
                                         required
                                         autoFocus
@@ -682,10 +682,10 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                 </div>
                                 <div className={`grid ${currencyMode === 'USD' ? 'grid-cols-1' : 'grid-cols-2'} gap-3`}>
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                                        <label htmlFor="field-actiondialog-2" className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
                                             Precio (USD)
                                         </label>
-                                        <input
+                                        <input id="field-actiondialog-2"
                                             type="text"
                                             inputMode="decimal"
                                             value={secondaryValue}
@@ -704,10 +704,10 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                     </div>
                                     {currencyMode !== 'USD' && (
                                         <div>
-                                            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                                            <label htmlFor="field-actiondialog-3" className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
                                                 Precio (Bs)
                                             </label>
-                                            <input
+                                            <input id="field-actiondialog-3"
                                                 type="text"
                                                 inputMode="decimal"
                                                 value={tertiaryValue}
@@ -808,11 +808,11 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                     {/* Porcentaje de Comisión */}
                                     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
                                         <div className="flex items-center justify-between gap-2 mb-2">
-                                            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                                            <label htmlFor="field-actiondialog-4" className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                                                 Comisión del servicio (%)
                                             </label>
                                             <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1 w-24">
-                                                <input
+                                                <input id="field-actiondialog-4"
                                                     type="text"
                                                     inputMode="decimal"
                                                     value={commissionPct}
@@ -888,12 +888,12 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                     <div className={`grid ${currencyMode === 'USD' ? 'grid-cols-1' : 'grid-cols-2'} gap-3`}>
                                         {currencyMode !== 'USD' && (
                                             <div className={`rounded-xl border p-3 transition-colors ${lastEdited === 'VES' ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50'}`}>
-                                                <label className="block text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 mb-1">
+                                                <label htmlFor="field-actiondialog-5" className="block text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 mb-1">
                                                     Precio en Bs (VES)
                                                 </label>
                                                 <div className="flex items-center gap-1.5">
                                                     <span className="text-sm font-extrabold text-emerald-600 dark:text-emerald-400">Bs</span>
-                                                    <input
+                                                    <input id="field-actiondialog-5"
                                                         type="text"
                                                         inputMode="decimal"
                                                         autoFocus={currencyMode !== 'USD'}
@@ -918,12 +918,12 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                         )}
 
                                         <div className={`rounded-xl border p-3 transition-colors ${lastEdited === 'USD' ? 'border-sky-500 bg-sky-50/40 dark:bg-sky-950/20' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50'}`}>
-                                            <label className="block text-[11px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-400 mb-1">
+                                            <label htmlFor="field-actiondialog-6" className="block text-[11px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-400 mb-1">
                                                 Precio en $ (USD)
                                             </label>
                                             <div className="flex items-center gap-1.5">
                                                 <span className="text-sm font-extrabold text-sky-600 dark:text-sky-400">$</span>
-                                                <input
+                                                <input id="field-actiondialog-6"
                                                     type="text"
                                                     inputMode="decimal"
                                                     autoFocus={currencyMode === 'USD'}
@@ -950,7 +950,7 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                     {/* Cantidad y Detalle opcional */}
                                     <div className="grid grid-cols-12 gap-3">
                                         <div className="col-span-5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-2.5">
-                                            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                                            <label htmlFor="field-actiondialog-7" className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
                                                 Cantidad
                                             </label>
                                             <div className="flex items-center justify-between gap-1">
@@ -961,7 +961,7 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                                 >
                                                     <Minus size={13} />
                                                 </button>
-                                                <input
+                                                <input id="field-actiondialog-7"
                                                     type="text"
                                                     inputMode="decimal"
                                                     value={serviceQty}
@@ -979,10 +979,10 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                         </div>
 
                                         <div className="col-span-7 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-2.5">
-                                            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                                            <label htmlFor="field-actiondialog-8" className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
                                                 Detalle (Opcional)
                                             </label>
-                                            <input
+                                            <input id="field-actiondialog-8"
                                                 type="text"
                                                 value={serviceNote}
                                                 onChange={e => setServiceNote(e.target.value)}
@@ -1341,11 +1341,11 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                         <div className={`grid ${currencyMode === 'USD' ? 'grid-cols-1' : 'grid-cols-2'} gap-2`}>
                                             {/* USD Input */}
                                             <div className={`relative rounded-lg transition-colors border p-2 ${activeInput === 'USD' ? 'border-sky-500 ring-1 ring-sky-500 bg-sky-50/40 dark:bg-sky-950/20' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'}`}>
-                                                <label className="text-[8px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-0.5">
+                                                <label htmlFor="field-actiondialog-9" className="text-[8px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-0.5">
                                                     Monto en $ (USD)
                                                 </label>
                                                 <div className="flex items-center">
-                                                    <input
+                                                    <input id="field-actiondialog-9"
                                                         type="text"
                                                         inputMode="decimal"
                                                         value={secondaryValue}
@@ -1374,11 +1374,11 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                             {/* VES Input */}
                                             {currencyMode !== 'USD' && (
                                                 <div className={`relative rounded-lg transition-colors border p-2 ${activeInput === 'VES' ? 'border-emerald-500 ring-1 ring-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'}`}>
-                                                    <label className="text-[8px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-0.5">
+                                                    <label htmlFor="field-actiondialog-10" className="text-[8px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-0.5">
                                                         Monto en Bs (VES)
                                                     </label>
                                                     <div className="flex items-center">
-                                                        <input
+                                                        <input id="field-actiondialog-10"
                                                             type="text"
                                                             inputMode="decimal"
                                                             value={tertiaryValue}
@@ -1514,10 +1514,10 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
 
                         {(type === 'DISCOUNT_PROMPT' || type === 'HOLD_SALE') && (
                             <div>
-                                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
+                                <label htmlFor="field-actiondialog-11" className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
                                     {type === 'HOLD_SALE' ? 'Referencia o cliente' : 'Porcentaje de descuento (%)'}
                                 </label>
-                                <input
+                                <input id="field-actiondialog-11"
                                     type="text"
                                     inputMode={type === 'HOLD_SALE' ? 'text' : 'decimal'}
                                     required

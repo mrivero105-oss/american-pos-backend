@@ -41,11 +41,11 @@ export default function RegisterSetupModal({ isOpen }) {
                 </div>
                 
                 <div className="p-5 sm:p-8 pb-safe sm:pb-8">
-                    <label className="block text-xs font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-3">
+                    <label htmlFor="field-registersetupmodal-1" className="block text-xs font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-3">
                         Nombre del Dispositivo / Caja
                     </label>
                     <div className="relative">
-                        <input 
+                        <input id="field-registersetupmodal-1" 
                             type="text"
                             value={name}
                             onChange={(e) => {

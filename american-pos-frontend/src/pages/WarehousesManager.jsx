@@ -1174,8 +1174,8 @@ export default function WarehousesManager() {
 
                             <div className="space-y-3 pt-2">
                                 <div>
-                                    <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Producto</label>
-                                    <select
+                                    <label htmlFor="field-warehousesmanager-1" className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Producto</label>
+                                    <select id="field-warehousesmanager-1"
                                         value={simProduct}
                                         onChange={e => setSimProduct(e.target.value)}
                                         className="w-full mt-1 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg outline-none text-slate-900 dark:text-white focus:border-slate-400 transition-colors"
@@ -1188,8 +1188,8 @@ export default function WarehousesManager() {
                                 </div>
 
                                 <div>
-                                    <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Lista de Precios</label>
-                                    <select
+                                    <label htmlFor="field-warehousesmanager-2" className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Lista de Precios</label>
+                                    <select id="field-warehousesmanager-2"
                                         value={simPriceList}
                                         onChange={e => setSimPriceList(e.target.value)}
                                         className="w-full mt-1 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg outline-none text-slate-900 dark:text-white focus:border-slate-400 transition-colors"
@@ -1202,8 +1202,8 @@ export default function WarehousesManager() {
                                 </div>
 
                                 <div>
-                                    <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Cantidad</label>
-                                    <input
+                                    <label htmlFor="field-warehousesmanager-3" className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Cantidad</label>
+                                    <input id="field-warehousesmanager-3"
                                         type="number"
                                         min="1"
                                         value={simQuantity}
@@ -1252,8 +1252,8 @@ export default function WarehousesManager() {
                         </div>
                         <form onSubmit={handleSaveWarehouse} className="p-5 space-y-4 text-xs">
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300">Nombre del Almacén</label>
-                                <input
+                                <label htmlFor="field-warehousesmanager-4" className="font-bold text-slate-700 dark:text-slate-300">Nombre del Almacén</label>
+                                <input id="field-warehousesmanager-4"
                                     type="text"
                                     required
                                     value={warehouseForm.name}
@@ -1265,8 +1265,8 @@ export default function WarehousesManager() {
 
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="font-bold text-slate-700 dark:text-slate-300">Código</label>
-                                    <input
+                                    <label htmlFor="field-warehousesmanager-5" className="font-bold text-slate-700 dark:text-slate-300">Código</label>
+                                    <input id="field-warehousesmanager-5"
                                         type="text"
                                         value={warehouseForm.code}
                                         onChange={e => setWarehouseForm({ ...warehouseForm, code: e.target.value })}
@@ -1275,8 +1275,8 @@ export default function WarehousesManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="font-bold text-slate-700 dark:text-slate-300">Ubicación / Zona</label>
-                                    <input
+                                    <label htmlFor="field-warehousesmanager-6" className="font-bold text-slate-700 dark:text-slate-300">Ubicación / Zona</label>
+                                    <input id="field-warehousesmanager-6"
                                         type="text"
                                         value={warehouseForm.location}
                                         onChange={e => setWarehouseForm({ ...warehouseForm, location: e.target.value })}
@@ -1287,8 +1287,8 @@ export default function WarehousesManager() {
                             </div>
 
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300">Descripción</label>
-                                <textarea
+                                <label htmlFor="field-warehousesmanager-7" className="font-bold text-slate-700 dark:text-slate-300">Descripción</label>
+                                <textarea id="field-warehousesmanager-7"
                                     value={warehouseForm.description}
                                     onChange={e => setWarehouseForm({ ...warehouseForm, description: e.target.value })}
                                     rows={2}
@@ -1348,8 +1348,8 @@ export default function WarehousesManager() {
                             </div>
 
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300">Nueva Cantidad Física</label>
-                                <input
+                                <label htmlFor="field-warehousesmanager-8" className="font-bold text-slate-700 dark:text-slate-300">Nueva Cantidad Física</label>
+                                <input id="field-warehousesmanager-8"
                                     type="number"
                                     step="any"
                                     required
@@ -1360,8 +1360,8 @@ export default function WarehousesManager() {
                             </div>
 
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300">Motivo del Ajuste</label>
-                                <input
+                                <label htmlFor="field-warehousesmanager-9" className="font-bold text-slate-700 dark:text-slate-300">Motivo del Ajuste</label>
+                                <input id="field-warehousesmanager-9"
                                     type="text"
                                     value={adjustForm.reason}
                                     onChange={e => setAdjustForm({ ...adjustForm, reason: e.target.value })}
@@ -1404,8 +1404,8 @@ export default function WarehousesManager() {
                         <form onSubmit={handleSaveTransfer} className="p-5 flex-1 overflow-y-auto space-y-4 text-xs">
                             <div className="grid grid-cols-2 gap-4">
                                 <div>
-                                    <label className="font-bold text-slate-700 dark:text-slate-300">Almacén Origen</label>
-                                    <select
+                                    <label htmlFor="field-warehousesmanager-10" className="font-bold text-slate-700 dark:text-slate-300">Almacén Origen</label>
+                                    <select id="field-warehousesmanager-10"
                                         value={transferForm.fromWarehouseId}
                                         onChange={e => setTransferForm({ ...transferForm, fromWarehouseId: e.target.value })}
                                         className="w-full mt-1 p-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
@@ -1416,8 +1416,8 @@ export default function WarehousesManager() {
                                     </select>
                                 </div>
                                 <div>
-                                    <label className="font-bold text-slate-700 dark:text-slate-300">Almacén Destino</label>
-                                    <select
+                                    <label htmlFor="field-warehousesmanager-11" className="font-bold text-slate-700 dark:text-slate-300">Almacén Destino</label>
+                                    <select id="field-warehousesmanager-11"
                                         value={transferForm.toWarehouseId}
                                         onChange={e => setTransferForm({ ...transferForm, toWarehouseId: e.target.value })}
                                         className="w-full mt-1 p-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
@@ -1431,8 +1431,8 @@ export default function WarehousesManager() {
 
                             <div className="grid grid-cols-2 gap-4">
                                 <div>
-                                    <label className="font-bold text-slate-700 dark:text-slate-300">Nombre del Chofer / Transportista</label>
-                                    <input
+                                    <label htmlFor="field-warehousesmanager-12" className="font-bold text-slate-700 dark:text-slate-300">Nombre del Chofer / Transportista</label>
+                                    <input id="field-warehousesmanager-12"
                                         type="text"
                                         value={transferForm.driverName}
                                         onChange={e => setTransferForm({ ...transferForm, driverName: e.target.value })}
@@ -1441,8 +1441,8 @@ export default function WarehousesManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="font-bold text-slate-700 dark:text-slate-300">Placa del Vehículo</label>
-                                    <input
+                                    <label htmlFor="field-warehousesmanager-13" className="font-bold text-slate-700 dark:text-slate-300">Placa del Vehículo</label>
+                                    <input id="field-warehousesmanager-13"
                                         type="text"
                                         value={transferForm.vehiclePlate}
                                         onChange={e => setTransferForm({ ...transferForm, vehiclePlate: e.target.value })}
@@ -1454,10 +1454,10 @@ export default function WarehousesManager() {
 
                             {/* Product Search & Selection */}
                             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
-                                <label className="font-bold text-slate-700 dark:text-slate-300">Agregar Productos al Despacho</label>
+                                <label htmlFor="field-warehousesmanager-14" className="font-bold text-slate-700 dark:text-slate-300">Agregar Productos al Despacho</label>
                                 <div className="relative">
                                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
-                                    <input
+                                    <input id="field-warehousesmanager-14"
                                         type="text"
                                         value={transferProdSearch}
                                         onChange={e => setTransferProdSearch(e.target.value)}
@@ -1537,8 +1537,8 @@ export default function WarehousesManager() {
                             </div>
 
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300">Notas / Instrucciones de Envío</label>
-                                <textarea
+                                <label htmlFor="field-warehousesmanager-15" className="font-bold text-slate-700 dark:text-slate-300">Notas / Instrucciones de Envío</label>
+                                <textarea id="field-warehousesmanager-15"
                                     value={transferForm.notes}
                                     onChange={e => setTransferForm({ ...transferForm, notes: e.target.value })}
                                     rows={2}
@@ -1634,8 +1634,8 @@ export default function WarehousesManager() {
                             </table>
 
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300">Notas Generales de Recepción</label>
-                                <textarea
+                                <label htmlFor="field-warehousesmanager-16" className="font-bold text-slate-700 dark:text-slate-300">Notas Generales de Recepción</label>
+                                <textarea id="field-warehousesmanager-16"
                                     value={receptionNotes}
                                     onChange={e => setReceptionNotes(e.target.value)}
                                     rows={2}
@@ -1676,8 +1676,8 @@ export default function WarehousesManager() {
                         </div>
                         <form onSubmit={handleCreateCount} className="p-5 space-y-4 text-xs">
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300">Almacén a Auditar</label>
-                                <select
+                                <label htmlFor="field-warehousesmanager-17" className="font-bold text-slate-700 dark:text-slate-300">Almacén a Auditar</label>
+                                <select id="field-warehousesmanager-17"
                                     value={countForm.warehouseId}
                                     onChange={e => setCountForm({ ...countForm, warehouseId: e.target.value })}
                                     className="w-full mt-1 p-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl"
@@ -1689,8 +1689,8 @@ export default function WarehousesManager() {
                             </div>
 
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300">Responsable / Auditor</label>
-                                <input
+                                <label htmlFor="field-warehousesmanager-18" className="font-bold text-slate-700 dark:text-slate-300">Responsable / Auditor</label>
+                                <input id="field-warehousesmanager-18"
                                     type="text"
                                     value={countForm.countedBy}
                                     onChange={e => setCountForm({ ...countForm, countedBy: e.target.value })}
@@ -1843,8 +1843,8 @@ export default function WarehousesManager() {
                         </div>
                         <form onSubmit={handleSavePriceList} className="p-5 space-y-4 text-xs">
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300">Nombre de la Lista</label>
-                                <input
+                                <label htmlFor="field-warehousesmanager-19" className="font-bold text-slate-700 dark:text-slate-300">Nombre de la Lista</label>
+                                <input id="field-warehousesmanager-19"
                                     type="text"
                                     required
                                     value={priceListForm.name}
@@ -1856,8 +1856,8 @@ export default function WarehousesManager() {
 
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="font-bold text-slate-700 dark:text-slate-300">Código</label>
-                                    <input
+                                    <label htmlFor="field-warehousesmanager-20" className="font-bold text-slate-700 dark:text-slate-300">Código</label>
+                                    <input id="field-warehousesmanager-20"
                                         type="text"
                                         value={priceListForm.code}
                                         onChange={e => setPriceListForm({ ...priceListForm, code: e.target.value })}
@@ -1866,8 +1866,8 @@ export default function WarehousesManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="font-bold text-slate-700 dark:text-slate-300">Ajuste % (+ / -)</label>
-                                    <input
+                                    <label htmlFor="field-warehousesmanager-21" className="font-bold text-slate-700 dark:text-slate-300">Ajuste % (+ / -)</label>
+                                    <input id="field-warehousesmanager-21"
                                         type="number"
                                         step="0.1"
                                         value={priceListForm.percentageAdjustment}
@@ -1879,8 +1879,8 @@ export default function WarehousesManager() {
                             </div>
 
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300">Descripción</label>
-                                <textarea
+                                <label htmlFor="field-warehousesmanager-22" className="font-bold text-slate-700 dark:text-slate-300">Descripción</label>
+                                <textarea id="field-warehousesmanager-22"
                                     value={priceListForm.description}
                                     onChange={e => setPriceListForm({ ...priceListForm, description: e.target.value })}
                                     rows={2}

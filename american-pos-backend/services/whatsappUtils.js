@@ -202,9 +202,43 @@ function formatPurchaseOrderMessage({ orderId, businessName, supplierName, suppl
            `_Mensaje generado automáticamente desde Isaac POS_`;
 }
 
+/**
+ * Restringe los permisos del directorio de sesión de WhatsApp (.wwebjs_auth)
+ * al usuario propietario del sistema operativo (0o700 en POSIX; ACL icacls en Windows).
+ * Se ejecuta en modo best-effort no bloqueante para proteger credenciales de sesión local.
+ */
+function hardenAuthDirectoryPermissions(authDataPath) {
+    try {
+        if (!authDataPath || typeof authDataPath !== 'string') return false;
+        const resolved = path.resolve(authDataPath);
+        if (!fs.existsSync(resolved)) {
+            fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+        }
+        if (process.platform !== 'win32') {
+            try { fs.chmodSync(resolved, 0o700); } catch (_) {}
+            return true;
+        }
+        // En Windows restringir herencia y otorgar control solo al usuario actual, SYSTEM y Administradores
+        const userName = process.env.USERNAME || '';
+        if (userName && /^[a-zA-Z0-9._ -]{1,64}$/.test(userName)) {
+            const { execFile } = require('child_process');
+            execFile(
+                'icacls',
+                [resolved, '/inheritance:r', '/grant:r', `${userName}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F'],
+                { windowsHide: true, timeout: 8000 },
+                () => {}
+            );
+        }
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
 module.exports = {
     cleanLockFiles,
     pruneChromeBloatCache,
+    hardenAuthDirectoryPermissions,
     getExecutablePath,
     getAuthDataPath,
     getSessionStatePath,

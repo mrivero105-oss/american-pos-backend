@@ -753,7 +753,7 @@ export default function LotsTraceability() {
                         <form onSubmit={handleSaveLot} className="p-4 sm:p-5 space-y-4 text-xs">
                             {/* Selector / Buscador Inteligente de Producto */}
                             <div>
-                                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                <label htmlFor="field-lotstraceability-1" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                     Producto *
                                 </label>
 
@@ -805,7 +805,7 @@ export default function LotsTraceability() {
                                     <div className="relative">
                                         <div className="relative">
                                             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                                            <input
+                                            <input id="field-lotstraceability-1"
                                                 ref={productSearchInputRef}
                                                 type="text"
                                                 value={productSearchInput}
@@ -877,10 +877,10 @@ export default function LotsTraceability() {
                             {/* Lote y Vencimiento */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-lotstraceability-2" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                         Número de Lote *
                                     </label>
-                                    <input
+                                    <input id="field-lotstraceability-2"
                                         ref={lotNumberInputRef}
                                         type="text"
                                         value={lotForm.lotNumber}
@@ -892,10 +892,10 @@ export default function LotsTraceability() {
                                 </div>
 
                                 <div>
-                                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-lotstraceability-3" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                         Fecha de Caducidad *
                                     </label>
-                                    <input
+                                    <input id="field-lotstraceability-3"
                                         type="date"
                                         value={lotForm.expirationDate}
                                         onChange={(e) => setLotForm(prev => ({ ...prev, expirationDate: e.target.value }))}
@@ -908,10 +908,10 @@ export default function LotsTraceability() {
                             {/* Cantidad y Costo */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-lotstraceability-4" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                         Cantidad en Lote *
                                     </label>
-                                    <input
+                                    <input id="field-lotstraceability-4"
                                         type="number"
                                         step="any"
                                         value={lotForm.quantity}
@@ -923,10 +923,10 @@ export default function LotsTraceability() {
                                 </div>
 
                                 <div>
-                                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-lotstraceability-5" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                         Costo Unitario ($)
                                     </label>
-                                    <input
+                                    <input id="field-lotstraceability-5"
                                         type="number"
                                         step="any"
                                         value={lotForm.cost}
@@ -939,10 +939,10 @@ export default function LotsTraceability() {
 
                             {/* Proveedor */}
                             <div>
-                                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                <label htmlFor="field-lotstraceability-6" className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                     Proveedor Origen
                                 </label>
-                                <select
+                                <select id="field-lotstraceability-6"
                                     value={lotForm.supplierId}
                                     onChange={(e) => setLotForm(prev => ({ ...prev, supplierId: e.target.value }))}
                                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
@@ -997,8 +997,8 @@ export default function LotsTraceability() {
 
                         <form onSubmit={handleCreatePromo} className="space-y-3 text-xs">
                             <div>
-                                <label className="block font-semibold mb-1">Porcentaje de Descuento (%)</label>
-                                <input
+                                <label htmlFor="field-lotstraceability-7" className="block font-semibold mb-1">Porcentaje de Descuento (%)</label>
+                                <input id="field-lotstraceability-7"
                                     type="number"
                                     min="5"
                                     max="80"
@@ -1010,8 +1010,8 @@ export default function LotsTraceability() {
                             </div>
 
                             <div>
-                                <label className="block font-semibold mb-1">Duración de la Campaña (Días)</label>
-                                <input
+                                <label htmlFor="field-lotstraceability-8" className="block font-semibold mb-1">Duración de la Campaña (Días)</label>
+                                <input id="field-lotstraceability-8"
                                     type="number"
                                     min="1"
                                     max="60"
@@ -1065,8 +1065,8 @@ export default function LotsTraceability() {
 
                         <form onSubmit={handleWriteOff} className="space-y-3 text-xs">
                             <div>
-                                <label className="block font-semibold mb-1">Cantidad a dar de baja</label>
-                                <input
+                                <label htmlFor="field-lotstraceability-9" className="block font-semibold mb-1">Cantidad a dar de baja</label>
+                                <input id="field-lotstraceability-9"
                                     type="number"
                                     step="any"
                                     max={selectedWriteOffLot.quantity}
@@ -1081,8 +1081,8 @@ export default function LotsTraceability() {
                             </div>
 
                             <div>
-                                <label className="block font-semibold mb-1">Motivo / Causa</label>
-                                <select
+                                <label htmlFor="field-lotstraceability-10" className="block font-semibold mb-1">Motivo / Causa</label>
+                                <select id="field-lotstraceability-10"
                                     value={writeOffForm.reason}
                                     onChange={(e) => setWriteOffForm(prev => ({ ...prev, reason: e.target.value }))}
                                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
@@ -1095,8 +1095,8 @@ export default function LotsTraceability() {
                             </div>
 
                             <div>
-                                <label className="block font-semibold mb-1">Observaciones / Justificación</label>
-                                <textarea
+                                <label htmlFor="field-lotstraceability-11" className="block font-semibold mb-1">Observaciones / Justificación</label>
+                                <textarea id="field-lotstraceability-11"
                                     value={writeOffForm.notes}
                                     onChange={(e) => setWriteOffForm(prev => ({ ...prev, notes: e.target.value }))}
                                     placeholder="Detalles para auditoría interna..."

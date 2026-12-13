@@ -981,8 +981,8 @@ export default function MobileSimulatorModals(props) {
             )}
 
             <div>
-              <label className={`text-[10px] font-bold uppercase tracking-wider ${T.textMuted} block mb-1`}>IP Local (Wi-Fi del negocio)</label>
-              <input
+              <label htmlFor="field-mobilesimulatormodals-1" className={`text-[10px] font-bold uppercase tracking-wider ${T.textMuted} block mb-1`}>IP Local (Wi-Fi del negocio)</label>
+              <input id="field-mobilesimulatormodals-1"
                 type="text"
                 enterKeyHint="next"
                 autoCapitalize="none"
@@ -1002,10 +1002,10 @@ export default function MobileSimulatorModals(props) {
             </div>
 
             <div>
-              <label className={`text-[10px] font-bold uppercase tracking-wider ${T.textMuted} block mb-1`}>
+              <label htmlFor="field-mobilesimulatormodals-2" className={`text-[10px] font-bold uppercase tracking-wider ${T.textMuted} block mb-1`}>
                 Tailscale Funnel HTTPS (4G fuera del negocio • opcional)
               </label>
-              <input
+              <input id="field-mobilesimulatormodals-2"
                 type="url"
                 enterKeyHint="go"
                 autoCapitalize="none"

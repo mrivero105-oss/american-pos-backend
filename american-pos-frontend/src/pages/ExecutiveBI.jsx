@@ -918,8 +918,8 @@ export default function ExecutiveBI() {
                                 Al ejecutar el cierre contable se congelan los saldos de ingresos, costos y gastos de este período para auditoría.
                             </div>
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Acta / Observaciones de Cierre</label>
-                                <textarea
+                                <label htmlFor="field-executivebi-1" className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Acta / Observaciones de Cierre</label>
+                                <textarea id="field-executivebi-1"
                                     value={closureNotes}
                                     onChange={e => setClosureNotes(e.target.value)}
                                     rows={3}
@@ -962,8 +962,8 @@ export default function ExecutiveBI() {
                         </div>
                         <form onSubmit={handleConfirmReopenPeriod} className="p-4 space-y-4 text-xs">
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Motivo de Auditoría *</label>
-                                <textarea
+                                <label htmlFor="field-executivebi-2" className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Motivo de Auditoría *</label>
+                                <textarea id="field-executivebi-2"
                                     required
                                     value={reopenReason}
                                     onChange={e => setReopenReason(e.target.value)}
@@ -1008,8 +1008,8 @@ export default function ExecutiveBI() {
                                 <div className="font-bold text-slate-900 dark:text-white">{selectedCommission.userName}</div>
                             </div>
                             <div>
-                                <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Porcentaje (%)</label>
-                                <input
+                                <label htmlFor="field-executivebi-3" className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Porcentaje (%)</label>
+                                <input id="field-executivebi-3"
                                     type="number"
                                     step="0.1"
                                     min="0"

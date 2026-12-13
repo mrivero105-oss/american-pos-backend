@@ -571,10 +571,10 @@ export default function MobileThermalPrinterModal({
             <div className={`p-3.5 rounded-xl border ${T?.border || 'border-slate-800'} ${T?.ticketItemBg || 'bg-slate-800/40'} space-y-3`}>
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">
-                  <label className={`text-[11px] font-bold ${T?.textSecondary || 'text-slate-300'} block mb-1`}>
+                  <label htmlFor="field-mobilethermalprintermo-1" className={`text-[11px] font-bold ${T?.textSecondary || 'text-slate-300'} block mb-1`}>
                     Dirección IP de Impresora *
                   </label>
-                  <input
+                  <input id="field-mobilethermalprintermo-1"
                     type="text"
                     inputMode="decimal"
                     enterKeyHint="next"
@@ -592,10 +592,10 @@ export default function MobileThermalPrinterModal({
                   />
                 </div>
                 <div>
-                  <label className={`text-[11px] font-bold ${T?.textSecondary || 'text-slate-300'} block mb-1`}>
+                  <label htmlFor="field-mobilethermalprintermo-2" className={`text-[11px] font-bold ${T?.textSecondary || 'text-slate-300'} block mb-1`}>
                     Puerto TCP
                   </label>
-                  <input
+                  <input id="field-mobilethermalprintermo-2"
                     type="number"
                     inputMode="numeric"
                     enterKeyHint="done"

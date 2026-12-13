@@ -690,10 +690,10 @@ export default function AccountingGeneral() {
                 <div className="space-y-4">
                     <div className="bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                         <div className="w-full sm:w-96">
-                            <label className="text-[10px] font-mono uppercase tracking-wider text-slate-500 block mb-1">
+                            <label htmlFor="field-accountinggeneral-1" className="text-[10px] font-mono uppercase tracking-wider text-slate-500 block mb-1">
                                 Cuenta Auxiliar a Auditar:
                             </label>
-                            <select
+                            <select id="field-accountinggeneral-1"
                                 value={selectedAccountId}
                                 onChange={(e) => setSelectedAccountId(e.target.value)}
                                 className="w-full h-9 px-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-xs font-semibold text-slate-900 dark:text-white outline-none"
@@ -1047,8 +1047,8 @@ export default function AccountingGeneral() {
                         <form onSubmit={handleCreateAccount} className="space-y-3 text-xs">
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Código Contable:</label>
-                                    <input
+                                    <label htmlFor="field-accountinggeneral-2" className="block font-semibold text-slate-500 mb-1">Código Contable:</label>
+                                    <input id="field-accountinggeneral-2"
                                         type="text"
                                         placeholder="Ej: 1.1.02.05"
                                         required
@@ -1058,8 +1058,8 @@ export default function AccountingGeneral() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Elemento Contable:</label>
-                                    <select
+                                    <label htmlFor="field-accountinggeneral-3" className="block font-semibold text-slate-500 mb-1">Elemento Contable:</label>
+                                    <select id="field-accountinggeneral-3"
                                         value={newAccountForm.accountType}
                                         onChange={(e) => {
                                             const type = e.target.value;
@@ -1079,8 +1079,8 @@ export default function AccountingGeneral() {
                             </div>
 
                             <div>
-                                <label className="block font-semibold text-slate-500 mb-1">Denominación de la Cuenta:</label>
-                                <input
+                                <label htmlFor="field-accountinggeneral-4" className="block font-semibold text-slate-500 mb-1">Denominación de la Cuenta:</label>
+                                <input id="field-accountinggeneral-4"
                                     type="text"
                                     placeholder="Ej: Banco Provincial Cuenta Corriente"
                                     required
@@ -1092,8 +1092,8 @@ export default function AccountingGeneral() {
 
                             <div className="grid grid-cols-2 gap-3 items-center">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Naturaleza:</label>
-                                    <select
+                                    <label htmlFor="field-accountinggeneral-5" className="block font-semibold text-slate-500 mb-1">Naturaleza:</label>
+                                    <select id="field-accountinggeneral-5"
                                         value={newAccountForm.nature}
                                         onChange={(e) => setNewAccountForm({ ...newAccountForm, nature: e.target.value })}
                                         className="w-full h-9 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
@@ -1102,8 +1102,8 @@ export default function AccountingGeneral() {
                                         <option value="CREDIT">Acreedora (Aumenta al Haber)</option>
                                     </select>
                                 </div>
-                                <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-300 pt-4">
-                                    <input
+                                <label htmlFor="field-accountinggeneral-6" className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700 dark:text-slate-300 pt-4">
+                                    <input id="field-accountinggeneral-6"
                                         type="checkbox"
                                         checked={newAccountForm.isSelectable}
                                         onChange={(e) => setNewAccountForm({ ...newAccountForm, isSelectable: e.target.checked })}
@@ -1194,8 +1194,8 @@ export default function AccountingGeneral() {
                         <form onSubmit={handleCreateManualEntry} className="space-y-4 text-xs">
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Fecha Contable:</label>
-                                    <input
+                                    <label htmlFor="field-accountinggeneral-7" className="block font-semibold text-slate-500 mb-1">Fecha Contable:</label>
+                                    <input id="field-accountinggeneral-7"
                                         type="date"
                                         required
                                         value={newEntryForm.entryDate}
@@ -1204,8 +1204,8 @@ export default function AccountingGeneral() {
                                     />
                                 </div>
                                 <div className="sm:col-span-2">
-                                    <label className="block font-semibold text-slate-500 mb-1">Glosa / Concepto General del Comprobante:</label>
-                                    <input
+                                    <label htmlFor="field-accountinggeneral-8" className="block font-semibold text-slate-500 mb-1">Glosa / Concepto General del Comprobante:</label>
+                                    <input id="field-accountinggeneral-8"
                                         type="text"
                                         placeholder="Ej: Aporte inicial de efectivo en caja principal"
                                         required

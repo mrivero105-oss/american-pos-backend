@@ -962,8 +962,8 @@ export default function AssetsAndCollections({ initialTab = null } = {}) {
                             </div>
                             <form onSubmit={handleSaveAction} className="space-y-3 text-xs">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Tipo de Gestión</label>
-                                    <select
+                                    <label htmlFor="field-assetsandcollections-1" className="block font-semibold text-slate-500 mb-1">Tipo de Gestión</label>
+                                    <select id="field-assetsandcollections-1"
                                         value={actionForm.actionType}
                                         onChange={(e) => setActionForm({ ...actionForm, actionType: e.target.value })}
                                         className="w-full h-9 px-2.5 bg-slate-50 dark:bg-slate-800 rounded border border-slate-200 dark:border-slate-700 font-semibold"
@@ -977,8 +977,8 @@ export default function AssetsAndCollections({ initialTab = null } = {}) {
                                 </div>
                                 <div className="grid grid-cols-2 gap-3">
                                     <div>
-                                        <label className="block font-semibold text-slate-500 mb-1">Fecha Prometida</label>
-                                        <input
+                                        <label htmlFor="field-assetsandcollections-2" className="block font-semibold text-slate-500 mb-1">Fecha Prometida</label>
+                                        <input id="field-assetsandcollections-2"
                                             type="date"
                                             value={actionForm.promisedDate}
                                             onChange={(e) => setActionForm({ ...actionForm, promisedDate: e.target.value })}
@@ -986,8 +986,8 @@ export default function AssetsAndCollections({ initialTab = null } = {}) {
                                         />
                                     </div>
                                     <div>
-                                        <label className="block font-semibold text-slate-500 mb-1">Monto Prometido (USD)</label>
-                                        <input
+                                        <label htmlFor="field-assetsandcollections-3" className="block font-semibold text-slate-500 mb-1">Monto Prometido (USD)</label>
+                                        <input id="field-assetsandcollections-3"
                                             type="number"
                                             step="0.01"
                                             value={actionForm.promisedAmount}
@@ -997,8 +997,8 @@ export default function AssetsAndCollections({ initialTab = null } = {}) {
                                     </div>
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Acuerdo / Observaciones</label>
-                                    <textarea
+                                    <label htmlFor="field-assetsandcollections-4" className="block font-semibold text-slate-500 mb-1">Acuerdo / Observaciones</label>
+                                    <textarea id="field-assetsandcollections-4"
                                         rows="3"
                                         placeholder="Detalle del acuerdo con el cliente..."
                                         value={actionForm.notes}
@@ -1458,8 +1458,8 @@ export default function AssetsAndCollections({ initialTab = null } = {}) {
 
                         <form onSubmit={handleCreateAsset} className="space-y-3 text-xs">
                             <div>
-                                <label className="block font-semibold text-slate-500 mb-1">Descripción Técnica del Bien *</label>
-                                <input
+                                <label htmlFor="field-assetsandcollections-5" className="block font-semibold text-slate-500 mb-1">Descripción Técnica del Bien *</label>
+                                <input id="field-assetsandcollections-5"
                                     type="text"
                                     required
                                     placeholder="Ej. Nevera Exhibidora 4 Puertas Acero Inox"
@@ -1471,8 +1471,8 @@ export default function AssetsAndCollections({ initialTab = null } = {}) {
 
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Categoría Contable</label>
-                                    <select
+                                    <label htmlFor="field-assetsandcollections-6" className="block font-semibold text-slate-500 mb-1">Categoría Contable</label>
+                                    <select id="field-assetsandcollections-6"
                                         value={newAsset.category}
                                         onChange={(e) => setNewAsset({ ...newAsset, category: e.target.value })}
                                         className="w-full h-9 px-2.5 bg-slate-50 dark:bg-slate-800 rounded border border-slate-200 dark:border-slate-700 font-semibold"
@@ -1485,8 +1485,8 @@ export default function AssetsAndCollections({ initialTab = null } = {}) {
                                     </select>
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Fecha de Adquisición *</label>
-                                    <input
+                                    <label htmlFor="field-assetsandcollections-7" className="block font-semibold text-slate-500 mb-1">Fecha de Adquisición *</label>
+                                    <input id="field-assetsandcollections-7"
                                         type="date"
                                         required
                                         value={newAsset.purchaseDate}
@@ -1498,8 +1498,8 @@ export default function AssetsAndCollections({ initialTab = null } = {}) {
 
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Costo de Adquisición (USD) *</label>
-                                    <input
+                                    <label htmlFor="field-assetsandcollections-8" className="block font-semibold text-slate-500 mb-1">Costo de Adquisición (USD) *</label>
+                                    <input id="field-assetsandcollections-8"
                                         type="number"
                                         step="0.01"
                                         required
@@ -1513,8 +1513,8 @@ export default function AssetsAndCollections({ initialTab = null } = {}) {
                                     </span>
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Vida Útil Estimada (Meses) *</label>
-                                    <input
+                                    <label htmlFor="field-assetsandcollections-9" className="block font-semibold text-slate-500 mb-1">Vida Útil Estimada (Meses) *</label>
+                                    <input id="field-assetsandcollections-9"
                                         type="number"
                                         required
                                         value={newAsset.usefulLifeMonths}
@@ -1526,8 +1526,8 @@ export default function AssetsAndCollections({ initialTab = null } = {}) {
 
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Ubicación Física</label>
-                                    <input
+                                    <label htmlFor="field-assetsandcollections-10" className="block font-semibold text-slate-500 mb-1">Ubicación Física</label>
+                                    <input id="field-assetsandcollections-10"
                                         type="text"
                                         placeholder="Pasillo Central / Caja 1"
                                         value={newAsset.location}
@@ -1536,8 +1536,8 @@ export default function AssetsAndCollections({ initialTab = null } = {}) {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block font-semibold text-slate-500 mb-1">Serial / Placa</label>
-                                    <input
+                                    <label htmlFor="field-assetsandcollections-11" className="block font-semibold text-slate-500 mb-1">Serial / Placa</label>
+                                    <input id="field-assetsandcollections-11"
                                         type="text"
                                         placeholder="Opcional"
                                         value={newAsset.serialNumber}

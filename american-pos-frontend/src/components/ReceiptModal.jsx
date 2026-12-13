@@ -173,19 +173,18 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
         return '';
     })();
 
-    const parseTemplate = (template, variables) => {
-        if (!template) return '';
-        return template
+    const parseTemplateLines = (template, variables) => {
+        if (!template) return [];
+        return String(template)
             .split('\n')
-            .filter(line => line.trim() !== '')
+            .filter((line) => line.trim() !== '')
             .map((rawLine) => {
-                let escapedLine = escapeHtml(rawLine);
+                let resolved = rawLine;
                 for (const [key, value] of Object.entries(variables)) {
-                    escapedLine = escapedLine.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'gi'), escapeHtml(value || ''));
+                    resolved = resolved.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'gi'), String(value || ''));
                 }
-                return `<p style="margin:2px 0;">${escapedLine}</p>`;
-            })
-            .join('');
+                return resolved;
+            });
     };
 
     const templateVariables = {
@@ -1100,10 +1099,11 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
 
                             {/* Mensaje de Cabecera Personalizado si existe */}
                             {businessSettings.receiptHeader && (
-                                <div 
-                                    dangerouslySetInnerHTML={{ __html: parseTemplate(businessSettings.receiptHeader, templateVariables) }} 
-                                    className="text-[10px] font-bold text-slate-800 uppercase mt-1.5 italic leading-tight"
-                                />
+                                <div className="text-[10px] font-bold text-slate-800 uppercase mt-1.5 italic leading-tight">
+                                    {parseTemplateLines(businessSettings.receiptHeader, templateVariables).map((line, idx) => (
+                                        <p key={`hdr-${idx}`} className="my-0.5">{line}</p>
+                                    ))}
+                                </div>
                             )}
 
                             <div className="border-b border-dashed border-slate-300 my-3"></div>
@@ -1394,10 +1394,11 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
                         {/* 7. Pie de Página y Agradecimiento */}
                         <div className="text-center px-1 pt-1">
                             {businessSettings.receiptFooter ? (
-                                <div 
-                                    dangerouslySetInnerHTML={{ __html: parseTemplate(businessSettings.receiptFooter, templateVariables) }} 
-                                    className="text-[11px] font-black text-slate-900 uppercase leading-snug"
-                                />
+                                <div className="text-[11px] font-black text-slate-900 uppercase leading-snug">
+                                    {parseTemplateLines(businessSettings.receiptFooter, templateVariables).map((line, idx) => (
+                                        <p key={`ftr-${idx}`} className="my-0.5">{line}</p>
+                                    ))}
+                                </div>
                             ) : (
                                 <p className="text-xs font-black text-slate-950 uppercase tracking-wider">
                                     ¡GRACIAS POR SU COMPRA!
@@ -1567,14 +1568,14 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
 
                                 {/* Campo Teléfono del Cliente */}
                                 <div>
-                                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-receiptmodal-1" className="block text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1">
                                         Teléfono del Cliente:
                                     </label>
                                     <div className="relative">
                                         <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
                                             <Phone size={15} />
                                         </div>
-                                        <input
+                                        <input id="field-receiptmodal-1"
                                             type="text"
                                             value={whatsappPhone}
                                             onChange={(e) => setWhatsappPhone(e.target.value)}

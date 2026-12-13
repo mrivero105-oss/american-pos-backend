@@ -123,10 +123,10 @@ export default function StockTransferModal({ isOpen, onClose, product, currentBr
                         {/* Transfer Form Inputs */}
                         <div className="space-y-4">
                             <div>
-                                <label className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                <label htmlFor="field-stocktransfermodal-1" className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Sucursal Destino
                                 </label>
-                                <select
+                                <select id="field-stocktransfermodal-1"
                                     required
                                     value={formData.toBranchId}
                                     onChange={(e) => setFormData(prev => ({ ...prev, toBranchId: e.target.value }))}
@@ -140,12 +140,12 @@ export default function StockTransferModal({ isOpen, onClose, product, currentBr
                             </div>
 
                             <div>
-                                <label className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex justify-between">
+                                <label htmlFor="field-stocktransfermodal-2" className="block text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5 flex justify-between">
                                     <span>Cantidad a Transferir</span>
                                     <span className="text-slate-500 dark:text-slate-400 font-normal">Máx: {maxTransferable}</span>
                                 </label>
                                 <div className="relative">
-                                    <input
+                                    <input id="field-stocktransfermodal-2"
                                         required
                                         type="number"
                                         min="0.01"

@@ -397,9 +397,9 @@ class CollectionIntelligenceService {
         let rate = parseFloat(exchangeRate);
         if (isNaN(rate) || rate <= 1) {
             try {
-                const { readJson, getUserSettings } = require('../utils/helpers');
+                const { readJsonAsync, getUserSettings } = require('../utils/helpers');
                 const { SETTINGS_FILE } = require('../config/paths');
-                const allSettings = readJson(SETTINGS_FILE);
+                const allSettings = (await readJsonAsync(SETTINGS_FILE));
                 const userSettings = getUserSettings(allSettings, companyId);
                 const sysRate = parseFloat(userSettings.exchangeRate);
                 if (!isNaN(sysRate) && sysRate > 0) {

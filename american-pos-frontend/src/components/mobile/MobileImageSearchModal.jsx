@@ -326,10 +326,10 @@ export default function MobileImageSearchModal({
               /* Modo Pegar Enlace */
               <div className="p-2 space-y-4">
                 <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1.5">
+                  <label htmlFor="field-mobileimagesearchmodal-1" className="text-[11px] font-bold text-slate-300 block mb-1.5">
                     URL de la Imagen (HTTPS)
                   </label>
-                  <input
+                  <input id="field-mobileimagesearchmodal-1"
                     type="url"
                     value={customUrl}
                     onChange={(e) => {

@@ -10,7 +10,7 @@ const {
     cancelRechargeSchema,
     walletBalanceSchema
 } = require('../schemas/rechargeSchema');
-const { generateRobustId, readJson, writeJson, getUserSettings } = require('../utils/helpers');
+const { generateRobustId, readJsonAsync, writeJson, getUserSettings } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
 
 router.use(requirePermission('canAccessPOS'));
@@ -205,7 +205,7 @@ router.get('/', async (req, res) => {
         // Obtener último saldo de bolsa conocido (de ajustes o de la última recarga con saldo > 0)
         let lastWalletBalanceBs = null;
         try {
-            const allSettings = readJson(SETTINGS_FILE) || {};
+            const allSettings = (await readJsonAsync(SETTINGS_FILE)) || {};
             const userSettings = getUserSettings(allSettings, compId);
             if (userSettings?.movilwayWalletBalanceBs !== undefined && userSettings?.movilwayWalletBalanceBs !== null) {
                 lastWalletBalanceBs = Number(userSettings.movilwayWalletBalanceBs);
@@ -336,7 +336,7 @@ router.post('/', validate(createRechargeSchema), async (req, res) => {
         // Si el saldo de bolsa fue reportado, persistirlo también en ajustes para mostrarlo al instante
         if (remainingWalletBalanceBs !== null && !isNaN(remainingWalletBalanceBs) && remainingWalletBalanceBs >= 0) {
             try {
-                const allSettings = readJson(SETTINGS_FILE) || {};
+                const allSettings = (await readJsonAsync(SETTINGS_FILE)) || {};
                 if (!allSettings[compId]) allSettings[compId] = {};
                 allSettings[compId].movilwayWalletBalanceBs = Number(remainingWalletBalanceBs);
                 writeJson(SETTINGS_FILE, allSettings);
@@ -388,7 +388,7 @@ router.put('/:id/complete', validate(completeRechargeSchema), async (req, res) =
         } else {
             // Si no se detectó automáticamente del DOM, descontar el monto nominal del último saldo conocido
             try {
-                const allSettings = readJson(SETTINGS_FILE) || {};
+                const allSettings = (await readJsonAsync(SETTINGS_FILE)) || {};
                 const currentSaved = Number(allSettings[compId]?.movilwayWalletBalanceBs);
                 if (!isNaN(currentSaved) && currentSaved > 0) {
                     remainingBalance = Math.max(0, Number((currentSaved - Number(recharge.nominalAmountBs || 0)).toFixed(2)));
@@ -405,7 +405,7 @@ router.put('/:id/complete', validate(completeRechargeSchema), async (req, res) =
 
         if (remainingBalance !== null && !isNaN(remainingBalance)) {
             try {
-                const allSettings = readJson(SETTINGS_FILE) || {};
+                const allSettings = (await readJsonAsync(SETTINGS_FILE)) || {};
                 if (!allSettings[compId]) allSettings[compId] = {};
                 allSettings[compId].movilwayWalletBalanceBs = Number(remainingBalance);
                 writeJson(SETTINGS_FILE, allSettings);
@@ -474,7 +474,7 @@ router.post('/wallet-balance', requirePermission('canManageSettings', 'canManage
             return res.status(400).json({ error: 'Monto de bolsa inválido' });
         }
 
-        const allSettings = readJson(SETTINGS_FILE) || {};
+        const allSettings = (await readJsonAsync(SETTINGS_FILE)) || {};
         if (!allSettings[compId]) allSettings[compId] = {};
         allSettings[compId].movilwayWalletBalanceBs = Number(balance.toFixed(2));
         writeJson(SETTINGS_FILE, allSettings);

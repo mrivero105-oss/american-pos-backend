@@ -355,10 +355,10 @@ export default function LabelModal({ isOpen, onClose, products = [], exchangeRat
 
                     {/* Dimensions / Preset */}
                     <div className="space-y-1.5 sm:space-y-2">
-                        <label className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">
+                        <label htmlFor="field-labelmodal-1" className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">
                             Dimensiones del Rótulo
                         </label>
-                        <select
+                        <select id="field-labelmodal-1"
                             value={config.labelSize}
                             onChange={(e) => setConfig({ ...config, labelSize: e.target.value })}
                             className="w-full px-4 py-3 min-h-[44px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-2xl text-base sm:text-xs font-black text-slate-800 dark:text-white uppercase tracking-wider focus:border-indigo-500 outline-none cursor-pointer"

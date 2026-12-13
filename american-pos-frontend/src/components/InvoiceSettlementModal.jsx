@@ -441,10 +441,10 @@ export default function InvoiceSettlementModal({
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                                 <div>
-                                    <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
+                                    <label htmlFor="field-invoicesettlementmodal-1" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
                                         Fecha Exacta de Vencimiento
                                     </label>
-                                    <input
+                                    <input id="field-invoicesettlementmodal-1"
                                         type="date"
                                         value={dueDate}
                                         onChange={(e) => {
@@ -455,10 +455,10 @@ export default function InvoiceSettlementModal({
                                     />
                                 </div>
                                 <div>
-                                    <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
+                                    <label htmlFor="field-invoicesettlementmodal-2" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
                                         Observación / Notas de Crédito
                                     </label>
-                                    <input
+                                    <input id="field-invoicesettlementmodal-2"
                                         type="text"
                                         value={notes}
                                         onChange={(e) => setNotes(e.target.value)}

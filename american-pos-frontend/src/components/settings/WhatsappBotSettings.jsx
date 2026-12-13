@@ -255,10 +255,10 @@ export default function WhatsappBotSettings() {
                 <form onSubmit={handleSaveAlertConfig} className="space-y-4">
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                         <div className="space-y-1.5">
-                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            <label htmlFor="field-whatsappbotsettings-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                                 WhatsApp del Propietario
                             </label>
-                            <input
+                            <input id="field-whatsappbotsettings-1"
                                 type="text"
                                 placeholder="Ej: 584121234567"
                                 value={ownerConfig.ownerWhatsappPhone}
@@ -269,10 +269,10 @@ export default function WhatsappBotSettings() {
                         </div>
 
                         <div className="space-y-1.5">
-                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            <label htmlFor="field-whatsappbotsettings-2" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                                 Telegram Chat ID (Opcional)
                             </label>
-                            <input
+                            <input id="field-whatsappbotsettings-2"
                                 type="text"
                                 placeholder="Ej: 123456789"
                                 value={ownerConfig.ownerTelegramChatId}
@@ -283,10 +283,10 @@ export default function WhatsappBotSettings() {
                         </div>
 
                         <div className="space-y-1.5">
-                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            <label htmlFor="field-whatsappbotsettings-3" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                                 Telegram Bot Token (Opcional)
                             </label>
-                            <input
+                            <input id="field-whatsappbotsettings-3"
                                 type="password"
                                 placeholder="Token de @BotFather"
                                 value={ownerConfig.ownerTelegramBotToken}

@@ -1,6 +1,6 @@
 const { CashShift, Sale, CashMovement, AuditLog, CashDeclaration, Alert, User, Refund } = require('../../database/models');
 const { sequelize, runInSavepoint } = require('../../database/connection');
-const { generateRobustId, readJson, getUserSettings } = require('../../utils/helpers');
+const { generateRobustId, readJsonAsync, getUserSettings } = require('../../utils/helpers');
 const { SETTINGS_FILE } = require('../../config/paths');
 const { Op } = require('sequelize');
 const precision = require('../../utils/precision');
@@ -49,7 +49,7 @@ module.exports = {
             ]
         });
 
-        const allSettings = readJson(SETTINGS_FILE);
+        const allSettings = (await readJsonAsync(SETTINGS_FILE));
         const userSettings = getUserSettings(allSettings, companyId);
         const exchangeRate = Number(userSettings.exchangeRate) || 1.0;
 
@@ -345,7 +345,7 @@ module.exports = {
             attributes: ['differenceUSD', 'differenceVES']
         });
 
-        const allSettings = readJson(SETTINGS_FILE);
+        const allSettings = (await readJsonAsync(SETTINGS_FILE));
         const userSettings = getUserSettings(allSettings, companyId);
         const exchangeRate = Number(userSettings.exchangeRate) || 1.0;
 
@@ -406,7 +406,7 @@ module.exports = {
             limit: 30
         });
 
-        const allSettingsForAudit = readJson(SETTINGS_FILE) || {};
+        const allSettingsForAudit = (await readJsonAsync(SETTINGS_FILE)) || {};
         const auditUserSettings = getUserSettings(allSettingsForAudit, companyId) || {};
         const auditRate = Number(auditUserSettings.exchangeRate) > 0 ? Number(auditUserSettings.exchangeRate) : 1;
         const totalWithdrawals = movements
@@ -655,7 +655,7 @@ module.exports = {
             });
             currentShift.CashMovements = movements;
             
-            const allSettings = readJson(SETTINGS_FILE);
+            const allSettings = (await readJsonAsync(SETTINGS_FILE));
             const userSettings = getUserSettings(allSettings, companyId);
             const pMethods = userSettings.paymentMethods || [];
             const exchangeRate = Number(userSettings.exchangeRate) || 1.0;
@@ -1203,7 +1203,7 @@ module.exports = {
             });
             currentShift.CashMovements = movements;
             
-            const allSettings = readJson(SETTINGS_FILE);
+            const allSettings = (await readJsonAsync(SETTINGS_FILE));
             const userSettings = getUserSettings(allSettings, companyId);
             const pMethods = userSettings.paymentMethods || [];
             const exchangeRate = Number(userSettings.exchangeRate) || 1.0;

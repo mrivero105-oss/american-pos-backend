@@ -78,12 +78,12 @@ export default function ProductBasicInfo({
             <div className="space-y-3.5">
                 {/* Categoría */}
                 <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label htmlFor="field-productbasicinfo-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Categoría
                     </label>
                     {isAddingCategory ? (
                         <div className="flex items-center gap-1.5 animate-in fade-in duration-150">
-                            <input
+                            <input id="field-productbasicinfo-1"
                                 type="text"
                                 placeholder="Nombre de nueva categoría..."
                                 value={newCategoryInput}
@@ -259,10 +259,10 @@ export default function ProductBasicInfo({
 
                 {/* Régimen Fiscal (IVA) */}
                 <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label htmlFor="field-productbasicinfo-2" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Régimen fiscal (IVA)
                     </label>
-                    <select
+                    <select id="field-productbasicinfo-2"
                         name="taxStatus"
                         value={formData.taxStatus}
                         onChange={handleChange}
@@ -276,12 +276,12 @@ export default function ProductBasicInfo({
 
                 {/* Código de Barras con Barra de Herramientas Ergonómica */}
                 <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    <label htmlFor="field-productbasicinfo-3" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                         Código de barras
                     </label>
                     <div className="flex items-center gap-1.5">
                         <div className="relative flex-1">
-                            <input
+                            <input id="field-productbasicinfo-3"
                                 type="text"
                                 name="barcode"
                                 data-barcode-input="true"

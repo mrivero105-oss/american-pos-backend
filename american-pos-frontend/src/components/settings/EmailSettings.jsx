@@ -55,10 +55,10 @@ export default function EmailSettings({ business, setBusiness, saving, onSave })
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <label htmlFor="field-emailsettings-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                         Correo de Envío (Gmail)
                     </label>
-                    <input
+                    <input id="field-emailsettings-1"
                         type="email"
                         value={emailConfig.user}
                         onChange={(e) => handleConfigChange('user', e.target.value)}
@@ -68,10 +68,10 @@ export default function EmailSettings({ business, setBusiness, saving, onSave })
                 </div>
 
                 <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <label htmlFor="field-emailsettings-2" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                         Contraseña de Aplicación
                     </label>
-                    <input
+                    <input id="field-emailsettings-2"
                         type="password"
                         value={emailConfig.pass}
                         onChange={(e) => handleConfigChange('pass', e.target.value)}

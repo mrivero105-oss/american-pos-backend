@@ -384,8 +384,8 @@ export default function PurchaseOrderModal({ isOpen, onClose, onSave, processing
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                         <div className="flex gap-2 items-end">
                             <div className="flex-1">
-                                <label className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1 ml-1">Proveedor *</label>
-                                <select
+                                <label htmlFor="field-purchaseordermodal-1" className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1 ml-1">Proveedor *</label>
+                                <select id="field-purchaseordermodal-1"
                                     required
                                     value={selectedSupplier}
                                     onChange={(e) => setSelectedSupplier(e.target.value)}
@@ -406,8 +406,8 @@ export default function PurchaseOrderModal({ isOpen, onClose, onSave, processing
                             )}
                         </div>
                         <div>
-                            <label className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1 ml-1">Fecha Esperada / Recepción</label>
-                            <input
+                            <label htmlFor="field-purchaseordermodal-2" className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1 ml-1">Fecha Esperada / Recepción</label>
+                            <input id="field-purchaseordermodal-2"
                                 type="date"
                                 value={expectedDate}
                                 onChange={(e) => setExpectedDate(e.target.value)}
@@ -415,8 +415,8 @@ export default function PurchaseOrderModal({ isOpen, onClose, onSave, processing
                             />
                         </div>
                         <div>
-                            <label className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1 ml-1">Nro. Albarán / Referencia</label>
-                            <input
+                            <label htmlFor="field-purchaseordermodal-3" className="block text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1 ml-1">Nro. Albarán / Referencia</label>
+                            <input id="field-purchaseordermodal-3"
                                 type="text"
                                 placeholder="Ej: ALB-2023-001..."
                                 value={referenceNumber}
@@ -710,8 +710,8 @@ export default function PurchaseOrderModal({ isOpen, onClose, onSave, processing
                     </div>
 
                     <div>
-                        <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1">Notas / Instrucciones</label>
-                        <textarea
+                        <label htmlFor="field-purchaseordermodal-4" className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1">Notas / Instrucciones</label>
+                        <textarea id="field-purchaseordermodal-4"
                             value={notes}
                             onChange={(e) => setNotes(e.target.value)}
                             rows="2"

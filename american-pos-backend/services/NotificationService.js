@@ -1,5 +1,5 @@
 const nodemailer = require('nodemailer');
-const { readJson, getUserSettings } = require('../utils/helpers');
+const { readJsonAsync, getUserSettings } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
 
 class NotificationService {
@@ -28,7 +28,7 @@ class NotificationService {
         try {
             if (!this.transporter) return;
 
-            const settings = getUserSettings(readJson(SETTINGS_FILE), companyId);
+            const settings = getUserSettings((await readJsonAsync(SETTINGS_FILE)), companyId);
             const ownerEmail = settings.ownerEmail || settings.businessInfo?.email || process.env.DEFAULT_OWNER_EMAIL;
 
             if (!ownerEmail || ownerEmail.includes('@corp.com') || ownerEmail.includes('example')) return;
@@ -90,7 +90,7 @@ class NotificationService {
         try {
             if (!this.transporter) return;
 
-            const settings = getUserSettings(readJson(SETTINGS_FILE), companyId);
+            const settings = getUserSettings((await readJsonAsync(SETTINGS_FILE)), companyId);
             const ownerEmail = settings.ownerEmail || settings.businessInfo?.email || process.env.DEFAULT_OWNER_EMAIL;
 
             if (!ownerEmail || ownerEmail.includes('@corp.com') || ownerEmail.includes('example')) return;

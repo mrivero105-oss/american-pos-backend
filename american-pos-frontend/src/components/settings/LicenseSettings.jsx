@@ -217,10 +217,10 @@ export default function LicenseSettings({
 
                         <form onSubmit={onActivate} className="space-y-4">
                             <div className="space-y-1.5">
-                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                <label htmlFor="field-licensesettings-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                                     Clave Criptográfica
                                 </label>
-                                <textarea 
+                                <textarea id="field-licensesettings-1" 
                                     value={activationKey} 
                                     onChange={(e) => setActivationKey(e.target.value)} 
                                     rows={3}
@@ -258,10 +258,10 @@ export default function LicenseSettings({
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div className="space-y-1.5">
-                                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                    <label htmlFor="field-licensesettings-2" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                                         HWID Destino
                                     </label>
-                                    <input 
+                                    <input id="field-licensesettings-2" 
                                         type="text" 
                                         value={targetHwid} 
                                         onChange={(e) => setTargetHwid(e.target.value)} 
@@ -271,10 +271,10 @@ export default function LicenseSettings({
                                 </div>
 
                                 <div className="space-y-1.5">
-                                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                                    <label htmlFor="field-licensesettings-3" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                                         Duración
                                     </label>
-                                    <select 
+                                    <select id="field-licensesettings-3" 
                                         value={selectedDuration} 
                                         onChange={(e) => setSelectedDuration(e.target.value)} 
                                         className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:border-primary-500 cursor-pointer"

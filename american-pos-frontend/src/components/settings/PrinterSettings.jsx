@@ -470,8 +470,8 @@ export default function PrinterSettings({
                                         Envía pulso a la impresora para abrir el cajón al finalizar la venta
                                     </span>
                                 </div>
-                                <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                                    <input
+                                <label htmlFor="field-printersettings-1" className="relative inline-flex items-center cursor-pointer shrink-0">
+                                    <input id="field-printersettings-1"
                                         type="checkbox"
                                         checked={business.openDrawerOnPrint !== false}
                                         onChange={(e) => setBusiness({ ...business, openDrawerOnPrint: e.target.checked })}
@@ -491,8 +491,8 @@ export default function PrinterSettings({
                                         Si el pago es 100% digital (Punto de Venta, Pago Móvil), no abrir la gaveta
                                     </span>
                                 </div>
-                                <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                                    <input
+                                <label htmlFor="field-printersettings-2" className="relative inline-flex items-center cursor-pointer shrink-0">
+                                    <input id="field-printersettings-2"
                                         type="checkbox"
                                         checked={business.openDrawerOnlyCash !== false}
                                         onChange={(e) => setBusiness({ ...business, openDrawerOnlyCash: e.target.checked })}
@@ -512,8 +512,8 @@ export default function PrinterSettings({
                                         Exigir PIN de supervisor para abrir la gaveta manualmente con F9
                                     </span>
                                 </div>
-                                <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                                    <input
+                                <label htmlFor="field-printersettings-3" className="relative inline-flex items-center cursor-pointer shrink-0">
+                                    <input id="field-printersettings-3"
                                         type="checkbox"
                                         checked={business.requireSupervisorForDrawer !== false}
                                         onChange={(e) => setBusiness({ ...business, requireSupervisorForDrawer: e.target.checked })}
@@ -554,10 +554,10 @@ export default function PrinterSettings({
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <div className="space-y-1.5">
-                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                <label htmlFor="field-printersettings-4" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                                     Encabezado del Ticket
                                 </label>
-                                <input
+                                <input id="field-printersettings-4"
                                     type="text"
                                     value={business.receiptHeader || ''}
                                     onChange={(e) => setBusiness({ ...business, receiptHeader: e.target.value })}
@@ -567,10 +567,10 @@ export default function PrinterSettings({
                             </div>
 
                             <div className="space-y-1.5">
-                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                <label htmlFor="field-printersettings-5" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                                     Pie de Recibo (Despedida)
                                 </label>
-                                <input
+                                <input id="field-printersettings-5"
                                     type="text"
                                     value={business.receiptFooter || ''}
                                     onChange={(e) => setBusiness({ ...business, receiptFooter: e.target.value })}
@@ -591,8 +591,8 @@ export default function PrinterSettings({
                                         Solo imprime importes en Bs, omitiendo referencias a divisas
                                     </span>
                                 </div>
-                                <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                                    <input
+                                <label htmlFor="field-printersettings-6" className="relative inline-flex items-center cursor-pointer shrink-0">
+                                    <input id="field-printersettings-6"
                                         type="checkbox"
                                         checked={Boolean(business.receiptOnlyBs)}
                                         onChange={(e) => {
@@ -636,8 +636,8 @@ export default function PrinterSettings({
                                         Imprime cuántas unidades/cartones/cajas se vendieron y cuántas quedan en inventario
                                     </span>
                                 </div>
-                                <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                                    <input
+                                <label htmlFor="field-printersettings-7" className="relative inline-flex items-center cursor-pointer shrink-0">
+                                    <input id="field-printersettings-7"
                                         type="checkbox"
                                         checked={business.includeItemsInZReport !== false}
                                         onChange={(e) => setBusiness({ ...business, includeItemsInZReport: e.target.checked })}
@@ -774,8 +774,8 @@ export default function PrinterSettings({
                                     Imprime simultáneamente en ambas laptops al vender
                                 </span>
                             </div>
-                            <label className="relative inline-flex items-center cursor-pointer shrink-0 ml-3">
-                                <input
+                            <label htmlFor="field-printersettings-8" className="relative inline-flex items-center cursor-pointer shrink-0 ml-3">
+                                <input id="field-printersettings-8"
                                     type="checkbox"
                                     checked={business.broadcastPrintingEnabled === true}
                                     onChange={(e) => {
@@ -807,8 +807,8 @@ export default function PrinterSettings({
                                 </div>
                             </div>
 
-                            <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                                <input
+                            <label htmlFor="field-printersettings-9" className="relative inline-flex items-center cursor-pointer shrink-0">
+                                <input id="field-printersettings-9"
                                     type="checkbox"
                                     checked={business.networkPrinterEnabled === true}
                                     onChange={(e) => setBusiness({ ...business, networkPrinterEnabled: e.target.checked })}
@@ -862,10 +862,10 @@ export default function PrinterSettings({
 
                         <div className="grid grid-cols-3 gap-3">
                             <div className="col-span-2 space-y-1">
-                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                <label htmlFor="field-printersettings-10" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                                     IP en la Red (LAN)
                                 </label>
-                                <input
+                                <input id="field-printersettings-10"
                                     type="text"
                                     placeholder="Ej: 192.168.1.100"
                                     value={business.networkPrinterIp || ''}
@@ -874,10 +874,10 @@ export default function PrinterSettings({
                                 />
                             </div>
                             <div className="space-y-1">
-                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                <label htmlFor="field-printersettings-11" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                                     Puerto RAW
                                 </label>
-                                <input
+                                <input id="field-printersettings-11"
                                     type="number"
                                     placeholder="9100"
                                     value={business.networkPrinterPort || '9100'}

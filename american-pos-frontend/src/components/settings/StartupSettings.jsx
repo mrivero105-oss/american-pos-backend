@@ -97,8 +97,8 @@ export default function StartupSettings() {
                             <span>Consultando...</span>
                         </div>
                     ) : (
-                        <label className="relative inline-flex items-center cursor-pointer select-none">
-                            <input 
+                        <label htmlFor="field-startupsettings-1" className="relative inline-flex items-center cursor-pointer select-none">
+                            <input id="field-startupsettings-1" 
                                 type="checkbox" 
                                 className="sr-only peer" 
                                 checked={enabled} 

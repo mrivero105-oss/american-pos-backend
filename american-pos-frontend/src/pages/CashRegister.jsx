@@ -362,10 +362,10 @@ export default function CashRegister() {
 
                     <form onSubmit={handleOpenShift} className="space-y-6">
                         <div className="space-y-1">
-                            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Cajero Responsable</label>
+                            <label htmlFor="field-cashregister-1" className="block text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Cajero Responsable</label>
                             <div className="relative">
                                 <User className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-                                <input
+                                <input id="field-cashregister-1"
                                     type="text"
                                     required
                                     value={openCashierName}
@@ -379,12 +379,12 @@ export default function CashRegister() {
                         {openMode === 'DIRECT' ? (
                             <div className={`grid ${isSingleCurrencyMode(settings) ? 'grid-cols-1' : 'grid-cols-2'} gap-4`}>
                                 <div>
-                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1 px-1">
+                                    <label htmlFor="field-cashregister-2" className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1 px-1">
                                         {isSingleCurrencyMode(settings) ? 'Fondo Inicial ($)' : 'Fondo Inicial ($ USD)'}
                                     </label>
                                     <div className="relative">
                                         <DollarSign size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                        <input
+                                        <input id="field-cashregister-2"
                                             type="number"
                                             step="any"
                                             min="0"
@@ -399,12 +399,12 @@ export default function CashRegister() {
 
                                 {!isSingleCurrencyMode(settings) && (
                                     <div>
-                                        <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1 px-1">
+                                        <label htmlFor="field-cashregister-3" className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1 px-1">
                                             Fondo Inicial (Bs. VES)
                                         </label>
                                         <div className="relative">
                                             <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-black text-slate-400 text-xs">Bs</span>
-                                            <input
+                                            <input id="field-cashregister-3"
                                                 type="number"
                                                 step="any"
                                                 min="0"
@@ -443,8 +443,8 @@ export default function CashRegister() {
                         )}
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <label className="flex items-center gap-2.5 p-3 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer hover:bg-slate-100/50 transition-colors">
-                                <input
+                            <label htmlFor="field-cashregister-4" className="flex items-center gap-2.5 p-3 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer hover:bg-slate-100/50 transition-colors">
+                                <input id="field-cashregister-4"
                                     type="checkbox"
                                     checked={printOpeningOnStart}
                                     onChange={(e) => setPrintOpeningOnStart(e.target.checked)}
@@ -455,8 +455,8 @@ export default function CashRegister() {
                                     <span>Imprimir Comprobante</span>
                                 </span>
                             </label>
-                            <label className="flex items-center gap-2.5 p-3 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer hover:bg-slate-100/50 transition-colors">
-                                <input
+                            <label htmlFor="field-cashregister-5" className="flex items-center gap-2.5 p-3 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-200 dark:border-slate-800 cursor-pointer hover:bg-slate-100/50 transition-colors">
+                                <input id="field-cashregister-5"
                                     type="checkbox"
                                     checked={kickDrawerOnStart}
                                     onChange={(e) => setKickDrawerOnStart(e.target.checked)}
@@ -1143,8 +1143,8 @@ export default function CashRegister() {
 
                         <form onSubmit={handleMovement} className="space-y-4">
                             <div className="space-y-1">
-                                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Categoría</label>
-                                <select
+                                <label htmlFor="field-cashregister-6" className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Categoría</label>
+                                <select id="field-cashregister-6"
                                     value={movementForm.category}
                                     onChange={(e) => setMovementForm({ ...movementForm, category: e.target.value })}
                                     className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-base sm:text-xs font-bold outline-none"
@@ -1172,8 +1172,8 @@ export default function CashRegister() {
                             <div className="grid grid-cols-3 gap-3">
                                 {!isSingleCurrencyMode(settings) && (
                                     <div className="space-y-1">
-                                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Moneda</label>
-                                        <select
+                                        <label htmlFor="field-cashregister-7" className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Moneda</label>
+                                        <select id="field-cashregister-7"
                                             value={movementForm.currency}
                                             onChange={(e) => {
                                                 const cur = e.target.value;
@@ -1188,8 +1188,8 @@ export default function CashRegister() {
                                     </div>
                                 )}
                                 <div className={`space-y-1 ${isSingleCurrencyMode(settings) ? 'col-span-3' : 'col-span-2'}`}>
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Monto</label>
-                                    <input
+                                    <label htmlFor="field-cashregister-8" className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Monto</label>
+                                    <input id="field-cashregister-8"
                                         type="number"
                                         step="any"
                                         min="0"
@@ -1203,8 +1203,8 @@ export default function CashRegister() {
                             </div>
 
                             <div className="space-y-1">
-                                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Motivo / Concepto</label>
-                                <textarea
+                                <label htmlFor="field-cashregister-9" className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Motivo / Concepto</label>
+                                <textarea id="field-cashregister-9"
                                     required
                                     rows="2"
                                     value={movementForm.reason}
@@ -1214,8 +1214,8 @@ export default function CashRegister() {
                                 />
                             </div>
 
-                            <label className="flex items-center gap-2.5 cursor-pointer pt-1">
-                                <input
+                            <label htmlFor="field-cashregister-10" className="flex items-center gap-2.5 cursor-pointer pt-1">
+                                <input id="field-cashregister-10"
                                     type="checkbox"
                                     checked={printMovementVoucher}
                                     onChange={(e) => setPrintMovementVoucher(e.target.checked)}

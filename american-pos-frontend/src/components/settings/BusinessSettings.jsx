@@ -208,12 +208,12 @@ export default function BusinessSettings({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         {/* Denominación Comercial */}
                         <div>
-                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                            <label htmlFor="field-businesssettings-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                 Denominación Comercial / Nombre *
                             </label>
                             <div className="relative">
                                 <Building2 size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                <input
+                                <input id="field-businesssettings-1"
                                     type="text"
                                     required
                                     value={business.name || ''}
@@ -226,12 +226,12 @@ export default function BusinessSettings({
 
                         {/* RIF / Documento Fiscal */}
                         <div>
-                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                            <label htmlFor="field-businesssettings-2" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                 {taxIdLabel === 'RUC' ? 'Registro Único de Contribuyentes (RUC) *' : (taxIdLabel === 'NIT' ? 'Número de Identificación Tributaria (NIT) *' : 'Registro de Identificación Fiscal (RIF) *')}
                             </label>
                             <div className="relative">
                                 <Receipt size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                <input
+                                <input id="field-businesssettings-2"
                                     type="text"
                                     required
                                     value={business.rif || ''}
@@ -244,12 +244,12 @@ export default function BusinessSettings({
 
                         {/* Teléfono */}
                         <div>
-                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                            <label htmlFor="field-businesssettings-3" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                 Teléfono de Contacto
                             </label>
                             <div className="relative">
                                 <Phone size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                <input
+                                <input id="field-businesssettings-3"
                                     type="text"
                                     value={business.phone || ''}
                                     onChange={(e) => setBusiness({ ...business, phone: e.target.value })}
@@ -261,12 +261,12 @@ export default function BusinessSettings({
 
                         {/* Correo Electrónico */}
                         <div>
-                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                            <label htmlFor="field-businesssettings-4" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                 Correo Electrónico
                             </label>
                             <div className="relative">
                                 <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                <input
+                                <input id="field-businesssettings-4"
                                     type="email"
                                     value={business.email || ''}
                                     onChange={(e) => setBusiness({ ...business, email: e.target.value })}
@@ -278,12 +278,12 @@ export default function BusinessSettings({
 
                         {/* Dirección Física */}
                         <div className="md:col-span-2">
-                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                            <label htmlFor="field-businesssettings-5" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                 Dirección Física del Establecimiento
                             </label>
                             <div className="relative">
                                 <MapPin size={16} className="absolute left-3.5 top-3 text-slate-400" />
-                                <textarea
+                                <textarea id="field-businesssettings-5"
                                     rows={2}
                                     value={business.address || ''}
                                     onChange={(e) => setBusiness({ ...business, address: e.target.value })}
@@ -328,10 +328,10 @@ export default function BusinessSettings({
                                 </div>
 
                                 <div className="flex items-center gap-2 flex-wrap justify-center sm:justify-start pt-1">
-                                    <label className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold text-xs cursor-pointer shadow-xs transition-colors">
+                                    <label htmlFor="field-businesssettings-6" className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-primary-600 hover:bg-primary-700 text-white rounded-lg font-semibold text-xs cursor-pointer shadow-xs transition-colors">
                                         <Upload size={14} />
                                         <span>{business.logo ? 'Cambiar Logo' : 'Subir Logo'}</span>
-                                        <input 
+                                        <input id="field-businesssettings-6" 
                                             type="file" 
                                             accept="image/png, image/jpeg, image/jpg, image/webp" 
                                             className="hidden" 
@@ -437,10 +437,10 @@ export default function BusinessSettings({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         {/* Modalidad de Cierre */}
                         <div>
-                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                            <label htmlFor="field-businesssettings-7" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                 Modalidad de Cierre de Caja
                             </label>
-                            <select
+                            <select id="field-businesssettings-7"
                                 value={business.cashClosureMode || 'ASSISTED'}
                                 onChange={(e) => {
                                     const newMode = e.target.value;
@@ -461,12 +461,12 @@ export default function BusinessSettings({
 
                         {/* Tolerancia de Descuadre */}
                         <div>
-                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                            <label htmlFor="field-businesssettings-8" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                 Tolerancia de Descuadre (USD)
                             </label>
                             <div className="relative">
                                 <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">$</span>
-                                <input
+                                <input id="field-businesssettings-8"
                                     type="number"
                                     step="0.10"
                                     min="0"

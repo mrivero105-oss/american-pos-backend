@@ -772,10 +772,10 @@ export default function MobileCustomersView({
             >
               {/* Nombre Completo */}
               <div className="space-y-1">
-                <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                <label htmlFor="field-mobilecustomersview-1" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                   Nombre Completo *
                 </label>
-                <input 
+                <input id="field-mobilecustomersview-1" 
                   type="text"
                   enterKeyHint="next"
                   placeholder="Ej. Juan Pérez"
@@ -789,10 +789,10 @@ export default function MobileCustomersView({
               {/* Cédula y Teléfono en 2 columnas */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="space-y-1">
-                  <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                  <label htmlFor="field-mobilecustomersview-2" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                     Cédula / RIF / NIT
                   </label>
-                  <input 
+                  <input id="field-mobilecustomersview-2" 
                     type="text"
                     enterKeyHint="next"
                     placeholder="Ej. V-12345678"
@@ -803,10 +803,10 @@ export default function MobileCustomersView({
                 </div>
 
                 <div className="space-y-1">
-                  <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                  <label htmlFor="field-mobilecustomersview-3" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                     Teléfono / WhatsApp
                   </label>
-                  <input 
+                  <input id="field-mobilecustomersview-3" 
                     type="tel"
                     inputMode="tel"
                     enterKeyHint="next"
@@ -820,10 +820,10 @@ export default function MobileCustomersView({
 
               {/* Correo Electrónico */}
               <div className="space-y-1">
-                <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                <label htmlFor="field-mobilecustomersview-4" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                   Correo Electrónico
                 </label>
-                <input 
+                <input id="field-mobilecustomersview-4" 
                   type="email"
                   inputMode="email"
                   enterKeyHint="next"
@@ -836,10 +836,10 @@ export default function MobileCustomersView({
 
               {/* Dirección */}
               <div className="space-y-1">
-                <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                <label htmlFor="field-mobilecustomersview-5" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                   Dirección
                 </label>
-                <input 
+                <input id="field-mobilecustomersview-5" 
                   type="text"
                   enterKeyHint="next"
                   placeholder="Ej. Av. Principal, Local 4, Maturín"
@@ -852,10 +852,10 @@ export default function MobileCustomersView({
               {/* Límite de Crédito y VIP */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
                 <div className="space-y-1">
-                  <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                  <label htmlFor="field-mobilecustomersview-6" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                     Límite de Crédito ($ USD)
                   </label>
-                  <input 
+                  <input id="field-mobilecustomersview-6" 
                     type="number"
                     inputMode="decimal"
                     enterKeyHint="next"
@@ -884,10 +884,10 @@ export default function MobileCustomersView({
 
               {/* Notas u Observaciones */}
               <div className="space-y-1">
-                <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                <label htmlFor="field-mobilecustomersview-7" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                   Notas u Observaciones
                 </label>
-                <textarea 
+                <textarea id="field-mobilecustomersview-7" 
                   rows={2}
                   placeholder="Detalles sobre el cliente, preferencias, etc."
                   value={formData.notes}

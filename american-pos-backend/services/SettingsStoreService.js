@@ -5,7 +5,7 @@ const { sequelize } = require('../database/connection');
 const { BusinessSetting } = require('../database/models');
 const { runWithTenantContext } = require('../database/tenantContext');
 const { BASE_PATH, SETTINGS_FILE } = require('../config/paths');
-const { readJson, writeJson, normalizeCompanyId } = require('../utils/helpers');
+const { readJsonAsync, writeJson, normalizeCompanyId } = require('../utils/helpers');
 const cache = require('../utils/cacheService');
 
 const BASE64_EXTERNALIZE_THRESHOLD_BYTES = 4096;
@@ -117,7 +117,7 @@ class SettingsStoreService {
     static async persistCompanySettings(rawCompanyId, companySettings, allSettingsSnapshot = null) {
         const companyId = normalizeCompanyId(rawCompanyId);
         optimizeCompanySettingsPayload(companyId, companySettings);
-        const allSettings = allSettingsSnapshot || readJson(SETTINGS_FILE) || {};
+        const allSettings = allSettingsSnapshot || (await readJsonAsync(SETTINGS_FILE)) || {};
         allSettings[companyId] = companySettings;
         if (companyId === '2' && allSettings.default) {
             delete allSettings.default;
@@ -163,7 +163,7 @@ class SettingsStoreService {
      */
     static async hydrateAllFromDb() {
         try {
-            const diskSettings = readJson(SETTINGS_FILE) || {};
+            const diskSettings = (await readJsonAsync(SETTINGS_FILE)) || {};
             const rows = await runWithTenantContext({ companyId: '', userId: 'system-settings', isSuperAdmin: true }, async () => {
                 return await BusinessSetting.findAll({ raw: true });
             });
@@ -213,7 +213,7 @@ class SettingsStoreService {
             cache.set('all_settings', merged, 3600);
             return merged;
         } catch (_err) {
-            return readJson(SETTINGS_FILE) || {};
+            return (await readJsonAsync(SETTINGS_FILE)) || {};
         }
     }
 }

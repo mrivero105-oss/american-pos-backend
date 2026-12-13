@@ -439,10 +439,10 @@ export default function OnlineLicenseControlTab({ localMachineId = '' }) {
                         {loginMode === 'credentials' ? (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                                    <label htmlFor="field-onlinelicensecontrolta-1" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
                                         Correo de Proveedor
                                     </label>
-                                    <input
+                                    <input id="field-onlinelicensecontrolta-1"
                                         type="email"
                                         required
                                         value={email}
@@ -452,10 +452,10 @@ export default function OnlineLicenseControlTab({ localMachineId = '' }) {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                                    <label htmlFor="field-onlinelicensecontrolta-2" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
                                         Contraseña
                                     </label>
-                                    <input
+                                    <input id="field-onlinelicensecontrolta-2"
                                         type="password"
                                         required
                                         value={password}
@@ -467,10 +467,10 @@ export default function OnlineLicenseControlTab({ localMachineId = '' }) {
                             </div>
                         ) : (
                             <div>
-                                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                                <label htmlFor="field-onlinelicensecontrolta-3" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
                                     Secreto Administrativo (x-admin-secret)
                                 </label>
-                                <input
+                                <input id="field-onlinelicensecontrolta-3"
                                     type="password"
                                     required
                                     value={adminSecretInput}
@@ -542,10 +542,10 @@ export default function OnlineLicenseControlTab({ localMachineId = '' }) {
                             </div>
 
                             <div>
-                                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                                <label htmlFor="field-onlinelicensecontrolta-4" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
                                     Comercio / Cliente
                                 </label>
-                                <input
+                                <input id="field-onlinelicensecontrolta-4"
                                     type="text"
                                     value={newCustomerName}
                                     onChange={(e) => setNewCustomerName(e.target.value)}
@@ -555,10 +555,10 @@ export default function OnlineLicenseControlTab({ localMachineId = '' }) {
                             </div>
 
                             <div>
-                                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                                <label htmlFor="field-onlinelicensecontrolta-5" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
                                     Días de Gracia Offline
                                 </label>
-                                <input
+                                <input id="field-onlinelicensecontrolta-5"
                                     type="number"
                                     min={0}
                                     max={365}
@@ -569,10 +569,10 @@ export default function OnlineLicenseControlTab({ localMachineId = '' }) {
                             </div>
 
                             <div>
-                                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                                <label htmlFor="field-onlinelicensecontrolta-6" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
                                     Notas Internas
                                 </label>
-                                <input
+                                <input id="field-onlinelicensecontrolta-6"
                                     type="text"
                                     value={newNotes}
                                     onChange={(e) => setNewNotes(e.target.value)}

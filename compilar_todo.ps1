@@ -48,12 +48,24 @@ if (-not $ModernOnly) {
 Write-Host "`n==========================================================" -ForegroundColor Green
 Write-Host "   INSTALADORES OFICIALES GENERADOS EXITOSAMENTE         " -ForegroundColor Green
 Write-Host "==========================================================" -ForegroundColor Green
-Get-ChildItem -Path $distDir -File | Where-Object {
+$releaseFiles = Get-ChildItem -Path $distDir -File | Where-Object {
     $_.Name -in @(
         "4_IsaacPOS_Windows10_11_Modern_Setup.exe",
         "3_IsaacPOS_Windows7_8_8.1_Setup.exe",
+        "Isaac-POS-Mobile.apk",
+        "Isaac-POS-Mobile.aab",
         "modern.yml",
         "legacy.yml",
         "instalar_postgresql.ps1"
     )
-} | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,2)}}, LastWriteTime | Format-Table -AutoSize
+} | Sort-Object Name
+
+$checksumLines = foreach ($f in $releaseFiles) {
+    $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $($f.Name)"
+}
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllLines((Join-Path $distDir "SHA256SUMS.txt"), $checksumLines, $utf8NoBom)
+Write-Host "Manifiesto de integridad generado: $distDir\SHA256SUMS.txt" -ForegroundColor Cyan
+
+$releaseFiles | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,2)}}, LastWriteTime | Format-Table -AutoSize

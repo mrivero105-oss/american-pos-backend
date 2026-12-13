@@ -8,6 +8,7 @@ const { fetchSafeImageBuffer } = require('../utils/safeHttpImage');
 const {
     cleanLockFiles,
     pruneChromeBloatCache,
+    hardenAuthDirectoryPermissions,
     getExecutablePath,
     writeSessionState
 } = require('./whatsappUtils');
@@ -479,6 +480,7 @@ class WhatsappWorkerRuntime {
 
             cleanLockFiles(authDataPath);
             pruneChromeBloatCache(authDataPath, { includeServiceWorkerCache: false });
+            hardenAuthDirectoryPermissions(authDataPath);
 
             if (this.initTimeout) clearTimeout(this.initTimeout);
             this.initTimeout = setTimeout(() => {

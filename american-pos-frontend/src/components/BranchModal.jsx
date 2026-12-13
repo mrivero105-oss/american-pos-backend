@@ -191,10 +191,10 @@ export default function BranchModal({ isOpen, onClose, onSave, branch, processin
                             {/* Name & Code */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Nombre de la Sucursal *</label>
+                                    <label htmlFor="field-branchmodal-1" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Nombre de la Sucursal *</label>
                                     <div className="relative">
                                         <Building2 className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                                        <input
+                                        <input id="field-branchmodal-1"
                                             type="text"
                                             required
                                             value={formData.name}
@@ -206,10 +206,10 @@ export default function BranchModal({ isOpen, onClose, onSave, branch, processin
                                 </div>
 
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Código Identificador *</label>
+                                    <label htmlFor="field-branchmodal-2" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Código Identificador *</label>
                                     <div className="relative">
                                         <Hash className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                                        <input
+                                        <input id="field-branchmodal-2"
                                             type="text"
                                             required
                                             value={formData.code}
@@ -251,10 +251,10 @@ export default function BranchModal({ isOpen, onClose, onSave, branch, processin
 
                             {/* Manager Name */}
                             <div className="space-y-1 pt-1">
-                                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Gerente / Encargado de Sucursal</label>
+                                <label htmlFor="field-branchmodal-3" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Gerente / Encargado de Sucursal</label>
                                 <div className="relative">
                                     <User className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                                    <input
+                                    <input id="field-branchmodal-3"
                                         type="text"
                                         value={formData.managerName}
                                         onChange={(e) => setFormData({ ...formData, managerName: e.target.value })}
@@ -277,10 +277,10 @@ export default function BranchModal({ isOpen, onClose, onSave, branch, processin
                         >
                             {/* Address */}
                             <div className="space-y-1">
-                                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Dirección Física del Local</label>
+                                <label htmlFor="field-branchmodal-4" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Dirección Física del Local</label>
                                 <div className="relative">
                                     <MapPin className="absolute left-3.5 top-3 text-slate-400" size={16} />
-                                    <textarea
+                                    <textarea id="field-branchmodal-4"
                                         rows={3}
                                         value={formData.address}
                                         onChange={(e) => setFormData({ ...formData, address: e.target.value })}
@@ -293,10 +293,10 @@ export default function BranchModal({ isOpen, onClose, onSave, branch, processin
                             {/* Phone & Email */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Teléfono Directo / WhatsApp</label>
+                                    <label htmlFor="field-branchmodal-5" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Teléfono Directo / WhatsApp</label>
                                     <div className="relative">
                                         <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                                        <input
+                                        <input id="field-branchmodal-5"
                                             type="tel"
                                             value={formData.phone}
                                             onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
@@ -307,10 +307,10 @@ export default function BranchModal({ isOpen, onClose, onSave, branch, processin
                                 </div>
 
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Correo Electrónico de la Sede</label>
+                                    <label htmlFor="field-branchmodal-6" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Correo Electrónico de la Sede</label>
                                     <div className="relative">
                                         <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                                        <input
+                                        <input id="field-branchmodal-6"
                                             type="email"
                                             value={formData.email}
                                             onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -334,10 +334,10 @@ export default function BranchModal({ isOpen, onClose, onSave, branch, processin
                         >
                             {/* Invoice Prefix */}
                             <div className="space-y-1">
-                                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Prefijo de Facturación / Serie</label>
+                                <label htmlFor="field-branchmodal-7" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Prefijo de Facturación / Serie</label>
                                 <div className="relative">
                                     <FileText className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                                    <input
+                                    <input id="field-branchmodal-7"
                                         type="text"
                                         value={formData.invoicePrefix}
                                         onChange={(e) => setFormData({ ...formData, invoicePrefix: e.target.value.toUpperCase() })}
@@ -349,8 +349,8 @@ export default function BranchModal({ isOpen, onClose, onSave, branch, processin
                             </div>
 
                             {/* Main Branch Toggle */}
-                            <label className={`flex items-start gap-4 p-4 rounded-2xl border-2 cursor-pointer transition-all ${formData.isMain ? 'border-amber-500 bg-amber-500/10' : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40'}`}>
-                                <input
+                            <label htmlFor="field-branchmodal-8" className={`flex items-start gap-4 p-4 rounded-2xl border-2 cursor-pointer transition-all ${formData.isMain ? 'border-amber-500 bg-amber-500/10' : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40'}`}>
+                                <input id="field-branchmodal-8"
                                     type="checkbox"
                                     checked={formData.isMain}
                                     onChange={(e) => setFormData({ ...formData, isMain: e.target.checked })}
@@ -368,8 +368,8 @@ export default function BranchModal({ isOpen, onClose, onSave, branch, processin
                             </label>
 
                             {/* Active Status Toggle */}
-                            <label className={`flex items-start gap-4 p-4 rounded-2xl border-2 cursor-pointer transition-all ${formData.isActive ? 'border-emerald-500 bg-emerald-500/10' : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40'}`}>
-                                <input
+                            <label htmlFor="field-branchmodal-9" className={`flex items-start gap-4 p-4 rounded-2xl border-2 cursor-pointer transition-all ${formData.isActive ? 'border-emerald-500 bg-emerald-500/10' : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40'}`}>
+                                <input id="field-branchmodal-9"
                                     type="checkbox"
                                     checked={formData.isActive}
                                     onChange={(e) => setFormData({ ...formData, isActive: e.target.checked })}

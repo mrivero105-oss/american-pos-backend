@@ -368,10 +368,10 @@ export default function RegisterSupplierInvoiceModal({ isOpen, onClose, onSucces
 
                     {/* Nro Factura / Control */}
                     <div className="space-y-1.5 sm:space-y-2">
-                        <label className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                        <label htmlFor="field-registersupplierinvoic-1" className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
                             <Hash size={14} className="text-amber-500" /> Nro. Factura / Control *
                         </label>
-                        <input
+                        <input id="field-registersupplierinvoic-1"
                             type="text"
                             placeholder="Ej. FACT-004891 o 00-1284"
                             value={referenceNumber}
@@ -385,12 +385,12 @@ export default function RegisterSupplierInvoiceModal({ isOpen, onClose, onSucces
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
                     {/* Monto de la Factura (USD) */}
                     <div className="space-y-1.5 sm:space-y-2">
-                        <label className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                        <label htmlFor="field-registersupplierinvoic-2" className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
                             <DollarSign size={14} className="text-emerald-500" /> Monto Total ($ USD) *
                         </label>
                         <div className="relative">
                             <span className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 font-black text-lg">$</span>
-                            <input
+                            <input id="field-registersupplierinvoic-2"
                                 type="number"
                                 step="0.01"
                                 min="0.01"
@@ -452,10 +452,10 @@ export default function RegisterSupplierInvoiceModal({ isOpen, onClose, onSucces
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     {/* Fecha de Llegada */}
                     <div className="space-y-2">
-                        <label className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                        <label htmlFor="field-registersupplierinvoic-3" className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
                             <Calendar size={14} className="text-amber-500" /> Fecha de Llegada / Recepción *
                         </label>
-                        <input
+                        <input id="field-registersupplierinvoic-3"
                             type="date"
                             value={arrivalDate}
                             onChange={(e) => {
@@ -659,10 +659,10 @@ export default function RegisterSupplierInvoiceModal({ isOpen, onClose, onSucces
 
                 {/* Concepto / Notas */}
                 <div className="space-y-1.5 sm:space-y-2">
-                    <label className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                    <label htmlFor="field-registersupplierinvoic-4" className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider">
                         Observaciones / Concepto
                     </label>
-                    <textarea
+                    <textarea id="field-registersupplierinvoic-4"
                         rows="2"
                         placeholder="Detalles sobre los productos recibidos, condiciones de pago o acuerdo..."
                         value={notes}

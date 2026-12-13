@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { Product } = require('../database/models');
-const { getUserSettings, readJson } = require('../utils/helpers');
+const { getUserSettings, readJsonAsync } = require('../utils/helpers');
 const { getRegionConfig, isSingleCurrencyCountry } = require('../constants/regionPresets');
 const { SETTINGS_FILE } = require('../config/paths');
 const { Op } = require('sequelize');
@@ -33,7 +33,7 @@ router.get('/whatsapp', async (req, res) => {
         }
 
         // 2. Obtener configuración de moneda y región
-        const allSettings = readJson(SETTINGS_FILE);
+        const allSettings = (await readJsonAsync(SETTINGS_FILE));
         const userSettings = getUserSettings(allSettings, req.user.companyId);
         const activeCountry = userSettings.businessInfo?.country || '';
         const regionCfg = getRegionConfig(activeCountry);
@@ -121,7 +121,7 @@ router.get('/pdf', async (req, res) => {
         });
 
         // 2. Obtener configuración
-        const allSettings = readJson(SETTINGS_FILE);
+        const allSettings = (await readJsonAsync(SETTINGS_FILE));
         const userSettings = getUserSettings(allSettings, req.user.companyId);
         
         // 3. Agrupar por categorías

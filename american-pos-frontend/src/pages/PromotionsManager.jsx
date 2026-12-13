@@ -993,11 +993,11 @@ export default function PromotionsManager() {
                             </div>
 
                             <div className="flex items-center gap-3">
-                                <label className="flex items-center gap-2 cursor-pointer select-none">
+                                <label htmlFor="field-promotionsmanager-1" className="flex items-center gap-2 cursor-pointer select-none">
                                     <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
                                         {form.isActive ? 'Activa' : 'Pausada'}
                                     </span>
-                                    <input 
+                                    <input id="field-promotionsmanager-1" 
                                         type="checkbox" 
                                         checked={form.isActive} 
                                         onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
@@ -1023,10 +1023,10 @@ export default function PromotionsManager() {
                                 <div className="lg:col-span-7 space-y-5">
                                     {/* Nombre de la oferta */}
                                     <div>
-                                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                        <label htmlFor="field-promotionsmanager-2" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                             Nombre de la oferta o promoción *
                                         </label>
-                                        <input
+                                        <input id="field-promotionsmanager-2"
                                             type="text"
                                             required
                                             value={form.name}
@@ -1130,11 +1130,11 @@ export default function PromotionsManager() {
 
                                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-slate-200/60 dark:border-slate-700">
                                                     <div>
-                                                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                                        <label htmlFor="field-promotionsmanager-3" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                                             Porcentaje de Descuento (%) *
                                                         </label>
                                                         <div className="relative">
-                                                            <input
+                                                            <input id="field-promotionsmanager-3"
                                                                 type="number"
                                                                 step="0.01"
                                                                 min="0.1"
@@ -1149,11 +1149,11 @@ export default function PromotionsManager() {
                                                         </div>
                                                     </div>
                                                     <div>
-                                                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                                        <label htmlFor="field-promotionsmanager-4" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                                             Precio Fijo Promocional ($) (Opcional)
                                                         </label>
                                                         <div className="relative">
-                                                            <input
+                                                            <input id="field-promotionsmanager-4"
                                                                 type="number"
                                                                 step="0.01"
                                                                 value={form.fixedPrice}
@@ -1171,10 +1171,10 @@ export default function PromotionsManager() {
                                         {form.type === 'BUY_X_GET_Y' && (
                                             <div className="grid grid-cols-2 gap-3">
                                                 <div>
-                                                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                                    <label htmlFor="field-promotionsmanager-5" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                                         Lleva (Cantidad de unidades)
                                                     </label>
-                                                    <input
+                                                    <input id="field-promotionsmanager-5"
                                                         type="number"
                                                         min="2"
                                                         step="1"
@@ -1186,10 +1186,10 @@ export default function PromotionsManager() {
                                                     <span className="text-[10px] text-slate-400 mt-1 block">Ej: 2 para promoción 2x1</span>
                                                 </div>
                                                 <div>
-                                                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                                    <label htmlFor="field-promotionsmanager-6" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                                         Paga (Unidades que se cobran)
                                                     </label>
-                                                    <input
+                                                    <input id="field-promotionsmanager-6"
                                                         type="number"
                                                         min="1"
                                                         step="1"
@@ -1206,10 +1206,10 @@ export default function PromotionsManager() {
                                         {form.type === 'VOLUME_DISCOUNT' && (
                                             <div className="grid grid-cols-2 gap-3">
                                                 <div>
-                                                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                                    <label htmlFor="field-promotionsmanager-7" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                                         A partir de (Mínimo unidades)
                                                     </label>
-                                                    <input
+                                                    <input id="field-promotionsmanager-7"
                                                         type="number"
                                                         min="1"
                                                         step="1"
@@ -1220,10 +1220,10 @@ export default function PromotionsManager() {
                                                     />
                                                 </div>
                                                 <div>
-                                                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                                    <label htmlFor="field-promotionsmanager-8" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                                         % de Descuento
                                                     </label>
-                                                    <input
+                                                    <input id="field-promotionsmanager-8"
                                                         type="number"
                                                         step="0.01"
                                                         value={form.discountPercentage}
@@ -1237,10 +1237,10 @@ export default function PromotionsManager() {
 
                                         {form.type === 'CATEGORY_DISCOUNT' && (
                                             <div>
-                                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                                <label htmlFor="field-promotionsmanager-9" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                                                     Porcentaje de Descuento para la categoría (%)
                                                 </label>
-                                                <input
+                                                <input id="field-promotionsmanager-9"
                                                     type="number"
                                                     step="0.01"
                                                     min="1"
@@ -1274,10 +1274,10 @@ export default function PromotionsManager() {
 
                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                                             <div>
-                                                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                                                <label htmlFor="field-promotionsmanager-10" className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
                                                     Cantidad requerida *
                                                 </label>
-                                                <input
+                                                <input id="field-promotionsmanager-10"
                                                     type="number"
                                                     min="1"
                                                     step="1"
@@ -1300,10 +1300,10 @@ export default function PromotionsManager() {
                                             </div>
 
                                             <div>
-                                                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                                                <label htmlFor="field-promotionsmanager-11" className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
                                                     Empaque / Presentación *
                                                 </label>
-                                                <select
+                                                <select id="field-promotionsmanager-11"
                                                     value={form.minQuantityUnit}
                                                     onChange={(e) => {
                                                         const unitId = e.target.value;
@@ -1342,10 +1342,10 @@ export default function PromotionsManager() {
                                         {form.minQuantityUnit === 'CUSTOM' && (
                                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700">
                                                 <div>
-                                                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                                                    <label htmlFor="field-promotionsmanager-12" className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
                                                         Nombre del empaque
                                                     </label>
-                                                    <input
+                                                    <input id="field-promotionsmanager-12"
                                                         type="text"
                                                         value={form.customUnitName}
                                                         onChange={(e) => setForm({ ...form, customUnitName: e.target.value })}
@@ -1354,10 +1354,10 @@ export default function PromotionsManager() {
                                                     />
                                                 </div>
                                                 <div>
-                                                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                                                    <label htmlFor="field-promotionsmanager-13" className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
                                                         Unidades por empaque
                                                     </label>
-                                                    <input
+                                                    <input id="field-promotionsmanager-13"
                                                         type="number"
                                                         min="1"
                                                         step="1"
@@ -1386,7 +1386,7 @@ export default function PromotionsManager() {
                                     
                                     {/* Alcance de Productos / Categorías */}
                                     <div className="p-4 rounded-xl bg-slate-50/80 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3">
-                                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                        <label htmlFor="field-promotionsmanager-14" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                                             Alcance de la promoción
                                         </label>
                                         <div className="grid grid-cols-3 gap-1 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
@@ -1433,7 +1433,7 @@ export default function PromotionsManager() {
                                             <div className="space-y-2 pt-1">
                                                 <div className="relative">
                                                     <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" size={13} />
-                                                    <input
+                                                    <input id="field-promotionsmanager-14"
                                                         type="text"
                                                         value={productSearch}
                                                         onChange={(e) => setProductSearch(e.target.value)}
@@ -1538,10 +1538,10 @@ export default function PromotionsManager() {
 
                                         <div className="grid grid-cols-2 gap-2">
                                             <div>
-                                                <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                                                <label htmlFor="field-promotionsmanager-15" className="block text-[10px] font-medium text-slate-500 mb-1">
                                                     Fecha Inicio
                                                 </label>
-                                                <input
+                                                <input id="field-promotionsmanager-15"
                                                     type="date"
                                                     value={form.startDate}
                                                     onChange={(e) => setForm({ ...form, startDate: e.target.value })}
@@ -1549,10 +1549,10 @@ export default function PromotionsManager() {
                                                 />
                                             </div>
                                             <div>
-                                                <label className="block text-[10px] font-medium text-slate-500 mb-1">
+                                                <label htmlFor="field-promotionsmanager-16" className="block text-[10px] font-medium text-slate-500 mb-1">
                                                     Fecha Límite
                                                 </label>
-                                                <input
+                                                <input id="field-promotionsmanager-16"
                                                     type="date"
                                                     value={form.endDate}
                                                     onChange={(e) => setForm({ ...form, endDate: e.target.value })}

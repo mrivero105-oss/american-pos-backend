@@ -125,6 +125,7 @@ const steps = [
       'tests/test_audit_p0_remediation.test.mjs',
       'tests/test_audit_p1_remediation.test.mjs',
       'tests/test_audit_p2_remediation.test.mjs',
+      'tests/test_audit_p3_excellence.test.mjs',
     ],
   },
   {

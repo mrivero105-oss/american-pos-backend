@@ -986,6 +986,28 @@ class SupabaseSyncService {
                                                     timeout: 8000
                                                 }
                                             );
+                                        } else if (errCode === 'PGRST204') {
+                                            const missingCol = this._extractMissingColumnFromPgrst204(firstSingleErr);
+                                            if (missingCol && missingCol !== 'id' && Object.prototype.hasOwnProperty.call(singlePayload, missingCol)) {
+                                                const fallbackPayload = { ...singlePayload };
+                                                delete fallbackPayload[missingCol];
+                                                console.warn(`[SYNC SCHEMA FALLBACK] Columna '${missingCol}' ausente en ${table}; reintentando en modo degradado. Ejecuta el SQL v2 en Supabase.`);
+                                                await axios.post(
+                                                    `${this.supabaseUrl}/rest/v1/${table}`,
+                                                    [fallbackPayload],
+                                                    {
+                                                        headers: {
+                                                            'apikey': this.serviceKey,
+                                                            'Authorization': `Bearer ${this.serviceKey}`,
+                                                            'Content-Type': 'application/json',
+                                                            'Prefer': 'resolution=merge-duplicates'
+                                                        },
+                                                        timeout: 8000
+                                                    }
+                                                );
+                                            } else {
+                                                throw firstSingleErr;
+                                            }
                                         } else {
                                             throw firstSingleErr;
                                         }
@@ -1825,6 +1847,229 @@ class SupabaseSyncService {
         } finally {
             this._isPullingMobileSales = false;
         }
+    }
+
+    _extractMissingColumnFromPgrst204(err) {
+        const msg = String(err?.response?.data?.message || err?.message || '');
+        const match = msg.match(/Could not find the '([a-zA-Z0-9_]+)' column of '[a-zA-Z0-9_]+' in the schema cache/i);
+        return match ? match[1] : null;
+    }
+
+    _buildOutboxTenantClause(companyId) {
+        const cleanCompanyId = companyId ? String(companyId).trim() : '';
+        if (!cleanCompanyId) {
+            return { clause: 'TRUE', replacements: {} };
+        }
+        const isDefaultTenant = cleanCompanyId === '2' || cleanCompanyId === 'default';
+        const clause = `(
+            company_id = :companyId
+            OR (
+                company_id IS NULL
+                AND (
+                    payload->>'company_id' = :companyId
+                    OR payload->>'companyId' = :companyId
+                    ${isDefaultTenant ? "OR (payload->>'company_id' IS NULL AND payload->>'companyId' IS NULL)" : ''}
+                )
+            )
+        )`;
+        return { clause, replacements: { companyId: cleanCompanyId } };
+    }
+
+    _summarizeFailedOutboxRow(row) {
+        const entityMap = {
+            customers: 'Cliente',
+            customer: 'Cliente',
+            clientes: 'Cliente',
+            products: 'Producto',
+            product: 'Producto',
+            productos: 'Producto',
+            sales: 'Venta',
+            sale: 'Venta',
+            ventas: 'Venta',
+            cashshifts: 'Cierre de caja',
+            cashshift: 'Cierre de caja',
+            cierres: 'Cierre de caja',
+            users: 'Usuario',
+            user: 'Usuario',
+            usuarios: 'Usuario',
+            usuario: 'Usuario'
+        };
+        const rawEntity = String(row?.entity_name || '').trim();
+        const entityLabel = entityMap[rawEntity.toLowerCase()] || rawEntity || 'Registro';
+        const payload = row?.payload && typeof row.payload === 'object' ? row.payload : {};
+        const primaryName =
+            payload.nombre ||
+            payload.name ||
+            payload.numero_factura ||
+            payload.cliente_nombre ||
+            payload.cajero_nombre ||
+            payload.username ||
+            row?.entity_id ||
+            'Sin referencia';
+        const secondary = payload.identificacion || payload.codigo_barra || payload.metodo_pago || '';
+        const summary = secondary ? `${primaryName} (${secondary})` : String(primaryName);
+        return {
+            id: row.id,
+            entity_name: rawEntity,
+            entity_label: entityLabel,
+            entity_id: row.entity_id,
+            operation: row.operation || 'UPSERT',
+            retry_count: Number(row.retry_count) || 0,
+            last_error: String(row.last_error || 'Error de sincronización en la nube').slice(0, 500),
+            created_at: row.created_at,
+            summary: String(summary).slice(0, 140)
+        };
+    }
+
+    async getOutboxStats(companyId = null) {
+        const counts = {
+            PENDING: 0,
+            PROCESSING: 0,
+            SYNCED: 0,
+            RETRYING: 0,
+            FAILED: 0
+        };
+        try {
+            let rows = [];
+            if (companyId) {
+                try {
+                    const { clause, replacements } = this._buildOutboxTenantClause(companyId);
+                    const [tenantRows] = await sequelize.query(`
+                        SELECT status, COUNT(*)::int AS cnt
+                        FROM sync_outbox
+                        WHERE ${clause}
+                        GROUP BY status;
+                    `, { replacements });
+                    rows = tenantRows;
+                } catch (_tenantQueryErr) {
+                    const [fallbackRows] = await sequelize.query(`
+                        SELECT status, COUNT(*)::int AS cnt
+                        FROM sync_outbox
+                        GROUP BY status;
+                    `);
+                    rows = fallbackRows;
+                }
+            } else {
+                const [allRows] = await sequelize.query(`
+                    SELECT status, COUNT(*)::int AS cnt
+                    FROM sync_outbox
+                    GROUP BY status;
+                `);
+                rows = allRows;
+            }
+            if (Array.isArray(rows)) {
+                for (const row of rows) {
+                    const key = String(row.status || '').toUpperCase();
+                    if (key in counts) {
+                        counts[key] = Number(row.cnt) || 0;
+                    }
+                }
+            }
+        } catch (_queryErr) {
+            // La tabla sync_outbox puede no estar creada todavía en instancias sin sync cloud
+        }
+        return counts;
+    }
+
+    async getFailedOutboxItems({ companyId = null, limit = 25 } = {}) {
+        const safeLimit = Math.max(1, Math.min(100, Number(limit) || 25));
+        try {
+            const { clause, replacements } = this._buildOutboxTenantClause(companyId);
+            const [rows] = await sequelize.query(`
+                SELECT id, entity_name, entity_id, operation, payload, retry_count, last_error, created_at
+                FROM sync_outbox
+                WHERE status = 'FAILED' AND ${clause}
+                ORDER BY created_at DESC
+                LIMIT :limit;
+            `, { replacements: { ...replacements, limit: safeLimit } });
+            return Array.isArray(rows) ? rows.map((r) => this._summarizeFailedOutboxRow(r)) : [];
+        } catch (_err) {
+            return [];
+        }
+    }
+
+    async retryFailedOutbox({ companyId = null, ids = null, processNow = true } = {}) {
+        const { clause, replacements } = this._buildOutboxTenantClause(companyId);
+        const cleanIds = Array.isArray(ids) ? ids.map((v) => String(v).trim()).filter(Boolean) : [];
+        const idFilter = cleanIds.length > 0 ? 'AND id IN (:ids)' : '';
+        if (cleanIds.length > 0) replacements.ids = cleanIds;
+
+        let requeued = 0;
+        try {
+            const [updatedRows] = await sequelize.query(`
+                UPDATE sync_outbox
+                SET status = 'PENDING',
+                    retry_count = 0,
+                    locked_at = NULL,
+                    last_error = NULL
+                WHERE status = 'FAILED' AND ${clause} ${idFilter}
+                RETURNING id;
+            `, { replacements });
+            requeued = Array.isArray(updatedRows) ? updatedRows.length : 0;
+        } catch (err) {
+            return {
+                success: false,
+                requeued: 0,
+                error: err?.message || 'Error reencolando eventos fallidos'
+            };
+        }
+
+        let batchResult = null;
+        if (processNow) {
+            this._processBatchNextRetryAt = 0;
+            this._batchConsecutiveNetErrors = 0;
+            batchResult = await this.processBatch(100, { maxBatchesPerTick: 2 });
+        }
+
+        const [stats, failedItems] = await Promise.all([
+            this.getOutboxStats(companyId),
+            this.getFailedOutboxItems({ companyId, limit: 25 })
+        ]);
+
+        return {
+            success: true,
+            requeued,
+            batchResult,
+            stats,
+            failedItems
+        };
+    }
+
+    async discardFailedOutbox({ companyId = null, ids = [] } = {}) {
+        const cleanIds = Array.isArray(ids) ? ids.map((v) => String(v).trim()).filter(Boolean) : [];
+        if (cleanIds.length === 0) {
+            return { success: false, discarded: 0, error: 'Debes indicar al menos un ID de evento fallido a descartar.' };
+        }
+        const { clause, replacements } = this._buildOutboxTenantClause(companyId);
+        replacements.ids = cleanIds;
+
+        let discarded = 0;
+        try {
+            const [deletedRows] = await sequelize.query(`
+                DELETE FROM sync_outbox
+                WHERE status = 'FAILED' AND ${clause} AND id IN (:ids)
+                RETURNING id;
+            `, { replacements });
+            discarded = Array.isArray(deletedRows) ? deletedRows.length : 0;
+        } catch (err) {
+            return {
+                success: false,
+                discarded: 0,
+                error: err?.message || 'Error descartando evento fallido'
+            };
+        }
+
+        const [stats, failedItems] = await Promise.all([
+            this.getOutboxStats(companyId),
+            this.getFailedOutboxItems({ companyId, limit: 25 })
+        ]);
+
+        return {
+            success: true,
+            discarded,
+            stats,
+            failedItems
+        };
     }
 
     start(intervalMs = 15000) {

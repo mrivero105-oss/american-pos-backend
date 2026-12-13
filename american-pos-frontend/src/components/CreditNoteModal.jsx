@@ -184,10 +184,10 @@ export default function CreditNoteModal({ isOpen, onClose, initialSale, onCreate
                     {/* Invoice & Customer Info */}
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
-                            <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                            <label htmlFor="field-creditnotemodal-1" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                 Factura Afectada *
                             </label>
-                            <input
+                            <input id="field-creditnotemodal-1"
                                 type="text"
                                 required
                                 value={affectedInvoiceNumber}
@@ -197,10 +197,10 @@ export default function CreditNoteModal({ isOpen, onClose, initialSale, onCreate
                             />
                         </div>
                         <div>
-                            <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                            <label htmlFor="field-creditnotemodal-2" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                 Cliente / Razón Social *
                             </label>
-                            <input
+                            <input id="field-creditnotemodal-2"
                                 type="text"
                                 required
                                 value={customerName}
@@ -210,10 +210,10 @@ export default function CreditNoteModal({ isOpen, onClose, initialSale, onCreate
                             />
                         </div>
                         <div>
-                            <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                            <label htmlFor="field-creditnotemodal-3" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                 RIF / Cédula *
                             </label>
-                            <input
+                            <input id="field-creditnotemodal-3"
                                 type="text"
                                 required
                                 value={customerRif}
@@ -226,10 +226,10 @@ export default function CreditNoteModal({ isOpen, onClose, initialSale, onCreate
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                            <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                            <label htmlFor="field-creditnotemodal-4" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                 Motivo de la Nota de Crédito
                             </label>
-                            <select
+                            <select id="field-creditnotemodal-4"
                                 value={reason}
                                 onChange={(e) => setReason(e.target.value)}
                                 className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-white/10 rounded-xl px-3 py-2.5 min-h-[44px] text-base sm:text-sm font-bold text-slate-800 dark:text-white focus:ring-2 focus:ring-rose-500 outline-none cursor-pointer"
@@ -241,10 +241,10 @@ export default function CreditNoteModal({ isOpen, onClose, initialSale, onCreate
                             </select>
                         </div>
                         <div>
-                            <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                            <label htmlFor="field-creditnotemodal-5" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                 Moneda de Emisión
                             </label>
-                            <select
+                            <select id="field-creditnotemodal-5"
                                 value={currency}
                                 onChange={(e) => setCurrency(e.target.value)}
                                 className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-white/10 rounded-xl px-3 py-2.5 min-h-[44px] text-base sm:text-sm font-bold text-slate-800 dark:text-white focus:ring-2 focus:ring-rose-500 outline-none cursor-pointer"

@@ -591,10 +591,10 @@ export default function CustomerDisplayModal({ isOpen, onClose }) {
                                     </div>
 
                                     <div className="md:col-span-3">
-                                        <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                                        <label htmlFor="field-customerdisplaymodal-1" className="block text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                                             Duración por Slide
                                         </label>
-                                        <select
+                                        <select id="field-customerdisplaymodal-1"
                                             value={config.intervalSeconds}
                                             onChange={(e) => updateConfigField('intervalSeconds', Number(e.target.value))}
                                             className="w-full h-[52px] px-3 rounded border border-slate-300 dark:border-[#263040] bg-white dark:bg-[#0D1117] text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-blue-600"
@@ -608,10 +608,10 @@ export default function CustomerDisplayModal({ isOpen, onClose }) {
                                     </div>
 
                                     <div className="md:col-span-4">
-                                        <label className="block text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                                        <label htmlFor="field-customerdisplaymodal-2" className="block text-[10px] font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                                             Encuadre de Flyers Subidos
                                         </label>
-                                        <select
+                                        <select id="field-customerdisplaymodal-2"
                                             value={config.imageFit}
                                             onChange={(e) => updateConfigField('imageFit', e.target.value)}
                                             className="w-full h-[52px] px-3 rounded border border-slate-300 dark:border-[#263040] bg-white dark:bg-[#0D1117] text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-blue-600"
@@ -623,8 +623,8 @@ export default function CustomerDisplayModal({ isOpen, onClose }) {
 
                                     <div className="md:col-span-12 pt-2 border-t border-slate-200 dark:border-[#222A36] grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
                                         <div className="sm:col-span-7 flex flex-col sm:flex-row sm:items-center gap-3">
-                                            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
-                                                <input
+                                            <label htmlFor="field-customerdisplaymodal-3" className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                                                <input id="field-customerdisplaymodal-3"
                                                     type="checkbox"
                                                     checked={config.autoIncludePromotions !== false}
                                                     onChange={(e) => updateConfigField('autoIncludePromotions', e.target.checked)}
@@ -633,8 +633,8 @@ export default function CustomerDisplayModal({ isOpen, onClose }) {
                                                 <span>Incluir Ofertas Activas</span>
                                             </label>
 
-                                            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
-                                                <input
+                                            <label htmlFor="field-customerdisplaymodal-4" className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                                                <input id="field-customerdisplaymodal-4"
                                                     type="checkbox"
                                                     checked={config.autoIncludeProducts !== false}
                                                     onChange={(e) => updateConfigField('autoIncludeProducts', e.target.checked)}

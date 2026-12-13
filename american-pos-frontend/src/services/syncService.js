@@ -1273,6 +1273,55 @@ export const syncService = {
                 return { stats: { PENDING: 0, SYNCED: 0, RETRYING: 0, FAILED: 0 }, isOnline: false };
             }
         }
+    },
+
+    /**
+     * Lista de registros con error definitivo (FAILED) en la cola de salida hacia Supabase Cloud
+     */
+    getFailedSyncItems: async (limit = 25) => {
+        try {
+            const response = await api.get(`/sync/failed?limit=${encodeURIComponent(String(limit))}`);
+            return response.data || { success: false, items: [] };
+        } catch (error) {
+            return {
+                success: false,
+                items: [],
+                error: error?.response?.data?.error || error?.message || 'No se pudo consultar el detalle de errores'
+            };
+        }
+    },
+
+    /**
+     * Reencola y reprocesa eventos FAILED (o los IDs indicados) hacia Supabase Cloud
+     */
+    retryFailedSyncItems: async (ids = null) => {
+        try {
+            const body = Array.isArray(ids) && ids.length > 0 ? { ids, processNow: true } : { processNow: true };
+            const response = await api.post('/sync/retry-failed', body);
+            return response.data || { success: false };
+        } catch (error) {
+            return {
+                success: false,
+                error: error?.response?.data?.error || error?.message || 'No se pudo reintentar la sincronización en la nube'
+            };
+        }
+    },
+
+    /**
+     * Descarta eventos FAILED puntuales que ya no son recuperables u obsoletos
+     */
+    discardFailedSyncItems: async (ids = []) => {
+        try {
+            const cleanIds = Array.isArray(ids) ? ids.filter(Boolean) : [];
+            if (cleanIds.length === 0) return { success: false, error: 'Sin IDs para descartar' };
+            const response = await api.post('/sync/discard-failed', { ids: cleanIds });
+            return response.data || { success: false };
+        } catch (error) {
+            return {
+                success: false,
+                error: error?.response?.data?.error || error?.message || 'No se pudo descartar el registro fallido'
+            };
+        }
     }
 };
 

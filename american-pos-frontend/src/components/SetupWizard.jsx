@@ -113,8 +113,8 @@ export default function SetupWizard({ onComplete }) {
                                     <Store size={32} />
                                 </div>
                                 <div className="w-full space-y-2">
-                                    <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider px-1">Nombre Comercial</label>
-                                    <input 
+                                    <label htmlFor="field-setupwizard-1" className="text-xs font-semibold text-slate-500 uppercase tracking-wider px-1">Nombre Comercial</label>
+                                    <input id="field-setupwizard-1" 
                                         autoFocus
                                         type="text" 
                                         placeholder="Ej: Inversiones Isaac POS"

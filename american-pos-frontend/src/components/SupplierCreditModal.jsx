@@ -680,10 +680,10 @@ export default function SupplierCreditModal({ isOpen, onClose, supplier, onUpdat
 
                         {/* Justificativo / Referencia */}
                         <div className="space-y-2">
-                            <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest ml-1">
+                            <label htmlFor="field-suppliercreditmodal-1" className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest ml-1">
                                 {isDollarCountry ? 'Referencia / Detalle del Pago' : 'Referencia Bancaria / Justificativo'}
                             </label>
-                            <textarea
+                            <textarea id="field-suppliercreditmodal-1"
                                 value={paymentDescription}
                                 onChange={(e) => setPaymentDescription(e.target.value)}
                                 placeholder={isDollarCountry ? "N° TRANSFERENCIA, CHEQUE O NOTA..." : "N° TRANSFERENCIA, PAGO MÓVIL O NOTA..."}

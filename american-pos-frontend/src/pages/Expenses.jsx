@@ -1134,10 +1134,10 @@ document.body.removeChild(link);
                         <form onSubmit={handleSaveExpense} className="p-4 sm:p-8 space-y-4 sm:space-y-5 overflow-y-auto custom-scrollbar flex-1 pb-safe">
                             {/* Concepto / Descripción */}
                             <div>
-                                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-2">
+                                <label htmlFor="field-expenses-1" className="block text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-2">
                                     Descripción / Concepto *
                                 </label>
-                                <input
+                                <input id="field-expenses-1"
                                     type="text"
                                     required
                                     autoFocus
@@ -1203,10 +1203,10 @@ document.body.removeChild(link);
 
                                 {/* Fecha */}
                                 <div>
-                                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-2">
+                                    <label htmlFor="field-expenses-2" className="block text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-2">
                                         Fecha del Gasto *
                                     </label>
-                                    <input
+                                    <input id="field-expenses-2"
                                         type="date"
                                         required
                                         value={formExpense.date}
@@ -1274,8 +1274,8 @@ document.body.removeChild(link);
                                     })}
                                 </div>
 
-                                <label className="flex items-center gap-2.5 pt-2 cursor-pointer">
-                                    <input
+                                <label htmlFor="field-expenses-3" className="flex items-center gap-2.5 pt-2 cursor-pointer">
+                                    <input id="field-expenses-3"
                                         type="checkbox"
                                         checked={formExpense.deductFromCash}
                                         onChange={e => setFormExpense({ ...formExpense, deductFromCash: e.target.checked })}
@@ -1289,7 +1289,7 @@ document.body.removeChild(link);
 
                             {/* Digitalización de Comprobante / Factura */}
                             <div>
-                                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-2">
+                                <label htmlFor="field-expenses-4" className="block text-[10px] font-black text-slate-500 uppercase tracking-[0.2em] mb-2">
                                     Comprobante Digital / Factura Adjunta
                                 </label>
 
@@ -1338,7 +1338,7 @@ document.body.removeChild(link);
                                                 Subir Archivo
                                             </span>
                                             <span className="text-[8px] text-slate-400">PDF, JPG, PNG</span>
-                                            <input
+                                            <input id="field-expenses-4"
                                                 type="file"
                                                 accept="image/*,.pdf"
                                                 className="hidden"

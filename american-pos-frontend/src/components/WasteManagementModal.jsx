@@ -417,12 +417,12 @@ export default function WasteManagementModal({
                     {/* 1. Seleccionar Producto */}
                     {!selectedProduct ? (
                         <div className="space-y-3">
-                            <label className="block text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                            <label htmlFor="field-wastemanagementmodal-1" className="block text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
                                 1. Seleccione el Producto a Dar de Baja
                             </label>
                             <div className="relative">
                                 <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-                                <input
+                                <input id="field-wastemanagementmodal-1"
                                     ref={searchInputRef}
                                     type="text"
                                     value={searchQuery}
@@ -630,11 +630,11 @@ export default function WasteManagementModal({
                             </div>
                         )}
                         <div className="space-y-2">
-                            <label className="block text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                            <label htmlFor="field-wastemanagementmodal-2" className="block text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
                                 3. Cantidad a Dar de Baja ({selectedPresentation ? selectedPresentation.name : (selectedProduct?.stockUnit || 'UND')})
                             </label>
                             <div className="relative">
-                                <input
+                                <input id="field-wastemanagementmodal-2"
                                     type="number"
                                     step="any"
                                     min="0.001"
@@ -694,12 +694,12 @@ export default function WasteManagementModal({
 
                     {/* 5. Responsable */}
                     <div className="space-y-2">
-                        <label className="block text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                        <label htmlFor="field-wastemanagementmodal-3" className="block text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
                             5. Responsable / Autorizado por
                         </label>
                         <div className="relative">
                             <User className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                            <input
+                            <input id="field-wastemanagementmodal-3"
                                 type="text"
                                 value={responsibleName}
                                 onChange={(e) => setResponsibleName(e.target.value)}

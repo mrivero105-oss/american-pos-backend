@@ -128,7 +128,7 @@ export default function IdleLockPanel({ compact = false, allowDisable = false })
             {/* Modo Personalizado */}
             {customMode && (
                 <div className={`rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-850 ${compact ? 'p-3.5' : 'p-4'} space-y-2`}>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <label htmlFor="field-idlelockpanel-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                         Duración personalizada (en minutos)
                     </label>
                     <div className="flex flex-col sm:flex-row gap-2.5">
@@ -137,7 +137,7 @@ export default function IdleLockPanel({ compact = false, allowDisable = false })
                                 size={15}
                                 className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
                             />
-                            <input
+                            <input id="field-idlelockpanel-1"
                                 type="number"
                                 min="1"
                                 max="1440"

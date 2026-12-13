@@ -532,12 +532,12 @@ export default function PhysicalInventoryAudit() {
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                     {/* Input Pistola */}
                     <form onSubmit={handleBarcodeSubmit} className="md:col-span-6 relative">
-                        <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5 mb-1.5">
+                        <label htmlFor="field-physicalinventoryaudit-1" className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5 mb-1.5">
                             <Barcode size={14} className="text-primary-500" />
                             <span>Escaneo Rápido con Pistola o Código de Barras (Modo Continuo)</span>
                         </label>
                         <div className="relative">
-                            <input
+                            <input id="field-physicalinventoryaudit-1"
                                 ref={barcodeInputRef}
                                 type="text"
                                 value={barcodeInput}
@@ -557,11 +557,11 @@ export default function PhysicalInventoryAudit() {
 
                     {/* Cargar por Categoría */}
                     <div className="md:col-span-3">
-                        <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5 mb-1.5">
+                        <label htmlFor="field-physicalinventoryaudit-2" className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5 mb-1.5">
                             <Layers size={14} className="text-amber-500" />
                             <span>Cargar Categoría Completa</span>
                         </label>
-                        <select
+                        <select id="field-physicalinventoryaudit-2"
                             value={selectedCategory}
                             onChange={(e) => {
                                 setSelectedCategory(e.target.value);
@@ -810,10 +810,10 @@ export default function PhysicalInventoryAudit() {
                         </div>
 
                         <div>
-                            <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider block mb-1.5">
+                            <label htmlFor="field-physicalinventoryaudit-3" className="text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider block mb-1.5">
                                 Notas o Responsable de la Toma Física (Opcional)
                             </label>
-                            <textarea
+                            <textarea id="field-physicalinventoryaudit-3"
                                 value={sessionNotes}
                                 onChange={(e) => setSessionNotes(e.target.value)}
                                 placeholder="Ej: Conteo físico mensual anaqueles 1 al 4 realizado por supervisor..."

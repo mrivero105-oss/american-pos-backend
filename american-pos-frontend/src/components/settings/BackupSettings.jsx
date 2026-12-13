@@ -372,11 +372,11 @@ export default function BackupSettings({
                                     {/* Ruta de Carpeta Espejo + Botón Examinar + Guardar */}
                                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
                                         <div className="lg:col-span-7">
-                                            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                                            <label htmlFor="field-backupsettings-1" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                                                 2. Ruta de Carpeta Sincronizada (Google Drive / OneDrive / MEGA / Red)
                                             </label>
                                             <div className="flex items-center gap-2">
-                                                <input
+                                                <input id="field-backupsettings-1"
                                                     type="text"
                                                     value={cloudConfig.mirrorPath || ''}
                                                     onChange={(e) => setCloudConfig(prev => ({ ...prev, providerId: 'custom', mirrorPath: e.target.value }))}
@@ -398,10 +398,10 @@ export default function BackupSettings({
                                         </div>
 
                                         <div className="lg:col-span-3">
-                                            <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                                            <label htmlFor="field-backupsettings-2" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
                                                 Límite de Copias en Nube
                                             </label>
-                                            <select
+                                            <select id="field-backupsettings-2"
                                                 value={cloudConfig.maxMirrorCopies || 15}
                                                 onChange={(e) => setCloudConfig(prev => ({ ...prev, maxMirrorCopies: Number(e.target.value) }))}
                                                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-sky-500"
@@ -430,8 +430,8 @@ export default function BackupSettings({
                                     {/* Opciones de automatización y cifrado */}
                                     <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-200/60 dark:border-slate-800">
                                         <div className="flex flex-wrap items-center gap-6">
-                                            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                                                <input
+                                            <label htmlFor="field-backupsettings-3" className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                                                <input id="field-backupsettings-3"
                                                     type="checkbox"
                                                     checked={Boolean(cloudConfig.autoSyncOnBackup)}
                                                     onChange={(e) => {
@@ -444,8 +444,8 @@ export default function BackupSettings({
                                                 <span className="font-medium">Replicar automáticamente cada vez que se cierre turno o se cree una copia</span>
                                             </label>
 
-                                            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                                                <input
+                                            <label htmlFor="field-backupsettings-4" className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                                                <input id="field-backupsettings-4"
                                                     type="checkbox"
                                                     checked={Boolean(cloudConfig.encryptMirrorCopies)}
                                                     onChange={(e) => {

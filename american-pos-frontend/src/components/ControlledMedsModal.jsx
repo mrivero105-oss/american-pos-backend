@@ -64,10 +64,10 @@ export default function ControlledMedsModal({ isOpen, product, onClose, onConfir
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1">
+            <label htmlFor="field-controlledmedsmodal-1" className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1">
               Cédula / ID del Paciente *
             </label>
-            <input
+            <input id="field-controlledmedsmodal-1"
               type="text"
               required
               value={cedula}
@@ -78,10 +78,10 @@ export default function ControlledMedsModal({ isOpen, product, onClose, onConfir
           </div>
 
           <div>
-            <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1">
+            <label htmlFor="field-controlledmedsmodal-2" className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1">
               Nro. Colegiatura / MPPS del Médico *
             </label>
-            <input
+            <input id="field-controlledmedsmodal-2"
               type="text"
               required
               value={colegiatura}
@@ -92,10 +92,10 @@ export default function ControlledMedsModal({ isOpen, product, onClose, onConfir
           </div>
 
           <div>
-            <label className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1">
+            <label htmlFor="field-controlledmedsmodal-3" className="block text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1">
               Nombre del Médico *
             </label>
-            <input
+            <input id="field-controlledmedsmodal-3"
               type="text"
               required
               value={medico}

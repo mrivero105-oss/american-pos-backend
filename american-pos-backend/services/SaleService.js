@@ -1494,16 +1494,18 @@ class SaleService {
                     const createdSaleItem = createdSaleItems[kitEntry.index];
                     if (!createdSaleItem) continue;
                     try {
-                        await ProductionService.processKitSaleDeduction(createdSaleItem, t, companyId, {
-                            bypassStockCheck: Boolean(options.bypassStockCheck)
-                        });
+                        await runInSavepoint('sp_kit_bom_deduction', () =>
+                            ProductionService.processKitSaleDeduction(createdSaleItem, t, companyId, {
+                                bypassStockCheck: Boolean(options.bypassStockCheck)
+                            })
+                        );
                     } catch (kitErr) {
                         if (!options.bypassStockCheck) {
                             throw kitErr;
                         }
                         console.warn('[SaleService] Déficit BOM en sincronización offline:', kitErr.message);
                         try {
-                            await StockAlert.create({
+                            await runInSavepoint('sp_kit_bom_alert', () => StockAlert.create({
                                 id: `ALERT-BOM-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
                                 productId: kitEntry.pId || createdSaleItem.productId,
                                 productName: `${kitEntry.itemName || 'Combo'} [BOM]`,
@@ -1515,7 +1517,7 @@ class SaleService {
                                 soldQuantity: kitEntry.itemQty,
                                 overdraftAmount: kitEntry.itemQty,
                                 resolved: false
-                            }, { transaction: t });
+                            }, { transaction: t }));
                         } catch (_) {}
                     }
                 }

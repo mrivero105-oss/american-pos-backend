@@ -1018,8 +1018,8 @@ export default function Login() {
 
                         {/* Optional Remember Username Control (Zero-Password Persistence) */}
                         <div className="flex items-center justify-between pt-0.5">
-                            <label className="inline-flex items-center gap-2.5 cursor-pointer select-none group">
-                                <input
+                            <label htmlFor="field-login-1" className="inline-flex items-center gap-2.5 cursor-pointer select-none group">
+                                <input id="field-login-1"
                                     type="checkbox"
                                     checked={rememberUser}
                                     onChange={(e) => handleToggleRemember(e.target.checked)}

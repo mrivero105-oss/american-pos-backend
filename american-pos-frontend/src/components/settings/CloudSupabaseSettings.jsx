@@ -423,8 +423,8 @@ export default function CloudSupabaseSettings() {
                                     </p>
                                 </div>
                             </div>
-                            <label className="flex items-start gap-2 pt-1 text-[11px] font-bold text-rose-800 dark:text-rose-200 cursor-pointer select-none">
-                                <input
+                            <label htmlFor="field-cloudsupabasesettings-1" className="flex items-start gap-2 pt-1 text-[11px] font-bold text-rose-800 dark:text-rose-200 cursor-pointer select-none">
+                                <input id="field-cloudsupabasesettings-1"
                                     type="checkbox"
                                     checked={confirmTransferOwnership}
                                     onChange={(e) => setConfirmTransferOwnership(e.target.checked)}

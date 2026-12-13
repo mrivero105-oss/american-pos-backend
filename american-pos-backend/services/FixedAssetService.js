@@ -1,6 +1,7 @@
 const { 
     FixedAsset, AssetDepreciationLog, JournalEntry, sequelize 
 } = require('../database/models');
+const { runInSavepoint } = require('../database/connection');
 const AccountingEngineService = require('./AccountingEngineService');
 const { generateRobustId } = require('../utils/helpers');
 const { Op } = require('sequelize');
@@ -195,17 +196,18 @@ class FixedAssetService {
             // 3. Generar Asiento Contable Automático
             let journalEntry = null;
             try {
-                // Cuenta de Gasto por Depreciación (Gasto Operativo 6.1.6.01.001 o 6.1.4.01.001)
-                const accGastoDeprec = await AccountingEngineService.findAccountByCode('6.1.6.01.001', companyId) ||
-                    await AccountingEngineService.findAccountByCode('6.1.4.01.001', companyId) ||
-                    await AccountingEngineService.findAccountByCode('6.1.1.01.001', companyId);
+                journalEntry = await runInSavepoint(t, 'fixed_asset_depreciation_entry', async () => {
+                    // Cuenta de Gasto por Depreciación (Gasto Operativo 6.1.6.01.001 o 6.1.4.01.001)
+                    const accGastoDeprec = await AccountingEngineService.findAccountByCode('6.1.6.01.001', companyId) ||
+                        await AccountingEngineService.findAccountByCode('6.1.4.01.001', companyId) ||
+                        await AccountingEngineService.findAccountByCode('6.1.1.01.001', companyId);
 
-                // Cuenta de Depreciación Acumulada (Contracuenta de Activo No Corriente 1.2.9.01.001 o 1.2.1.01.001)
-                const accDeprecAcum = await AccountingEngineService.findAccountByCode('1.2.9.01.001', companyId) ||
-                    await AccountingEngineService.findAccountByCode('1.2.1.01.001', companyId);
+                    // Cuenta de Depreciación Acumulada (Contracuenta de Activo No Corriente 1.2.9.01.001 o 1.2.1.01.001)
+                    const accDeprecAcum = await AccountingEngineService.findAccountByCode('1.2.9.01.001', companyId) ||
+                        await AccountingEngineService.findAccountByCode('1.2.1.01.001', companyId);
 
-                if (accGastoDeprec && accDeprecAcum) {
-                    journalEntry = await AccountingEngineService.createEntry({
+                    if (!accGastoDeprec || !accDeprecAcum) return null;
+                    return await AccountingEngineService.createEntry({
                         companyId,
                         entryDate: `${period}-28`,
                         description: `Depreciación Mensual Activos Fijos - Período ${period}`,
@@ -230,7 +232,7 @@ class FixedAssetService {
                         ],
                         transaction: t
                     });
-                }
+                });
             } catch (accErr) {
                 console.warn('[FixedAssets] Aviso al generar asiento contable de depreciación:', accErr.message);
             }

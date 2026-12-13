@@ -77,10 +77,10 @@ const MobileIntakeItemCard = ({ item, updateItem, removeItem, calculateTotalUnit
             {/* Quantity Stepper & Inputs */}
             <div className="grid grid-cols-2 gap-2">
                 <div>
-                    <label className="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                    <label htmlFor="field-smartstockentry-1" className="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">
                         Cantidad a Ingresar
                     </label>
-                    <input
+                    <input id="field-smartstockentry-1"
                         type="text"
                         inputMode="decimal"
                         value={item.quantity}
@@ -94,10 +94,10 @@ const MobileIntakeItemCard = ({ item, updateItem, removeItem, calculateTotalUnit
                 </div>
 
                 <div>
-                    <label className="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">
+                    <label htmlFor="field-smartstockentry-2" className="block text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1">
                         Lote / Referencia
                     </label>
-                    <input
+                    <input id="field-smartstockentry-2"
                         type="text"
                         placeholder="Nro Lote"
                         value={item.batchNumber}

@@ -91,12 +91,12 @@ export default function RateSettings({ rate, setRate, euroRate, setEuroRate, cur
 
             <form onSubmit={onSave} className="space-y-4">
                 <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <label htmlFor="field-ratesettings-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                         Tasa Referencial Dólar BCV (Bs/$)
                     </label>
                     <div className="flex gap-2">
                         <div className="relative flex-1">
-                            <input
+                            <input id="field-ratesettings-1"
                                 type="number"
                                 step="any"
                                 min="0.01"
@@ -123,13 +123,13 @@ export default function RateSettings({ rate, setRate, euroRate, setEuroRate, cur
 
                 {typeof setEuroRate === 'function' && (
                     <div className="space-y-1.5">
-                        <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        <label htmlFor="field-ratesettings-2" className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
                             <Euro size={13} className="text-indigo-500" />
                             <span>Tasa Referencial Euro BCV (Bs/€)</span>
                             <span className="text-[10px] font-normal text-slate-400">(para pagos en Euros en caja)</span>
                         </label>
                         <div className="relative">
-                            <input
+                            <input id="field-ratesettings-2"
                                 type="number"
                                 step="any"
                                 min="0"
@@ -144,10 +144,10 @@ export default function RateSettings({ rate, setRate, euroRate, setEuroRate, cur
                 )}
 
                 <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    <label htmlFor="field-ratesettings-3" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                         Modalidad de Visualización
                     </label>
-                    <select
+                    <select id="field-ratesettings-3"
                         value={currencyMode}
                         onChange={(e) => setCurrencyMode(e.target.value)}
                         className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500/20 transition-all cursor-pointer"

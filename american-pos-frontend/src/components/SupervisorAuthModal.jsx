@@ -98,9 +98,9 @@ export default function SupervisorAuthModal({
                 <form onSubmit={handleAuthorize} className="w-full mt-6 sm:mt-8 space-y-4 sm:space-y-6">
                     {/* Supervisor Select */}
                     <div className="space-y-1.5 sm:space-y-2 text-left">
-                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] ml-2">Supervisor Responsable</label>
+                        <label htmlFor="field-supervisorauthmodal-1" className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] ml-2">Supervisor Responsable</label>
                         <div className="relative">
-                            <select
+                            <select id="field-supervisorauthmodal-1"
                                 value={selectedSupervisor}
                                 onChange={(e) => setSelectedSupervisor(e.target.value)}
                                 className="w-full bg-slate-50 dark:bg-slate-900 border-2 border-slate-100 dark:border-slate-800 rounded-2xl px-12 py-3.5 sm:py-4 font-black appearance-none focus:border-primary-500 outline-none text-slate-800 dark:text-white text-base sm:text-sm min-h-[48px]"
@@ -118,9 +118,9 @@ export default function SupervisorAuthModal({
 
                     {/* PIN Input */}
                     <div className="space-y-1.5 sm:space-y-2 text-left">
-                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] ml-2">PIN de Autorización</label>
+                        <label htmlFor="field-supervisorauthmodal-2" className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] ml-2">PIN de Autorización</label>
                         <div className="relative">
-                            <input
+                            <input id="field-supervisorauthmodal-2"
                                 type="password"
                                 value={pin}
                                 onChange={(e) => setPin(e.target.value)}

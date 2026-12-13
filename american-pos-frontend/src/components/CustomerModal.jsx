@@ -218,12 +218,12 @@ export default function CustomerModal({ isOpen, onClose, onSave, customer = null
 
                             {/* Full Name */}
                             <div className="space-y-1.5">
-                                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-1">Nombre o Razón Social *</label>
+                                <label htmlFor="field-customermodal-1" className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-1">Nombre o Razón Social *</label>
                                 <div className="relative group">
                                     <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-primary-500 transition-colors">
                                         <User size={16} />
                                     </div>
-                                    <input
+                                    <input id="field-customermodal-1"
                                         required
                                         autoFocus
                                         type="text"
@@ -239,14 +239,14 @@ export default function CustomerModal({ isOpen, onClose, onSave, customer = null
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 {/* ID Document */}
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-1">
+                                    <label htmlFor="field-customermodal-2" className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-1">
                                         {isEcuador ? 'RUC o Cédula' : (isDollarCountry ? 'Documento / ID' : 'Cédula o RIF')}
                                     </label>
                                     <div className="relative group">
                                         <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-primary-500 transition-colors">
                                             <CreditCard size={16} />
                                         </div>
-                                        <input
+                                        <input id="field-customermodal-2"
                                             type="text"
                                             name="idDocument"
                                             value={formData.idDocument}
@@ -259,12 +259,12 @@ export default function CustomerModal({ isOpen, onClose, onSave, customer = null
 
                                 {/* Phone */}
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-1">Teléfono Móvil</label>
+                                    <label htmlFor="field-customermodal-3" className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-1">Teléfono Móvil</label>
                                     <div className="relative group">
                                         <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-primary-500 transition-colors">
                                             <Phone size={16} />
                                         </div>
-                                        <input
+                                        <input id="field-customermodal-3"
                                             type="tel"
                                             name="phone"
                                             value={formData.phone}
@@ -309,12 +309,12 @@ export default function CustomerModal({ isOpen, onClose, onSave, customer = null
 
                             {/* Email */}
                             <div className="space-y-1.5">
-                                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-1">E-mail Corporativo</label>
+                                <label htmlFor="field-customermodal-4" className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-1">E-mail Corporativo</label>
                                 <div className="relative group">
                                     <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-primary-500 transition-colors">
                                         <Mail size={16} />
                                     </div>
-                                    <input
+                                    <input id="field-customermodal-4"
                                         type="email"
                                         name="email"
                                         value={formData.email}
@@ -327,12 +327,12 @@ export default function CustomerModal({ isOpen, onClose, onSave, customer = null
 
                             {/* Address */}
                             <div className="space-y-1.5">
-                                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-1">Dirección Fiscal / Ubicación Comercial</label>
+                                <label htmlFor="field-customermodal-5" className="text-xs font-semibold text-slate-700 dark:text-slate-300 ml-1">Dirección Fiscal / Ubicación Comercial</label>
                                 <div className="relative group">
                                     <div className="absolute top-3 left-3.5 pointer-events-none text-slate-400 group-focus-within:text-primary-500 transition-colors">
                                         <MapPin size={16} />
                                     </div>
-                                    <textarea
+                                    <textarea id="field-customermodal-5"
                                         name="address"
                                         value={formData.address}
                                         onChange={handleChange}

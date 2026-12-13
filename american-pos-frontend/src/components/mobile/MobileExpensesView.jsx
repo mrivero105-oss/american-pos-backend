@@ -704,7 +704,7 @@ export default function MobileExpensesView({
             >
               {/* Monto y Selector de Moneda */}
               <div className="space-y-1">
-                <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                <label htmlFor="field-mobileexpensesview-1" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                   Monto del Gasto *
                 </label>
                 <div className="flex items-center gap-1.5">
@@ -712,7 +712,7 @@ export default function MobileExpensesView({
                     <span className="text-rose-500 font-bold text-sm mr-1.5">
                       {currency === 'USD' ? '$' : 'Bs'}
                     </span>
-                    <input 
+                    <input id="field-mobileexpensesview-1" 
                       type="number"
                       inputMode="decimal"
                       enterKeyHint="next"
@@ -756,10 +756,10 @@ export default function MobileExpensesView({
 
               {/* Concepto / Motivo */}
               <div className="space-y-1">
-                <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                <label htmlFor="field-mobileexpensesview-2" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                   Concepto / Motivo *
                 </label>
-                <input 
+                <input id="field-mobileexpensesview-2" 
                   type="text"
                   enterKeyHint="next"
                   placeholder="Ej. Compra de bolsas, hielo, flete..."
@@ -772,10 +772,10 @@ export default function MobileExpensesView({
 
               {/* Categoría */}
               <div className="space-y-1">
-                <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                <label htmlFor="field-mobileexpensesview-3" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                   Categoría
                 </label>
-                <select 
+                <select id="field-mobileexpensesview-3" 
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
                   className={`w-full min-h-[44px] px-3 py-2 rounded-xl ${T.inputBg} border ${T.border} ${T.textPrimary} text-base sm:text-sm font-bold outline-none cursor-pointer`}
@@ -793,10 +793,10 @@ export default function MobileExpensesView({
 
               {/* Forma de Egreso */}
               <div className="space-y-1">
-                <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                <label htmlFor="field-mobileexpensesview-4" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                   Forma de Egreso
                 </label>
-                <select 
+                <select id="field-mobileexpensesview-4" 
                   value={paymentMethod}
                   onChange={(e) => setPaymentMethod(e.target.value)}
                   className={`w-full min-h-[44px] px-3 py-2 rounded-xl ${T.inputBg} border ${T.border} ${T.textPrimary} text-base sm:text-sm font-bold outline-none cursor-pointer`}
@@ -812,10 +812,10 @@ export default function MobileExpensesView({
 
               {/* Notas opcionales */}
               <div className="space-y-1">
-                <label className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
+                <label htmlFor="field-mobileexpensesview-5" className={`text-[10px] font-extrabold ${T.textSecondary} uppercase tracking-wider block`}>
                   Notas u Observaciones
                 </label>
-                <input 
+                <input id="field-mobileexpensesview-5" 
                   type="text"
                   enterKeyHint="done"
                   placeholder="Nº de factura, proveedor, etc."

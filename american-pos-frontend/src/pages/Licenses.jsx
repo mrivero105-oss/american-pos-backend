@@ -404,7 +404,7 @@ const Licenses = () => {
 
                             {/* Selector de Duración */}
                             <div>
-                                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                                <label htmlFor="field-licenses-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                                     Vigencia del Acceso
                                 </label>
                                 <div className="grid grid-cols-3 gap-1.5">
@@ -436,7 +436,7 @@ const Licenses = () => {
 
                                 {durationSelection === 'custom' && (
                                     <div className="mt-2 relative">
-                                        <input 
+                                        <input id="field-licenses-1" 
                                             type="number"
                                             min="1"
                                             value={customDays}

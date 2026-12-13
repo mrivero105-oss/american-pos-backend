@@ -1,6 +1,6 @@
 const BCVRateService = require('./BCVRateService');
 const SupabaseSyncService = require('./SupabaseSyncService');
-const { readJson, writeJson, getUserSettings } = require('../utils/helpers');
+const { readJsonAsync, writeJson, getUserSettings } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
 const cache = require('../utils/cacheService');
 const { isSingleCurrencyCountry } = require('../constants/regionPresets');
@@ -81,7 +81,7 @@ class BCVAutoSyncService {
 
         this.isSyncing = true;
         try {
-            const allSettings = readJson(SETTINGS_FILE) || {};
+            const allSettings = (await readJsonAsync(SETTINGS_FILE)) || {};
             const companyId = '2'; // Empresa principal activa
             const userSettings = getUserSettings(allSettings, companyId);
 

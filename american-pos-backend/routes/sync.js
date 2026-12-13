@@ -1,70 +1,16 @@
 const express = require('express');
 const router = express.Router();
-const { sequelize } = require('../database/connection');
 const SupabaseSyncService = require('../services/SupabaseSyncService');
 const { requirePermission } = require('../middleware/auth');
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 
 /**
  * GET /stats - Get real background cloud synchronization outbox statistics
  */
 router.get('/stats', requirePermission('canManageSettings'), async (req, res) => {
     try {
-        const counts = {
-            PENDING: 0,
-            PROCESSING: 0,
-            SYNCED: 0,
-            RETRYING: 0,
-            FAILED: 0
-        };
-        const companyId = req.user?.companyId ? String(req.user.companyId) : null;
-
-        try {
-            let rows = [];
-            if (companyId) {
-                try {
-                    const isDefaultTenant = companyId === '2' || companyId === 'default';
-                    const [tenantRows] = await sequelize.query(`
-                        SELECT status, COUNT(*)::int AS cnt
-                        FROM sync_outbox
-                        WHERE company_id = :companyId
-                           OR (
-                               company_id IS NULL
-                               AND (
-                                   payload->>'company_id' = :companyId
-                                   OR payload->>'companyId' = :companyId
-                                   ${isDefaultTenant ? "OR (payload->>'company_id' IS NULL AND payload->>'companyId' IS NULL)" : ''}
-                               )
-                           )
-                        GROUP BY status;
-                    `, { replacements: { companyId } });
-                    rows = tenantRows;
-                } catch (_tenantQueryErr) {
-                    const [fallbackRows] = await sequelize.query(`
-                        SELECT status, COUNT(*)::int AS cnt
-                        FROM sync_outbox
-                        GROUP BY status;
-                    `);
-                    rows = fallbackRows;
-                }
-            } else {
-                const [allRows] = await sequelize.query(`
-                    SELECT status, COUNT(*)::int AS cnt
-                    FROM sync_outbox
-                    GROUP BY status;
-                `);
-                rows = allRows;
-            }
-            if (Array.isArray(rows)) {
-                for (const row of rows) {
-                    const key = String(row.status || '').toUpperCase();
-                    if (key in counts) {
-                        counts[key] = Number(row.cnt) || 0;
-                    }
-                }
-            }
-        } catch (_queryErr) {
-            // La tabla sync_outbox puede no estar creada todavía en instancias sin sync cloud
-        }
+        const companyId = req.user?.companyId ? resolveRequestCompanyId(req) : null;
+        const counts = await SupabaseSyncService.getOutboxStats(companyId);
 
         if (typeof SupabaseSyncService.refreshCredentials === 'function' && !SupabaseSyncService._isIsolatedEnv()) {
             SupabaseSyncService.refreshCredentials();
@@ -80,6 +26,28 @@ router.get('/stats', requirePermission('canManageSettings'), async (req, res) =>
     } catch (error) {
         console.error('Get sync stats error:', error);
         res.status(500).json({ error: 'Error al obtener estadísticas de sincronización' });
+    }
+});
+
+/**
+ * GET /failed - Lista de eventos FAILED en sync_outbox con detalle seguro del motivo
+ */
+router.get('/failed', requirePermission('canManageSettings'), async (req, res) => {
+    try {
+        const companyId = req.user?.companyId ? resolveRequestCompanyId(req) : null;
+        const limit = Math.max(1, Math.min(100, Number(req.query?.limit) || 25));
+        const [items, stats] = await Promise.all([
+            SupabaseSyncService.getFailedOutboxItems({ companyId, limit }),
+            SupabaseSyncService.getOutboxStats(companyId)
+        ]);
+        res.json({
+            success: true,
+            items,
+            stats
+        });
+    } catch (error) {
+        console.error('Get failed sync items error:', error);
+        res.status(500).json({ error: 'Error al consultar los errores de sincronización' });
     }
 });
 
@@ -117,7 +85,14 @@ router.get('/cloud-config', requirePermission('canManageSettings'), (_req, res) 
 });
 
 const validate = require('../middleware/validate');
-const { cloudConfigPutSchema, cloudConfigTestSchema, offlineSalesSyncSchema, cloudFullSyncSchema } = require('../schemas/syncSchema');
+const {
+    cloudConfigPutSchema,
+    cloudConfigTestSchema,
+    offlineSalesSyncSchema,
+    cloudFullSyncSchema,
+    retryFailedOutboxSchema,
+    discardFailedOutboxSchema
+} = require('../schemas/syncSchema');
 
 /**
  * PUT /cloud-config - Guarda URL, Anon Key, Service Role Key y Branch ID cifrados en SecretVault (DPAPI).
@@ -253,6 +228,40 @@ router.post('/cloud-full-sync', requirePermission('canManageSettings'), validate
     } catch (error) {
         console.error('Cloud full sync error:', error);
         return res.status(500).json({ success: false, error: error?.message || 'Error en sincronización completa a la nube' });
+    }
+});
+
+/**
+ * POST /retry-failed - Reencola eventos FAILED (y procesa inmediatamente la cola hacia Supabase Cloud).
+ */
+router.post('/retry-failed', requirePermission('canManageSettings'), validate(retryFailedOutboxSchema), async (req, res) => {
+    try {
+        const companyId = req.user?.companyId ? resolveRequestCompanyId(req) : null;
+        const { ids, processNow = true } = req.body || {};
+        const result = await SupabaseSyncService.retryFailedOutbox({
+            companyId,
+            ids: Array.isArray(ids) && ids.length > 0 ? ids : null,
+            processNow: processNow !== false
+        });
+        return res.status(result.success ? 200 : 400).json(result);
+    } catch (error) {
+        console.error('Retry failed sync error:', error);
+        return res.status(500).json({ success: false, error: error?.message || 'Error al reintentar registros fallidos' });
+    }
+});
+
+/**
+ * POST /discard-failed - Descarta eventos FAILED puntuales (obsoletos o irrecuperables) del tenant.
+ */
+router.post('/discard-failed', requirePermission('canManageSettings'), validate(discardFailedOutboxSchema), async (req, res) => {
+    try {
+        const companyId = req.user?.companyId ? resolveRequestCompanyId(req) : null;
+        const { ids } = req.body || {};
+        const result = await SupabaseSyncService.discardFailedOutbox({ companyId, ids });
+        return res.status(result.success ? 200 : 400).json(result);
+    } catch (error) {
+        console.error('Discard failed sync error:', error);
+        return res.status(500).json({ success: false, error: error?.message || 'Error al descartar registros fallidos' });
     }
 });
 

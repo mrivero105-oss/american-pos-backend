@@ -359,10 +359,10 @@ export default function FirstTimeSetupWizard({ onCompleted }) {
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-850 p-5 rounded-xl border border-slate-800">
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                                    <label htmlFor="field-firsttimesetupwizard-1" className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                                         <Store className="w-3.5 h-3.5 text-primary-400" /> Nombre del Negocio / Empresa *
                                     </label>
-                                    <input
+                                    <input id="field-firsttimesetupwizard-1"
                                         type="text"
                                         value={formData.name}
                                         onChange={e => handleChange('name', e.target.value)}
@@ -372,10 +372,10 @@ export default function FirstTimeSetupWizard({ onCompleted }) {
                                 </div>
 
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                                    <label htmlFor="field-firsttimesetupwizard-2" className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                                         <FileText className="w-3.5 h-3.5 text-primary-400" /> RUC / RIF / ID Tributario
                                     </label>
-                                    <input
+                                    <input id="field-firsttimesetupwizard-2"
                                         type="text"
                                         value={formData.taxId}
                                         onChange={e => handleChange('taxId', e.target.value)}
@@ -385,10 +385,10 @@ export default function FirstTimeSetupWizard({ onCompleted }) {
                                 </div>
 
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                                    <label htmlFor="field-firsttimesetupwizard-3" className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                                         <Phone className="w-3.5 h-3.5 text-primary-400" /> Teléfono / WhatsApp
                                     </label>
-                                    <input
+                                    <input id="field-firsttimesetupwizard-3"
                                         type="text"
                                         value={formData.phone}
                                         onChange={e => handleChange('phone', e.target.value)}
@@ -398,10 +398,10 @@ export default function FirstTimeSetupWizard({ onCompleted }) {
                                 </div>
 
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                                    <label htmlFor="field-firsttimesetupwizard-4" className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                                         <MapPin className="w-3.5 h-3.5 text-primary-400" /> Dirección Corta
                                     </label>
-                                    <input
+                                    <input id="field-firsttimesetupwizard-4"
                                         type="text"
                                         value={formData.address}
                                         onChange={e => handleChange('address', e.target.value)}

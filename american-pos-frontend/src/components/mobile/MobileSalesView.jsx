@@ -1427,8 +1427,8 @@ export default function MobileSalesView({
 
             <div className="space-y-2.5 text-xs">
               <div>
-                <label className={`text-[11px] font-bold ${T.textSecondary} block mb-1`}>Desde (Fecha inicial):</label>
-                <input 
+                <label htmlFor="field-mobilesalesview-1" className={`text-[11px] font-bold ${T.textSecondary} block mb-1`}>Desde (Fecha inicial):</label>
+                <input id="field-mobilesalesview-1" 
                   type="date"
                   value={customStartDate}
                   onChange={(e) => setCustomStartDate(e.target.value)}
@@ -1437,8 +1437,8 @@ export default function MobileSalesView({
               </div>
 
               <div>
-                <label className={`text-[11px] font-bold ${T.textSecondary} block mb-1`}>Hasta (Fecha final):</label>
-                <input 
+                <label htmlFor="field-mobilesalesview-2" className={`text-[11px] font-bold ${T.textSecondary} block mb-1`}>Hasta (Fecha final):</label>
+                <input id="field-mobilesalesview-2" 
                   type="date"
                   value={customEndDate}
                   onChange={(e) => setCustomEndDate(e.target.value)}
@@ -1487,8 +1487,8 @@ export default function MobileSalesView({
             </div>
 
             <div className="space-y-2 text-xs">
-              <label className={`text-[11px] font-bold ${T.textSecondary} block`}>Motivo de la anulación:</label>
-              <select
+              <label htmlFor="field-mobilesalesview-3" className={`text-[11px] font-bold ${T.textSecondary} block`}>Motivo de la anulación:</label>
+              <select id="field-mobilesalesview-3"
                 value={cancelReason}
                 onChange={(e) => setCancelReason(e.target.value)}
                 className={`w-full h-9 ${T.inputBg} border rounded-lg px-2 text-xs font-bold outline-none cursor-pointer`}

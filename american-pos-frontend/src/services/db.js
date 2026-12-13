@@ -23,7 +23,24 @@ const PII_REDACT_SEARCH_STORES = new Set(['customers', 'suppliers', 'sales', 'ex
 const hydratedStores = new Set();
 const inFlightGetAll = new Map();
 const storeWriteGeneration = new Map();
-const replaceQueues = new Map();
+const storeWriteQueues = new Map();
+
+/**
+ * Serializa TODAS las mutaciones de un storeName (put, putAll, replaceAllAtomic, delete, clear)
+ * en orden FIFO estricto para eliminar carreras entre escrituras puntuales y reemplazos masivos por chunks.
+ */
+const enqueueStoreWrite = async (storeName, fn) => {
+    const prevTail = storeWriteQueues.get(storeName) || Promise.resolve();
+    const nextTail = prevTail.then(fn, fn);
+    storeWriteQueues.set(storeName, nextTail);
+    try {
+        return await nextTail;
+    } finally {
+        if (storeWriteQueues.get(storeName) === nextTail) {
+            storeWriteQueues.delete(storeName);
+        }
+    }
+};
 let idbOpenFailed = false;
 let nativeLegacyMigrationTriggered = false;
 
@@ -429,6 +446,7 @@ export const db = {
 
     put: async (storeName, data) => {
         if (!data || typeof data !== 'object') return null;
+        return enqueueStoreWrite(storeName, async () => {
         const recordKey = extractRecordKey(storeName, data);
         const commitMirror = () => {
             bumpStoreGeneration(storeName);
@@ -479,11 +497,13 @@ export const db = {
                 reject(putErr);
             }
         });
+        });
     },
 
     putAll: async (storeName, items = []) => {
         const safeItems = Array.isArray(items) ? items : [];
         if (safeItems.length === 0) return;
+        return enqueueStoreWrite(storeName, async () => {
 
         const mirror = getMirrorMap(storeName);
         const mirrorEntries = [];
@@ -567,6 +587,7 @@ export const db = {
             } catch (err) {
                 reject(err);
             }
+        });
         });
     },
 
@@ -716,16 +737,7 @@ export const db = {
         });
         };
 
-        const prevTail = replaceQueues.get(storeName) || Promise.resolve();
-        const nextTail = prevTail.then(executeReplace, executeReplace);
-        replaceQueues.set(storeName, nextTail);
-        try {
-            return await nextTail;
-        } finally {
-            if (replaceQueues.get(storeName) === nextTail) {
-                replaceQueues.delete(storeName);
-            }
-        }
+        return enqueueStoreWrite(storeName, executeReplace);
     },
 
     getAll: async (storeName) => {
@@ -1134,7 +1146,7 @@ export const db = {
         });
     },
 
-    clear: async (storeName) => {
+    clear: async (storeName) => enqueueStoreWrite(storeName, async () => {
         const commitMirrorClear = () => {
             bumpStoreGeneration(storeName);
             inFlightGetAll.delete(storeName);
@@ -1170,10 +1182,11 @@ export const db = {
                 reject(err);
             }
         });
-    },
+    }),
 
     delete: async (storeName, id) => {
         if (id === undefined || id === null) return;
+        return enqueueStoreWrite(storeName, async () => {
         const keyStr = String(id);
         const commitMirrorDelete = () => {
             bumpStoreGeneration(storeName);
@@ -1211,6 +1224,7 @@ export const db = {
             } catch (err) {
                 reject(err);
             }
+        });
         });
     },
 

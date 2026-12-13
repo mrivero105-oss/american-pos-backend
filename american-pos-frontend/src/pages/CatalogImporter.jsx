@@ -51,6 +51,7 @@ import {
 } from '../utils/catalogImporterHelpers';
 import ProductSearcher from '../components/catalog-importer/ProductSearcher';
 import MobileCatalogItemCard from '../components/catalog-importer/MobileCatalogItemCard';
+import AiImagePickerModal from '../components/catalog-importer/AiImagePickerModal';
 
 export default function CatalogImporter({ onImportComplete = null } = {}) {
     const [searchParams] = useSearchParams();
@@ -1297,8 +1298,8 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
 
                                 <div className="space-y-3 pt-1">
                                     <div>
-                                        <label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Proveedor Asociado (Opcional)</label>
-                                        <select
+                                        <label htmlFor="field-catalogimporter-1" className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">Proveedor Asociado (Opcional)</label>
+                                        <select id="field-catalogimporter-1"
                                             value={selectedSupplierId}
                                             onChange={(e) => setSelectedSupplierId(e.target.value)}
                                             className="w-full h-10 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-xs font-medium text-slate-800 dark:text-white focus:border-primary-500 transition-colors outline-none cursor-pointer"
@@ -1390,8 +1391,8 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                                                 {(selectedFiles.reduce((acc, f) => acc + Number(f.size || 0), 0) / 1024 / 1024).toFixed(2)} MB • Auditoría contable automática activa
                                             </p>
                                         </div>
-                                        <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/50 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 cursor-pointer select-none">
-                                            <input
+                                        <label htmlFor="field-catalogimporter-2" className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/50 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 cursor-pointer select-none">
+                                            <input id="field-catalogimporter-2"
                                                 type="checkbox"
                                                 checked={highPrecisionMode}
                                                 onChange={(e) => setHighPrecisionMode(e.target.checked)}
@@ -1568,8 +1569,8 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                             {/* Proveedor Editable */}
                             <div className="xl:col-span-3">
-                                <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Proveedor</label>
-                                <select
+                                <label htmlFor="field-catalogimporter-3" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Proveedor</label>
+                                <select id="field-catalogimporter-3"
                                     value={selectedSupplierId}
                                     onChange={(e) => setSelectedSupplierId(e.target.value)}
                                     className="w-full h-9 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 text-xs font-semibold text-slate-800 dark:text-white outline-none focus:border-primary-500 cursor-pointer"
@@ -1611,11 +1612,11 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                             {/* Fecha Emisión + Tasa BCV */}
                             <div className="xl:col-span-3 grid grid-cols-2 gap-2">
                                 <div>
-                                    <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1 flex items-center gap-1">
+                                    <label htmlFor="field-catalogimporter-4" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1 flex items-center gap-1">
                                         <Calendar size={11} className="text-amber-500" />
                                         <span>Fecha Doc.</span>
                                     </label>
-                                    <input
+                                    <input id="field-catalogimporter-4"
                                         type="date"
                                         value={invoiceDate || ''}
                                         onChange={(e) => handleDateRateLookup(e.target.value)}
@@ -1624,11 +1625,11 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                                     />
                                 </div>
                                 <div>
-                                    <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
+                                    <label htmlFor="field-catalogimporter-5" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
                                         Tasa ({rateSource || 'BCV'})
                                     </label>
                                     <div className="relative flex items-center">
-                                        <input
+                                        <input id="field-catalogimporter-5"
                                             type="text"
                                             inputMode="decimal"
                                             value={rateInput}
@@ -1645,8 +1646,8 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                             {importMode === 'INVOICE' ? (
                                 <div className="xl:col-span-4 grid grid-cols-1 sm:grid-cols-3 gap-2">
                                     <div>
-                                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">N° Factura / Ref</label>
-                                        <input
+                                        <label htmlFor="field-catalogimporter-6" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">N° Factura / Ref</label>
+                                        <input id="field-catalogimporter-6"
                                             type="text"
                                             value={referenceNumber}
                                             onChange={(e) => setReferenceNumber(e.target.value)}
@@ -1655,11 +1656,11 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                                         />
                                     </div>
                                     <div>
-                                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1 flex items-center gap-1">
+                                        <label htmlFor="field-catalogimporter-7" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1 flex items-center gap-1">
                                             <CreditCard size={11} className="text-primary-500" />
                                             <span>Condición</span>
                                         </label>
-                                        <select
+                                        <select id="field-catalogimporter-7"
                                             value={paymentStatus}
                                             onChange={(e) => setPaymentStatus(e.target.value)}
                                             className={`w-full h-9 border rounded-lg px-2 text-xs font-bold outline-none cursor-pointer ${
@@ -1673,8 +1674,8 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                                         </select>
                                     </div>
                                     <div>
-                                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Vencimiento</label>
-                                        <input
+                                        <label htmlFor="field-catalogimporter-8" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">Vencimiento</label>
+                                        <input id="field-catalogimporter-8"
                                             type="date"
                                             value={dueDate}
                                             onChange={(e) => setDueDate(e.target.value)}
@@ -2251,129 +2252,16 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
             )}
 
             {/* Modal Selector de Imágenes (Portal BaseModal con zIndex inline y cierre Esc/Atrás) */}
-            <BaseModal
-                isOpen={Boolean(aiSearchItem)}
+            <AiImagePickerModal
+                aiSearchItem={aiSearchItem}
                 onClose={() => setAiSearchItem(null)}
-                maxWidth="max-w-2xl"
-                zIndex="z-[100025]"
-                backdropStyle="bg-slate-900/60 backdrop-blur-xs"
-                ariaLabel="Búsqueda de Imagen Comercial"
-                className="p-5 sm:p-6 space-y-4 overflow-y-auto"
-            >
-                {aiSearchItem && (
-                    <>
-                        <div className="flex justify-between items-start border-b border-slate-200 dark:border-slate-800 pb-3">
-                            <div className="pr-4 min-w-0">
-                                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                                    <ImageIcon size={18} className="text-primary-500 shrink-0" />
-                                    <span>Búsqueda de Imagen Comercial</span>
-                                </h3>
-                                <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mt-1 truncate">
-                                    Ítem: <span className="font-semibold text-slate-700 dark:text-slate-300">{aiSearchItem.externalName}</span>
-                                </p>
-                            </div>
-                            <button
-                                type="button"
-                                data-modal-close="true"
-                                aria-label="Cerrar"
-                                onClick={() => setAiSearchItem(null)}
-                                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-                            >
-                                <X size={18} />
-                            </button>
-                        </div>
-
-                        <form onSubmit={handleCustomImageSearch} className="flex items-center gap-2">
-                            <div className="relative flex-1">
-                                <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                                <input
-                                    type="text"
-                                    value={customImageQuery}
-                                    onChange={(e) => setCustomImageQuery(e.target.value)}
-                                    placeholder="Ajusta los términos de búsqueda (ej. Harina PAN 1kg)..."
-                                    className="w-full pl-9 pr-9 py-2 text-xs bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-500 transition-all font-medium"
-                                />
-                                {customImageQuery && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setCustomImageQuery('')}
-                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
-                                    >
-                                        <X size={14} />
-                                    </button>
-                                )}
-                            </div>
-                            <button
-                                type="submit"
-                                disabled={isSearchingImages || !customImageQuery.trim()}
-                                className="px-4 py-2 bg-primary-600 hover:bg-primary-500 disabled:opacity-50 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-all shadow-sm cursor-pointer shrink-0"
-                            >
-                                {isSearchingImages ? <Loader2 size={14} className="animate-spin" /> : <Search size={14} />}
-                                <span>{isSearchingImages ? 'Buscando...' : 'Buscar'}</span>
-                            </button>
-                        </form>
-
-                        {isSearchingImages ? (
-                            <div className="py-14 flex flex-col items-center justify-center gap-3">
-                                <Loader2 size={32} className="animate-spin text-primary-500" />
-                                <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                                    Buscando imágenes disponibles en la web...
-                                </span>
-                            </div>
-                        ) : candidateImages.length > 0 ? (
-                            <div className="space-y-2">
-                                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-medium px-0.5">
-                                    <span>{candidateImages.length} imágenes encontradas</span>
-                                    <span className="text-[10px] text-slate-400">Haz clic en la imagen deseada para asignarla</span>
-                                </div>
-                                <div className="grid grid-cols-3 sm:grid-cols-4 gap-3 max-h-88 overflow-y-auto p-2 border border-slate-200 dark:border-slate-800 rounded-xl bg-slate-50/50 dark:bg-slate-900/40">
-                                    {candidateImages.map((imgUrl, idx) => (
-                                        <button
-                                            key={idx}
-                                            type="button"
-                                            onClick={() => selectCandidateImage(imgUrl)}
-                                            className="group relative aspect-square rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 hover:border-emerald-500 transition-all cursor-pointer bg-white dark:bg-slate-800 flex items-center justify-center p-2"
-                                        >
-                                            <img
-                                                src={imgUrl}
-                                                className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300 rounded-lg"
-                                                alt={`Candidato ${idx + 1}`}
-                                                loading="lazy"
-                                                onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                                            />
-                                            <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                                                <span className="bg-emerald-600 text-white text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 shadow-md">
-                                                    <CheckCircle2 size={12} />
-                                                    Asignar
-                                                </span>
-                                            </div>
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-                        ) : (
-                            <div className="py-12 px-4 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl text-center space-y-2 bg-slate-50/50 dark:bg-slate-800/30">
-                                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                                    No se encontraron imágenes candidatas
-                                </p>
-                                <p className="text-[11px] text-slate-500 max-w-md mx-auto">
-                                    Simplifica el término en el buscador superior (ej. marca y presentación).
-                                </p>
-                            </div>
-                        )}
-
-                        <div className="flex justify-end pt-2 border-t border-slate-100 dark:border-slate-800">
-                            <button
-                                type="button"
-                                onClick={() => setAiSearchItem(null)}
-                                className="min-h-[40px] px-4 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                            >
-                                Cerrar
-                            </button>
-                        </div>
-                    </>
-                )}
-            </BaseModal>
+                customImageQuery={customImageQuery}
+                setCustomImageQuery={setCustomImageQuery}
+                handleCustomImageSearch={handleCustomImageSearch}
+                isSearchingImages={isSearchingImages}
+                candidateImages={candidateImages}
+                selectCandidateImage={selectCandidateImage}
+            />
 
             {/* Modal Selector de Escáneres */}
             <PrinterScanModal
@@ -2459,10 +2347,10 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                                     <span>Buscar en Web</span>
                                 </button>
 
-                                <label className="px-4 py-2.5 bg-indigo-500 hover:bg-indigo-600 text-white font-black text-xs uppercase tracking-wider rounded-xl shadow-md transition-all flex items-center gap-2 cursor-pointer">
+                                <label htmlFor="field-catalogimporter-9" className="px-4 py-2.5 bg-indigo-500 hover:bg-indigo-600 text-white font-black text-xs uppercase tracking-wider rounded-xl shadow-md transition-all flex items-center gap-2 cursor-pointer">
                                     <Upload size={14} />
                                     <span>Cambiar Imagen</span>
-                                    <input
+                                    <input id="field-catalogimporter-9"
                                         type="file"
                                         accept="image/*"
                                         className="hidden"

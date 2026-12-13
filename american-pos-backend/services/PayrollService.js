@@ -1,6 +1,7 @@
 const { 
     sequelize, Employee, PayrollPeriod, PayrollReceipt, SellerCommission, Sale 
 } = require('../database/models');
+const { runInSavepoint } = require('../database/connection');
 const AccountingEngineService = require('./AccountingEngineService');
 const { generateRobustId } = require('../utils/helpers');
 const { Op } = require('sequelize');
@@ -212,14 +213,15 @@ class PayrollService {
             // 1. Generar Asiento Contable Automático en AccountingEngineService
             let journalEntry = null;
             try {
-                const accSueldos = await AccountingEngineService.findAccountByCode('6.1.1.01.001', companyId);
-                const accCestaticket = await AccountingEngineService.findAccountByCode('6.1.1.02.001', companyId);
-                const accComisiones = await AccountingEngineService.findAccountByCode('6.1.1.03.001', companyId);
-                const accRetIvss = await AccountingEngineService.findAccountByCode('2.1.3.02.001', companyId);
-                const accRetFaov = await AccountingEngineService.findAccountByCode('2.1.3.03.001', companyId);
-                const accBanco = await AccountingEngineService.findAccountByCode('1.1.1.02.001', companyId) || await AccountingEngineService.findAccountByCode('1.1.1.01.001', companyId);
+                journalEntry = await runInSavepoint(t, 'payroll_close_entry', async () => {
+                    const accSueldos = await AccountingEngineService.findAccountByCode('6.1.1.01.001', companyId);
+                    const accCestaticket = await AccountingEngineService.findAccountByCode('6.1.1.02.001', companyId);
+                    const accComisiones = await AccountingEngineService.findAccountByCode('6.1.1.03.001', companyId);
+                    const accRetIvss = await AccountingEngineService.findAccountByCode('2.1.3.02.001', companyId);
+                    const accRetFaov = await AccountingEngineService.findAccountByCode('2.1.3.03.001', companyId);
+                    const accBanco = await AccountingEngineService.findAccountByCode('1.1.1.02.001', companyId) || await AccountingEngineService.findAccountByCode('1.1.1.01.001', companyId);
 
-                if (accSueldos && accBanco) {
+                    if (!accSueldos || !accBanco) return null;
                     const lines = [];
 
                     // Cargos (Gastos al Debe)
@@ -274,7 +276,7 @@ class PayrollService {
                         credit: totalNet
                     });
 
-                    journalEntry = await AccountingEngineService.createEntry({
+                    return await AccountingEngineService.createEntry({
                         companyId,
                         entryDate: period.paymentDate || new Date().toISOString().split('T')[0],
                         description: `Contabilización de Nómina: ${period.periodName}`,
@@ -287,7 +289,7 @@ class PayrollService {
                         lines,
                         transaction: t
                     });
-                }
+                });
             } catch (accErr) {
                 console.warn('[Payroll] Aviso al generar asiento contable de nómina:', accErr.message);
             }

@@ -659,8 +659,8 @@ export default function MobileCheckoutModal({
                         {/* Montos Recibidos Manuales */}
                         <div className="grid grid-cols-2 gap-2">
                           <div>
-                            <label className={`text-[10px] font-extrabold ${T.textSecondary} block mb-1`}>Efectivo Recibido en USD ($)</label>
-                            <input 
+                            <label htmlFor="field-mobilecheckoutmodal-1" className={`text-[10px] font-extrabold ${T.textSecondary} block mb-1`}>Efectivo Recibido en USD ($)</label>
+                            <input id="field-mobilecheckoutmodal-1" 
                               type="number" 
                               inputMode="decimal"
                               enterKeyHint="next"
@@ -672,8 +672,8 @@ export default function MobileCheckoutModal({
                             />
                           </div>
                           <div>
-                            <label className={`text-[10px] font-extrabold ${T.textSecondary} block mb-1`}>Efectivo Recibido en Bs (Bs)</label>
-                            <input 
+                            <label htmlFor="field-mobilecheckoutmodal-2" className={`text-[10px] font-extrabold ${T.textSecondary} block mb-1`}>Efectivo Recibido en Bs (Bs)</label>
+                            <input id="field-mobilecheckoutmodal-2" 
                               type="number" 
                               inputMode="decimal"
                               enterKeyHint="next"

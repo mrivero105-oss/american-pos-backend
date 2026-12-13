@@ -205,7 +205,7 @@ export default function MobileInitialSyncWizard({ onComplete }) {
                             {/* Server IP Config Card */}
                             <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-semibold text-slate-300 flex items-center justify-between">
+                                    <label htmlFor="field-mobileinitialsyncwizar-1" className="text-xs font-semibold text-slate-300 flex items-center justify-between">
                                         <span>IP del Servidor Principal</span>
                                         {connectionStatus === true && (
                                             <span className="text-emerald-400 flex items-center gap-1 font-semibold text-[10px]">
@@ -223,7 +223,7 @@ export default function MobileInitialSyncWizard({ onComplete }) {
                                         <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
                                             <Server size={15} />
                                         </div>
-                                        <input
+                                        <input id="field-mobileinitialsyncwizar-1"
                                             type="text"
                                             enterKeyHint="go"
                                             autoCapitalize="none"

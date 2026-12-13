@@ -584,12 +584,12 @@ export default function CashRegisterModal({ isOpen, onClose, businessSettings = 
                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                             {/* Terminal / Punto de Venta */}
                                             <div>
-                                                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5 mb-1">
+                                                <label htmlFor="field-cashregistermodal-1" className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5 mb-1">
                                                     <Monitor size={13} className="text-slate-400" />
                                                     <span>Terminal / Punto de Venta</span>
                                                 </label>
                                                 <div className="flex items-center gap-2">
-                                                    <input
+                                                    <input id="field-cashregistermodal-1"
                                                         type="text"
                                                         value={registerNameInput}
                                                         onChange={(e) => setRegisterNameInput(e.target.value)}
@@ -604,11 +604,11 @@ export default function CashRegisterModal({ isOpen, onClose, businessSettings = 
 
                                             {/* Cajero Responsable */}
                                             <div>
-                                                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5 mb-1">
+                                                <label htmlFor="field-cashregistermodal-2" className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5 mb-1">
                                                     <User size={13} className="text-slate-400" />
                                                     <span>Cajero Responsable</span>
                                                 </label>
-                                                <input
+                                                <input id="field-cashregistermodal-2"
                                                     type="text"
                                                     required
                                                     value={cashierNameInput}
@@ -806,8 +806,8 @@ export default function CashRegisterModal({ isOpen, onClose, businessSettings = 
                                                 <div className="space-y-2">
                                                     <p className="text-[11px] font-bold text-slate-700 dark:text-slate-300">Monedas / Fracción ($)</p>
                                                     <div className="bg-slate-50 dark:bg-slate-800/80 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2">
-                                                        <label className="text-[10px] font-semibold text-slate-500 uppercase">Monto Total Suelto ($)</label>
-                                                        <input
+                                                        <label htmlFor="field-cashregistermodal-3" className="text-[10px] font-semibold text-slate-500 uppercase">Monto Total Suelto ($)</label>
+                                                        <input id="field-cashregistermodal-3"
                                                             type="number"
                                                             inputMode="decimal"
                                                             step="0.01"
@@ -1385,8 +1385,8 @@ export default function CashRegisterModal({ isOpen, onClose, businessSettings = 
 
                     {/* Category Selector */}
                     <div className="space-y-1">
-                        <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">Categoría del Movimiento</label>
-                        <select
+                        <label htmlFor="field-cashregistermodal-4" className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">Categoría del Movimiento</label>
+                        <select id="field-cashregistermodal-4"
                             value={movementCategory}
                             onChange={(e) => setMovementCategory(e.target.value)}
                             className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold outline-none text-slate-800 dark:text-white"
@@ -1401,8 +1401,8 @@ export default function CashRegisterModal({ isOpen, onClose, businessSettings = 
                     <div className="grid grid-cols-3 gap-3">
                         {!isSingle && (
                             <div className="space-y-1">
-                                <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">Moneda</label>
-                                <select
+                                <label htmlFor="field-cashregistermodal-5" className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">Moneda</label>
+                                <select id="field-cashregistermodal-5"
                                     value={movementCurrency}
                                     onChange={(e) => setMovementCurrency(e.target.value)}
                                     className="w-full px-3 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-black outline-none"
@@ -1413,8 +1413,8 @@ export default function CashRegisterModal({ isOpen, onClose, businessSettings = 
                             </div>
                         )}
                         <div className={`space-y-1 ${isSingle ? 'col-span-3' : 'col-span-2'}`}>
-                            <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">Monto</label>
-                            <input
+                            <label htmlFor="field-cashregistermodal-6" className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">Monto</label>
+                            <input id="field-cashregistermodal-6"
                                 type="number"
                                 inputMode="decimal"
                                 step="any"
@@ -1430,8 +1430,8 @@ export default function CashRegisterModal({ isOpen, onClose, businessSettings = 
 
                     {/* Reason */}
                     <div className="space-y-1">
-                        <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">Motivo / Justificación</label>
-                        <textarea
+                        <label htmlFor="field-cashregistermodal-7" className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">Motivo / Justificación</label>
+                        <textarea id="field-cashregistermodal-7"
                             required
                             rows="2"
                             value={movementReason}
@@ -1442,8 +1442,8 @@ export default function CashRegisterModal({ isOpen, onClose, businessSettings = 
                     </div>
 
                     {/* Print Voucher Option */}
-                    <label className="flex items-center gap-2.5 cursor-pointer pt-1">
-                        <input
+                    <label htmlFor="field-cashregistermodal-8" className="flex items-center gap-2.5 cursor-pointer pt-1">
+                        <input id="field-cashregistermodal-8"
                             type="checkbox"
                             checked={printMovementVoucher}
                             onChange={(e) => setPrintMovementVoucher(e.target.checked)}

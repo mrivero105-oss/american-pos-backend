@@ -308,12 +308,12 @@ export default function MobileWhatsAppReceiptModal({
 
               {/* Teléfono del Cliente */}
               <div className="space-y-1">
-                <label className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
+                <label htmlFor="field-mobilewhatsappreceiptm-1" className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
                   Número de WhatsApp del Cliente:
                 </label>
                 <div className="relative">
                   <Phone size={15} className={`absolute left-3 top-1/2 -translate-y-1/2 ${T.textMuted}`} />
-                  <input
+                  <input id="field-mobilewhatsappreceiptm-1"
                     type="tel"
                     inputMode="tel"
                     enterKeyHint="send"

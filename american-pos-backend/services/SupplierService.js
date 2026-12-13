@@ -163,12 +163,12 @@ class SupplierService {
         const { amount, method, description, currency = 'USD', exchangeRate } = paymentData;
         const numAmount = precision.round(Number(amount) || 0, 2);
 
-        const { readJson, getUserSettings } = require('../utils/helpers');
+        const { readJsonAsync, getUserSettings } = require('../utils/helpers');
         const { SETTINGS_FILE } = require('../config/paths');
 
         let usdAmount = numAmount;
         if (currency === 'VES') {
-            const allSettings = readJson(SETTINGS_FILE);
+            const allSettings = (await readJsonAsync(SETTINGS_FILE));
             const userSettings = getUserSettings(allSettings, companyId);
             const rate = Number(exchangeRate) > 0 ? Number(exchangeRate) : (Number(userSettings.exchangeRate) || 1.0);
             usdAmount = rate > 0 ? precision.round(precision.divide(numAmount, rate), 2) : numAmount;
@@ -182,7 +182,7 @@ class SupplierService {
             const newBalance = precision.round(precision.subtract(oldBalance, usdAmount), 2);
             await supplier.update({ creditBalance: newBalance }, { transaction: t });
 
-            const allSettings = readJson(SETTINGS_FILE);
+            const allSettings = (await readJsonAsync(SETTINGS_FILE));
             const userSettings = getUserSettings(allSettings, companyId);
             const activeRate = Number(exchangeRate) > 0 ? Number(exchangeRate) : (Number(userSettings.exchangeRate) || 1.0);
 

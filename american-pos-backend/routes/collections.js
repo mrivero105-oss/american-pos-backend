@@ -120,9 +120,9 @@ router.get('/whatsapp-message/:customerId', async (req, res) => {
         const { customerId } = req.params;
         let exchangeRate = parseFloat(req.query.exchangeRate || req.query.rate);
         if (isNaN(exchangeRate) || exchangeRate <= 1) {
-            const { readJson, getUserSettings } = require('../utils/helpers');
+            const { readJsonAsync, getUserSettings } = require('../utils/helpers');
             const { SETTINGS_FILE } = require('../config/paths');
-            const allSettings = readJson(SETTINGS_FILE);
+            const allSettings = (await readJsonAsync(SETTINGS_FILE));
             const userSettings = getUserSettings(allSettings, companyId);
             const sysRate = parseFloat(userSettings.exchangeRate);
             if (!isNaN(sysRate) && sysRate > 0) {

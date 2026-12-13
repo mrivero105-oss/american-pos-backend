@@ -618,13 +618,13 @@ export default function Suppliers({ defaultTab = null } = {}) {
                             <Download size={13} />
                             <span>Exportar</span>
                         </button>
-                        <label
+                        <label htmlFor="field-suppliers-1"
                             title="Importar proveedores desde archivo JSON"
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg border border-slate-200 dark:border-slate-700 transition-colors shadow-xs text-xs font-medium cursor-pointer"
                         >
                             <Upload size={13} />
                             <span>Importar</span>
-                            <input type="file" accept=".json" onChange={handleImportSuppliers} className="hidden" />
+                            <input id="field-suppliers-1" type="file" accept=".json" onChange={handleImportSuppliers} className="hidden" />
                         </label>
                     </div>
                 )}

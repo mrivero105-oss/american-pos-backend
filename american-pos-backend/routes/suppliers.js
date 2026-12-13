@@ -908,9 +908,9 @@ router.get('/invoices/history', async (req, res) => {
         // Mapear resultados con balance individualizado por factura (FIFO)
         const computedInvoices = [];
 
-        const { readJson, getUserSettings } = require('../utils/helpers');
+        const { readJsonAsync, getUserSettings } = require('../utils/helpers');
         const { SETTINGS_FILE } = require('../config/paths');
-        const allSettings = readJson(SETTINGS_FILE);
+        const allSettings = (await readJsonAsync(SETTINGS_FILE));
         const userSettings = getUserSettings(allSettings, companyId);
         const currentSystemRate = Number(userSettings.exchangeRate) || 1.0;
 

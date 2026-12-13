@@ -258,7 +258,7 @@ function BinancePaySettingsBlock({ method, updatePaymentMethod, onSave, saving }
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                 {/* 1. Tasa de Liquidación USDT con botón de consulta P2P */}
                 <div className="flex flex-col gap-1">
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
+                    <label htmlFor="field-paymentmethodsettings-1" className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
                         <span>Tasa USDT (Bs/USDT)</span>
                         <button
                             type="button"
@@ -272,7 +272,7 @@ function BinancePaySettingsBlock({ method, updatePaymentMethod, onSave, saving }
                         </button>
                     </label>
                     <div className="relative">
-                        <input
+                        <input id="field-paymentmethodsettings-1"
                             type="number"
                             step="0.01"
                             value={method.binanceRate || ''}
@@ -286,11 +286,11 @@ function BinancePaySettingsBlock({ method, updatePaymentMethod, onSave, saving }
 
                 {/* 2. Binance Pay ID */}
                 <div className="flex flex-col gap-1">
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
+                    <label htmlFor="field-paymentmethodsettings-2" className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
                         <span>Binance Pay ID</span>
                         <span className="text-[10px] text-slate-400 font-mono">App Binance</span>
                     </label>
-                    <input
+                    <input id="field-paymentmethodsettings-2"
                         type="text"
                         value={method.binancePayId || ''}
                         onChange={(e) => updatePaymentMethod(method.id, 'binancePayId', e.target.value.trim())}
@@ -301,10 +301,10 @@ function BinancePaySettingsBlock({ method, updatePaymentMethod, onSave, saving }
 
                 {/* 3. Correo de Binance */}
                 <div className="flex flex-col gap-1">
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
+                    <label htmlFor="field-paymentmethodsettings-3" className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center justify-between">
                         <span>Correo Cuenta Binance</span>
                     </label>
-                    <input
+                    <input id="field-paymentmethodsettings-3"
                         type="email"
                         value={method.binanceEmail || ''}
                         onChange={(e) => updatePaymentMethod(method.id, 'binanceEmail', e.target.value.trim())}
@@ -407,10 +407,10 @@ function BinancePaySettingsBlock({ method, updatePaymentMethod, onSave, saving }
                         </div>
                     </div>
                     <div className="flex items-center gap-2">
-                        <label className="cursor-pointer px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5 shadow-2xs">
+                        <label htmlFor="field-paymentmethodsettings-4" className="cursor-pointer px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-xl transition-colors flex items-center gap-1.5 shadow-2xs">
                             <Upload size={13} />
                             <span>{method.binanceQrImage ? 'Cambiar Imagen' : 'Subir Imagen'}</span>
-                            <input
+                            <input id="field-paymentmethodsettings-4"
                                 type="file"
                                 accept="image/*"
                                 className="hidden"

@@ -141,10 +141,10 @@ export default function ProductInventoryInfo({
                 {/* Fila 1: Stock Actual + Unidad de Medida */}
                 <div className="grid grid-cols-2 gap-3">
                     <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        <label htmlFor="field-productinventoryinfo-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Stock actual
                         </label>
-                        <input
+                        <input id="field-productinventoryinfo-1"
                             type="text"
                             inputMode="decimal"
                             step="any"
@@ -159,10 +159,10 @@ export default function ProductInventoryInfo({
                     </div>
 
                     <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        <label htmlFor="field-productinventoryinfo-2" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Unidad de medida
                         </label>
-                        <select
+                        <select id="field-productinventoryinfo-2"
                             name="stockUnit"
                             value={formData.stockUnit || 'und'}
                             onChange={handleChange}
@@ -244,10 +244,10 @@ export default function ProductInventoryInfo({
                 {/* Fila 2: Stock Mínimo + Toggle Venta por Peso */}
                 <div className="grid grid-cols-2 gap-3 items-center pt-0.5">
                     <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        <label htmlFor="field-productinventoryinfo-3" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Stock mínimo de alerta
                         </label>
-                        <input
+                        <input id="field-productinventoryinfo-3"
                             type="text"
                             inputMode="decimal"
                             step="any"
@@ -262,8 +262,8 @@ export default function ProductInventoryInfo({
                     </div>
 
                     <div className="pt-5">
-                        <label className="flex items-center gap-2.5 p-2 rounded-lg bg-slate-50 dark:bg-slate-850/60 border border-slate-200/80 dark:border-slate-750 cursor-pointer select-none hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
-                            <input
+                        <label htmlFor="field-productinventoryinfo-4" className="flex items-center gap-2.5 p-2 rounded-lg bg-slate-50 dark:bg-slate-850/60 border border-slate-200/80 dark:border-slate-750 cursor-pointer select-none hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
+                            <input id="field-productinventoryinfo-4"
                                 type="checkbox"
                                 name="isSoldByWeight"
                                 checked={formData.isSoldByWeight}

@@ -3,7 +3,7 @@ const router = express.Router();
 const { Sale, SaleItem, Product, Customer, StockMovement, BranchStock, CashShift, CashMovement, CreditHistory } = require('../database/models');
 const { sequelize } = require('../database/connection');
 const { Op } = require('sequelize');
-const { generateRobustId, readJson, getUserSettings } = require('../utils/helpers');
+const { generateRobustId, readJsonAsync, getUserSettings } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
 const precision = require('../utils/precision');
 const AccountingEngineService = require('../services/AccountingEngineService');
@@ -73,7 +73,7 @@ router.post('/', validate(createDeliveryNoteSchema), async (req, res) => {
         const noteId = generateRobustId();
         const now = new Date().toISOString();
 
-        const allSettings = readJson(SETTINGS_FILE);
+        const allSettings = (await readJsonAsync(SETTINGS_FILE));
         const userSettings = getUserSettings(allSettings, req.user.companyId);
         const currentExchangeRate = userSettings.exchangeRate || 1.0;
 

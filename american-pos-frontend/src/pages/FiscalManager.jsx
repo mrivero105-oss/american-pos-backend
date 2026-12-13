@@ -1219,10 +1219,10 @@ export default function FiscalManager() {
                                 </h4>
 
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-1" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Modo de Conexión
                                     </label>
-                                    <select
+                                    <select id="field-fiscalmanager-1"
                                         value={fiscalConfig.targetType}
                                         onChange={(e) => updateFiscalConfig({ targetType: e.target.value })}
                                         className="w-full min-h-[42px] bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 dark:text-white focus:ring-2 focus:ring-primary-500 outline-none"
@@ -1236,10 +1236,10 @@ export default function FiscalManager() {
                                 {fiscalConfig.targetType === 'com' && (
                                     <>
                                         <div>
-                                            <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                            <label htmlFor="field-fiscalmanager-2" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                                 Puerto COM
                                             </label>
-                                            <select
+                                            <select id="field-fiscalmanager-2"
                                                 value={fiscalConfig.targetPort}
                                                 onChange={(e) => updateFiscalConfig({ targetPort: e.target.value })}
                                                 className="w-full min-h-[42px] bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 dark:text-white focus:ring-2 focus:ring-primary-500 outline-none"
@@ -1251,10 +1251,10 @@ export default function FiscalManager() {
                                         </div>
 
                                         <div>
-                                            <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                            <label htmlFor="field-fiscalmanager-3" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                                 Velocidad en Baudios (Baud Rate)
                                             </label>
-                                            <select
+                                            <select id="field-fiscalmanager-3"
                                                 value={fiscalConfig.baudRate}
                                                 onChange={(e) => updateFiscalConfig({ baudRate: Number(e.target.value) })}
                                                 className="w-full min-h-[42px] bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 dark:text-white focus:ring-2 focus:ring-primary-500 outline-none"
@@ -1270,10 +1270,10 @@ export default function FiscalManager() {
 
                                 {fiscalConfig.targetType === 'printer' && (
                                     <div>
-                                        <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                        <label htmlFor="field-fiscalmanager-4" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                             Impresora Fiscal Instalada en Windows
                                         </label>
-                                        <select
+                                        <select id="field-fiscalmanager-4"
                                             value={fiscalConfig.targetPrinter}
                                             onChange={(e) => updateFiscalConfig({ targetPrinter: e.target.value })}
                                             className="w-full min-h-[42px] bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 dark:text-white focus:ring-2 focus:ring-primary-500 outline-none"
@@ -1290,10 +1290,10 @@ export default function FiscalManager() {
 
                                 {fiscalConfig.targetType === 'spooler_file' && (
                                     <div>
-                                        <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                        <label htmlFor="field-fiscalmanager-5" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                             Ruta del Archivo Spooler
                                         </label>
-                                        <input
+                                        <input id="field-fiscalmanager-5"
                                             type="text"
                                             value={fiscalConfig.spoolerPath}
                                             onChange={(e) => updateFiscalConfig({ spoolerPath: e.target.value })}
@@ -1441,10 +1441,10 @@ export default function FiscalManager() {
                         <form onSubmit={handleSaveManualRecord} className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 custom-scrollbar">
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-6" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Libro Destino *
                                     </label>
-                                    <select
+                                    <select id="field-fiscalmanager-6"
                                         value={manualForm.bookType}
                                         onChange={(e) => setManualForm({ ...manualForm, bookType: e.target.value })}
                                         className="w-full min-h-[42px] bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-white/10 rounded-xl px-3 py-2 text-base sm:text-xs font-bold text-slate-800 dark:text-white focus:ring-2 focus:ring-primary-500 outline-none"
@@ -1454,10 +1454,10 @@ export default function FiscalManager() {
                                     </select>
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-7" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Tipo de Documento *
                                     </label>
-                                    <select
+                                    <select id="field-fiscalmanager-7"
                                         value={manualForm.documentType}
                                         onChange={(e) => setManualForm({ ...manualForm, documentType: e.target.value })}
                                         className="w-full min-h-[42px] bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-white/10 rounded-xl px-3 py-2 text-base sm:text-xs font-bold text-slate-800 dark:text-white focus:ring-2 focus:ring-primary-500 outline-none"
@@ -1471,10 +1471,10 @@ export default function FiscalManager() {
 
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-8" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Fecha *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-8"
                                         type="date"
                                         required
                                         value={manualForm.recordDate}
@@ -1483,10 +1483,10 @@ export default function FiscalManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-9" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         N° Documento *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-9"
                                         type="text"
                                         required
                                         value={manualForm.documentNumber}
@@ -1496,10 +1496,10 @@ export default function FiscalManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-10" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         N° Control
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-10"
                                         type="text"
                                         value={manualForm.controlNumber}
                                         onChange={(e) => setManualForm({ ...manualForm, controlNumber: e.target.value })}
@@ -1511,10 +1511,10 @@ export default function FiscalManager() {
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-11" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         RIF / Cédula *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-11"
                                         type="text"
                                         required
                                         value={manualForm.entityRif}
@@ -1524,10 +1524,10 @@ export default function FiscalManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-12" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Nombre / Razón Social *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-12"
                                         type="text"
                                         required
                                         value={manualForm.entityName}
@@ -1540,10 +1540,10 @@ export default function FiscalManager() {
 
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-13" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Base Imponible (Bs) *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-13"
                                         type="number"
                                         step="0.01"
                                         required
@@ -1564,10 +1564,10 @@ export default function FiscalManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-14" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         IVA 16% (Bs)
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-14"
                                         type="number"
                                         step="0.01"
                                         value={manualForm.taxAmount}
@@ -1577,10 +1577,10 @@ export default function FiscalManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-15" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Total General (Bs) *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-15"
                                         type="number"
                                         step="0.01"
                                         required
@@ -1634,10 +1634,10 @@ export default function FiscalManager() {
                         <form onSubmit={handleSaveRetention} className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 custom-scrollbar">
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-16" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Tipo de Retención
                                     </label>
-                                    <select
+                                    <select id="field-fiscalmanager-16"
                                         value={retentionForm.retentionType}
                                         onChange={(e) => setRetentionForm({ 
                                             ...retentionForm, 
@@ -1651,10 +1651,10 @@ export default function FiscalManager() {
                                     </select>
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-17" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Fecha de Emisión *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-17"
                                         type="date"
                                         required
                                         value={retentionForm.recordDate}
@@ -1666,10 +1666,10 @@ export default function FiscalManager() {
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-18" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         RIF del Proveedor *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-18"
                                         type="text"
                                         required
                                         value={retentionForm.entityRif}
@@ -1679,10 +1679,10 @@ export default function FiscalManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-19" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Nombre / Razón Social *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-19"
                                         type="text"
                                         required
                                         value={retentionForm.entityName}
@@ -1695,10 +1695,10 @@ export default function FiscalManager() {
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-20" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         N° Factura del Proveedor *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-20"
                                         type="text"
                                         required
                                         value={retentionForm.invoiceNumber}
@@ -1708,10 +1708,10 @@ export default function FiscalManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-21" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         N° Control de Factura
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-21"
                                         type="text"
                                         value={retentionForm.controlNumber}
                                         onChange={(e) => setRetentionForm({ ...retentionForm, controlNumber: e.target.value })}
@@ -1723,10 +1723,10 @@ export default function FiscalManager() {
 
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-22" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Base Imponible (Bs) *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-22"
                                         type="number"
                                         step="0.01"
                                         required
@@ -1748,10 +1748,10 @@ export default function FiscalManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-23" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         Impuesto IVA (Bs)
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-23"
                                         type="number"
                                         step="0.01"
                                         value={retentionForm.taxAmount}
@@ -1761,10 +1761,10 @@ export default function FiscalManager() {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                                    <label htmlFor="field-fiscalmanager-24" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                                         IVA Retenido ({retentionForm.retentionPercentage}%) *
                                     </label>
-                                    <input
+                                    <input id="field-fiscalmanager-24"
                                         type="number"
                                         step="0.01"
                                         required

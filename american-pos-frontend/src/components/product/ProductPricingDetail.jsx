@@ -410,14 +410,14 @@ export default function ProductPricingDetail({
                 {/* Parámetros: Costo Base y Margen Deseado */}
                 <div className="grid grid-cols-2 gap-3">
                     <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        <label htmlFor="field-productpricingdetail-1" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Costo {currencyMode !== 'VES' ? '($)' : '(Bs)'}
                         </label>
                         <div className="relative">
                             <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-400 font-bold text-xs pointer-events-none">
                                 {currencyMode !== 'VES' ? '$' : 'Bs'}
                             </span>
-                            <input
+                            <input id="field-productpricingdetail-1"
                                 type="text"
                                 inputMode="decimal"
                                 step="any"
@@ -433,11 +433,11 @@ export default function ProductPricingDetail({
                     </div>
 
                     <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        <label htmlFor="field-productpricingdetail-2" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                             Margen de ganancia
                         </label>
                         <div className="relative">
-                            <input
+                            <input id="field-productpricingdetail-2"
                                 type="text"
                                 inputMode="decimal"
                                 step="any"
@@ -458,14 +458,14 @@ export default function ProductPricingDetail({
                 {/* Precios de Venta: Sincronizados y destacados */}
                 <div className={`grid gap-3 ${showBsInputs ? 'grid-cols-2' : 'grid-cols-1'}`}>
                     <div>
-                        <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
+                        <label htmlFor="field-productpricingdetail-3" className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
                             Precio de venta ($) <span className="text-blue-600">*</span>
                         </label>
                         <div className="relative">
                             <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500 dark:text-slate-400 font-bold text-xs pointer-events-none">
                                 $
                             </span>
-                            <input
+                            <input id="field-productpricingdetail-3"
                                 required={!formData.priceBs}
                                 type="text"
                                 inputMode="decimal"
@@ -483,14 +483,14 @@ export default function ProductPricingDetail({
 
                     {showBsInputs && (
                         <div>
-                            <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
+                            <label htmlFor="field-productpricingdetail-4" className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
                                 Precio de venta (Bs) <span className="text-blue-600">*</span>
                             </label>
                             <div className="relative">
                                 <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500 dark:text-slate-400 font-bold text-xs pointer-events-none">
                                     Bs
                                 </span>
-                                <input
+                                <input id="field-productpricingdetail-4"
                                     type="text"
                                     inputMode="decimal"
                                     step="any"

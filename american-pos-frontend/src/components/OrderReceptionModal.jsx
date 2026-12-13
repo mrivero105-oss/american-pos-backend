@@ -742,12 +742,12 @@ export default function OrderReceptionModal({
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
                     {/* Reference Number / Factura */}
                     <div>
-                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-wider block mb-1">
+                        <label htmlFor="field-orderreceptionmodal-1" className="text-[10px] font-black text-slate-500 uppercase tracking-wider block mb-1">
                             Nº Factura / Albarán Físico
                         </label>
                         <div className="relative">
                             <Hash className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
-                            <input
+                            <input id="field-orderreceptionmodal-1"
                                 type="text"
                                 placeholder="Ej: 00062658"
                                 value={referenceNumber}
@@ -792,7 +792,7 @@ export default function OrderReceptionModal({
 
                     {/* Digitalized Invoice Attachment */}
                     <div>
-                        <label className="text-[10px] font-black text-slate-500 uppercase tracking-wider block mb-1">
+                        <label htmlFor="field-orderreceptionmodal-2" className="text-[10px] font-black text-slate-500 uppercase tracking-wider block mb-1">
                             Factura Digitalizada (Foto / PDF / Escáner)
                         </label>
                         <div className="flex items-center gap-2">
@@ -880,7 +880,7 @@ export default function OrderReceptionModal({
                                     </button>
                                 </div>
                             )}
-                            <input
+                            <input id="field-orderreceptionmodal-2"
                                 type="file"
                                 ref={fileInputRef}
                                 onChange={handleFileUpload}

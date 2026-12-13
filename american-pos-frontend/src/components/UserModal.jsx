@@ -551,10 +551,10 @@ export default function UserModal({ isOpen, onClose, onSave, user, processing, i
                             {/* Name & Username */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Nombre Completo *</label>
+                                    <label htmlFor="field-usermodal-1" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Nombre Completo *</label>
                                     <div className="relative">
                                         <UserIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                                        <input
+                                        <input id="field-usermodal-1"
                                             type="text"
                                             required
                                             value={formData.name}
@@ -566,10 +566,10 @@ export default function UserModal({ isOpen, onClose, onSave, user, processing, i
                                 </div>
 
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Nombre de Usuario (Login) *</label>
+                                    <label htmlFor="field-usermodal-2" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Nombre de Usuario (Login) *</label>
                                     <div className="relative">
                                         <Activity className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                                        <input
+                                        <input id="field-usermodal-2"
                                             type="text"
                                             required
                                             value={formData.username}
@@ -584,10 +584,10 @@ export default function UserModal({ isOpen, onClose, onSave, user, processing, i
                             {/* Email & Phone */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Correo Electrónico</label>
+                                    <label htmlFor="field-usermodal-3" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Correo Electrónico</label>
                                     <div className="relative">
                                         <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                                        <input
+                                        <input id="field-usermodal-3"
                                             type="email"
                                             value={formData.email}
                                             onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -598,10 +598,10 @@ export default function UserModal({ isOpen, onClose, onSave, user, processing, i
                                 </div>
 
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Teléfono / WhatsApp</label>
+                                    <label htmlFor="field-usermodal-4" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Teléfono / WhatsApp</label>
                                     <div className="relative">
                                         <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                                        <input
+                                        <input id="field-usermodal-4"
                                             type="tel"
                                             value={formData.phone}
                                             onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
@@ -691,10 +691,10 @@ export default function UserModal({ isOpen, onClose, onSave, user, processing, i
                             {/* Branch & Currency Preference */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Sucursal Asignada</label>
+                                    <label htmlFor="field-usermodal-5" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Sucursal Asignada</label>
                                     <div className="relative">
                                         <Building className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-                                        <select
+                                        <select id="field-usermodal-5"
                                             value={formData.activeBranchId}
                                             onChange={(e) => setFormData({ ...formData, activeBranchId: e.target.value })}
                                             className="w-full pl-10 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold outline-none text-slate-900 dark:text-white"
@@ -708,8 +708,8 @@ export default function UserModal({ isOpen, onClose, onSave, user, processing, i
                                 </div>
 
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Moneda Visual Preferida</label>
-                                    <select
+                                    <label htmlFor="field-usermodal-6" className="text-[10px] font-black text-slate-500 uppercase tracking-widest px-1">Moneda Visual Preferida</label>
+                                    <select id="field-usermodal-6"
                                         value={formData.defaultCurrency}
                                         onChange={(e) => setFormData({ ...formData, defaultCurrency: e.target.value })}
                                         className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold outline-none text-slate-900 dark:text-white"
@@ -923,10 +923,10 @@ export default function UserModal({ isOpen, onClose, onSave, user, processing, i
                                         <Key size={14} /> PIN Activo — Se requiere PIN anterior
                                     </div>
                                     <div className="space-y-1 text-left">
-                                        <label className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                        <label htmlFor="field-usermodal-7" className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
                                             PIN Actual (Para autorizar cambio)
                                         </label>
-                                        <input
+                                        <input id="field-usermodal-7"
                                             type="password"
                                             value={currentSupervisorPin}
                                             onChange={(e) => setCurrentSupervisorPin(e.target.value.replace(/\D/g, '').slice(0, 6))}

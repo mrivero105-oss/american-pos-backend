@@ -175,10 +175,10 @@ export default function SupervisorPinModal({ isOpen, onClose, onApprove, actionT
             <form onSubmit={handleSubmit} className="space-y-4">
                 {/* Selector de supervisor */}
                 <div>
-                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">
+                    <label htmlFor="field-supervisorpinmodal-1" className="block text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1.5 ml-1">
                         Supervisor Autorizador
                     </label>
-                    <select 
+                    <select id="field-supervisorpinmodal-1" 
                         value={selectedSupervisor}
                         onChange={(e) => {
                             setSelectedSupervisor(e.target.value);

@@ -785,12 +785,12 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
                                                             Abre <strong>Isaac POS Móvil</strong> → toca <strong>Conexión PC</strong> → <strong>Escanear QR de la PC</strong>. Configura automáticamente Wi-Fi local y 4G Tailscale Funnel.
                                                         </p>
                                                         <div className="space-y-1">
-                                                            <label className="text-[10px] font-bold uppercase text-indigo-300 flex items-center gap-1">
+                                                            <label htmlFor="field-serverconfigmodal-1" className="text-[10px] font-bold uppercase text-indigo-300 flex items-center gap-1">
                                                                 <Globe size={11} />
                                                                 <span>URL Tailscale Funnel HTTPS (4G fuera del negocio • opcional)</span>
                                                             </label>
                                                             <div className="flex gap-1.5">
-                                                                <input
+                                                                <input id="field-serverconfigmodal-1"
                                                                     type="url"
                                                                     value={funnelUrlInput}
                                                                     onChange={(e) => setFunnelUrlInput(e.target.value)}
@@ -1017,10 +1017,10 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-black uppercase tracking-wider text-slate-400">
+                                    <label htmlFor="field-serverconfigmodal-2" className="text-xs font-black uppercase tracking-wider text-slate-400">
                                         Puerto API HTTP
                                     </label>
-                                    <input
+                                    <input id="field-serverconfigmodal-2"
                                         type="text"
                                         value={apiPort}
                                         onChange={(e) => setApiPort(e.target.value)}
@@ -1030,10 +1030,10 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
                                 </div>
 
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-black uppercase tracking-wider text-slate-400">
+                                    <label htmlFor="field-serverconfigmodal-3" className="text-xs font-black uppercase tracking-wider text-slate-400">
                                         Puerto PostgreSQL
                                     </label>
-                                    <input
+                                    <input id="field-serverconfigmodal-3"
                                         type="text"
                                         value={dbPort}
                                         onChange={(e) => setDbPort(e.target.value)}
@@ -1043,10 +1043,10 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
                                 </div>
 
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-black uppercase tracking-wider text-slate-400">
+                                    <label htmlFor="field-serverconfigmodal-4" className="text-xs font-black uppercase tracking-wider text-slate-400">
                                         Base de Datos Target
                                     </label>
-                                    <input
+                                    <input id="field-serverconfigmodal-4"
                                         type="text"
                                         value={dbName}
                                         onChange={(e) => setDbName(e.target.value)}
@@ -1055,10 +1055,10 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
                                 </div>
 
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-black uppercase tracking-wider text-slate-400">
+                                    <label htmlFor="field-serverconfigmodal-5" className="text-xs font-black uppercase tracking-wider text-slate-400">
                                         Usuario PostgreSQL
                                     </label>
-                                    <input
+                                    <input id="field-serverconfigmodal-5"
                                         type="text"
                                         value={dbUser}
                                         onChange={(e) => setDbUser(e.target.value)}
@@ -1094,10 +1094,10 @@ export default function ServerConfigModal({ isOpen, onClose, onConfigSaved, init
                                 </div>
 
                                 <div className="space-y-1.5">
-                                    <label className="text-xs font-black uppercase tracking-wider text-slate-400">
+                                    <label htmlFor="field-serverconfigmodal-6" className="text-xs font-black uppercase tracking-wider text-slate-400">
                                         Timeout de Red (ms)
                                     </label>
-                                    <select
+                                    <select id="field-serverconfigmodal-6"
                                         value={timeoutMs}
                                         onChange={(e) => setTimeoutMs(e.target.value)}
                                         className="w-full px-4 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-base sm:text-sm min-h-[44px] cursor-pointer"

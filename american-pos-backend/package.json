@@ -24,7 +24,7 @@
     "test": "node --test tests/pos-integrity.test.mjs",
     "test:e2e": "node --test tests/test_e2e_api_and_socket.test.mjs",
     "test:electron": "node tests/e2e_electron_launch.mjs",
-    "test:coverage": "node --test --experimental-test-coverage --test-concurrency=1 tests/pos-integrity.test.mjs tests/test_block1_security_fixes.test.mjs tests/test_block1_integrity_remediation.test.mjs tests/test_block2_financial_integrity.test.mjs tests/test_audit_p0_remediation.test.mjs tests/test_audit_p1_remediation.test.mjs tests/test_audit_p2_remediation.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=30 --test-coverage-branches=35 --test-concurrency=1 tests/pos-integrity.test.mjs tests/test_block1_security_fixes.test.mjs tests/test_block1_integrity_remediation.test.mjs tests/test_block2_financial_integrity.test.mjs tests/test_audit_p0_remediation.test.mjs tests/test_audit_p1_remediation.test.mjs tests/test_audit_p2_remediation.test.mjs tests/test_audit_p3_excellence.test.mjs",
     "test:all": "node scripts/run_all_tests.cjs"
   },
   "dependencies": {

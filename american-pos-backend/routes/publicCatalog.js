@@ -3,7 +3,7 @@ const router = express.Router();
 const { Op } = require('sequelize');
 const { Product, ProductPresentation, User } = require('../database/models');
 const PromotionService = require('../services/PromotionService');
-const { getUserSettings, readJson } = require('../utils/helpers');
+const { getUserSettings, readJsonAsync } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
 const cache = require('../utils/cacheService');
 const { isSingleCurrencyCountry, buildPublicRegionMetadata } = require('../constants/regionPresets');
@@ -27,7 +27,7 @@ const requireLanOrAuthForPublicCatalog = (req, res, next) => {
  */
 router.get('/display/feed', requireLanOrAuthForPublicCatalog, async (req, res) => {
     try {
-        const allSettings = cache.get('all_settings') || readJson(SETTINGS_FILE) || {};
+        const allSettings = cache.get('all_settings') || (await readJsonAsync(SETTINGS_FILE)) || {};
 
         let companyId = String(req.query.companyId || '').trim();
         if (!companyId || companyId === 'admin') {
@@ -243,7 +243,7 @@ router.get('/:companyId', requireLanOrAuthForPublicCatalog, async (req, res) => 
         }
         
         // Configuración de la empresa
-        const allSettings = readJson(SETTINGS_FILE);
+        const allSettings = (await readJsonAsync(SETTINGS_FILE));
         const userSettings = getUserSettings(allSettings, companyId);
         
         if (!userSettings) {

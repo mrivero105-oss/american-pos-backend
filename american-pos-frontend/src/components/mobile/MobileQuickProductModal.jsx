@@ -321,8 +321,8 @@ export default function MobileQuickProductModal({
 
               {/* Nombre del Producto */}
               <div>
-                <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Nombre del producto *</label>
-                <input 
+                <label htmlFor="field-mobilequickproductmoda-1" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Nombre del producto *</label>
+                <input id="field-mobilequickproductmoda-1" 
                   type="text" 
                   enterKeyHint="next"
                   required
@@ -424,10 +424,10 @@ export default function MobileQuickProductModal({
               {canViewCosts && (
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Costo ($)</label>
+                  <label htmlFor="field-mobilequickproductmoda-2" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Costo ($)</label>
                   <div className="relative">
                     <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold ${T.textMuted}`}>$</span>
-                    <input 
+                    <input id="field-mobilequickproductmoda-2" 
                       type="number" 
                       inputMode="decimal"
                       enterKeyHint="next"
@@ -457,9 +457,9 @@ export default function MobileQuickProductModal({
                   </div>
                 </div>
                 <div>
-                  <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Margen ganancia (%)</label>
+                  <label htmlFor="field-mobilequickproductmoda-3" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Margen ganancia (%)</label>
                   <div className="relative">
-                    <input 
+                    <input id="field-mobilequickproductmoda-3" 
                       type="number" 
                       inputMode="decimal"
                       enterKeyHint="next"
@@ -490,12 +490,12 @@ export default function MobileQuickProductModal({
               {/* Precios: USD y Bs */}
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>
+                  <label htmlFor="field-mobilequickproductmoda-4" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>
                     Precio venta ($) *
                   </label>
                   <div className="relative">
                     <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold ${T.textMuted}`}>$</span>
-                    <input 
+                    <input id="field-mobilequickproductmoda-4" 
                       type="number" 
                       inputMode="decimal"
                       enterKeyHint="next"
@@ -524,12 +524,12 @@ export default function MobileQuickProductModal({
                   </div>
                 </div>
                 <div>
-                  <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>
+                  <label htmlFor="field-mobilequickproductmoda-5" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>
                     Precio venta (Bs)
                   </label>
                   <div className="relative">
                     <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold ${T.textMuted}`}>Bs</span>
-                    <input 
+                    <input id="field-mobilequickproductmoda-5" 
                       type="number" 
                       inputMode="decimal"
                       enterKeyHint="next"
@@ -562,8 +562,8 @@ export default function MobileQuickProductModal({
               {/* Stock Disponible y Botones de Ajuste Rápido */}
               <div className="grid grid-cols-2 gap-2.5 items-end">
                 <div>
-                  <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Stock disponible</label>
-                  <input 
+                  <label htmlFor="field-mobilequickproductmoda-6" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Stock disponible</label>
+                  <input id="field-mobilequickproductmoda-6" 
                     type="number" 
                     inputMode="decimal"
                     enterKeyHint="done"
@@ -663,8 +663,8 @@ export default function MobileQuickProductModal({
                         <span>Eliminar</span>
                       </button>
                     )}
-                    <label className="relative inline-flex items-center cursor-pointer" title={isBulkEnabled ? 'Desactivar empaque mayorista' : 'Activar empaque mayorista'}>
-                      <input
+                    <label htmlFor="field-mobilequickproductmoda-7" className="relative inline-flex items-center cursor-pointer" title={isBulkEnabled ? 'Desactivar empaque mayorista' : 'Activar empaque mayorista'}>
+                      <input id="field-mobilequickproductmoda-7"
                         type="checkbox"
                         aria-label="Activar venta por caja o bulto"
                         checked={isBulkEnabled}
@@ -685,8 +685,8 @@ export default function MobileQuickProductModal({
                   <>
                     <div className="grid grid-cols-2 gap-2.5 mb-2.5">
                       <div>
-                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Nombre empaque</label>
-                        <input 
+                        <label htmlFor="field-mobilequickproductmoda-8" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Nombre empaque</label>
+                        <input id="field-mobilequickproductmoda-8" 
                           type="text" 
                           enterKeyHint="next"
                           aria-label="Nombre empaque"
@@ -697,8 +697,8 @@ export default function MobileQuickProductModal({
                         />
                       </div>
                       <div>
-                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidades por empaque</label>
-                        <input 
+                        <label htmlFor="field-mobilequickproductmoda-9" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidades por empaque</label>
+                        <input id="field-mobilequickproductmoda-9" 
                           type="number" 
                           inputMode="numeric"
                           enterKeyHint="next"
@@ -739,10 +739,10 @@ export default function MobileQuickProductModal({
 
                     <div className="grid grid-cols-2 gap-2.5 mb-2.5">
                       <div>
-                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Precio empaque ($)</label>
+                        <label htmlFor="field-mobilequickproductmoda-10" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Precio empaque ($)</label>
                         <div className="relative">
                           <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold ${T.textMuted}`}>$</span>
-                          <input 
+                          <input id="field-mobilequickproductmoda-10" 
                             type="number" 
                             inputMode="decimal"
                             enterKeyHint="next"
@@ -763,10 +763,10 @@ export default function MobileQuickProductModal({
                         </div>
                       </div>
                       <div>
-                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Precio empaque (Bs)</label>
+                        <label htmlFor="field-mobilequickproductmoda-11" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Precio empaque (Bs)</label>
                         <div className="relative">
                           <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold ${T.textMuted}`}>Bs</span>
-                          <input 
+                          <input id="field-mobilequickproductmoda-11" 
                             type="number" 
                             inputMode="decimal"
                             enterKeyHint="next"
@@ -839,8 +839,8 @@ export default function MobileQuickProductModal({
                         <span>Eliminar</span>
                       </button>
                     )}
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input 
+                    <label htmlFor="field-mobilequickproductmoda-12" className="relative inline-flex items-center cursor-pointer">
+                      <input id="field-mobilequickproductmoda-12" 
                         type="checkbox" 
                         aria-label="Activar media presentación"
                         checked={Boolean(productFormData.enableMidBulk)} 
@@ -856,8 +856,8 @@ export default function MobileQuickProductModal({
                   <div className="space-y-2.5 pt-1 animate-fadeIn">
                     <div className="grid grid-cols-2 gap-2.5">
                       <div>
-                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Nombre</label>
-                        <input 
+                        <label htmlFor="field-mobilequickproductmoda-13" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Nombre</label>
+                        <input id="field-mobilequickproductmoda-13" 
                           type="text" 
                           enterKeyHint="next"
                           aria-label="Nombre media presentación"
@@ -868,8 +868,8 @@ export default function MobileQuickProductModal({
                         />
                       </div>
                       <div>
-                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidades</label>
-                        <input 
+                        <label htmlFor="field-mobilequickproductmoda-14" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidades</label>
+                        <input id="field-mobilequickproductmoda-14" 
                           type="number" 
                           inputMode="numeric"
                           enterKeyHint="next"
@@ -885,10 +885,10 @@ export default function MobileQuickProductModal({
 
                     <div className="grid grid-cols-2 gap-2.5">
                       <div>
-                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Precio ($)</label>
+                        <label htmlFor="field-mobilequickproductmoda-15" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Precio ($)</label>
                         <div className="relative">
                           <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold ${T.textMuted}`}>$</span>
-                          <input 
+                          <input id="field-mobilequickproductmoda-15" 
                             type="number" 
                             inputMode="decimal"
                             enterKeyHint="next"
@@ -909,8 +909,8 @@ export default function MobileQuickProductModal({
                         </div>
                       </div>
                       <div>
-                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Código de barras</label>
-                        <input 
+                        <label htmlFor="field-mobilequickproductmoda-16" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Código de barras</label>
+                        <input id="field-mobilequickproductmoda-16" 
                           type="text" 
                           enterKeyHint="done"
                           value={productFormData.midBulkBarcode ?? ''}
@@ -981,8 +981,8 @@ export default function MobileQuickProductModal({
 
                 <div className="grid grid-cols-2 gap-2.5 mb-2.5">
                   <div>
-                    <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidad de medida</label>
-                    <select
+                    <label htmlFor="field-mobilequickproductmoda-17" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidad de medida</label>
+                    <select id="field-mobilequickproductmoda-17"
                       value={productFormData.stockUnit || 'und'}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -1004,8 +1004,8 @@ export default function MobileQuickProductModal({
                   </div>
 
                   <div>
-                    <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Stock mínimo alerta</label>
-                    <input 
+                    <label htmlFor="field-mobilequickproductmoda-18" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Stock mínimo alerta</label>
+                    <input id="field-mobilequickproductmoda-18" 
                       type="number" 
                       inputMode="decimal"
                       enterKeyHint="next"
@@ -1038,8 +1038,8 @@ export default function MobileQuickProductModal({
 
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>N° de Lote</label>
-                    <input 
+                    <label htmlFor="field-mobilequickproductmoda-19" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>N° de Lote</label>
+                    <input id="field-mobilequickproductmoda-19" 
                       type="text" 
                       enterKeyHint="next"
                       value={productFormData.batchNumber || ''}
@@ -1049,8 +1049,8 @@ export default function MobileQuickProductModal({
                     />
                   </div>
                   <div>
-                    <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Fecha de Vencimiento</label>
-                    <input 
+                    <label htmlFor="field-mobilequickproductmoda-20" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Fecha de Vencimiento</label>
+                    <input id="field-mobilequickproductmoda-20" 
                       type="date" 
                       enterKeyHint="next"
                       value={productFormData.expirationDate || ''}
@@ -1071,8 +1071,8 @@ export default function MobileQuickProductModal({
                 </div>
 
                 <div className="mb-2.5">
-                  <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Principio Activo (Genérico)</label>
-                  <input 
+                  <label htmlFor="field-mobilequickproductmoda-21" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Principio Activo (Genérico)</label>
+                  <input id="field-mobilequickproductmoda-21" 
                     type="text" 
                     enterKeyHint="done"
                     value={productFormData.principio_activo || ''}

@@ -1449,10 +1449,10 @@ export function InventoryList() {
                         </button>
 
                         {/* Import from Excel */}
-                        <label className={`flex-1 sm:flex-initial px-3 py-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/80 font-medium text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${processing ? 'opacity-50 cursor-not-allowed' : ''}`}>
+                        <label htmlFor="field-inventory-1" className={`flex-1 sm:flex-initial px-3 py-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/80 font-medium text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${processing ? 'opacity-50 cursor-not-allowed' : ''}`}>
                             <Upload size={13} className="text-slate-500 dark:text-slate-400" />
                             <span>Importar</span>
-                            <input type="file" className="hidden" accept=".xlsx, .xls" onChange={handleImportExcel} disabled={processing} />
+                            <input id="field-inventory-1" type="file" className="hidden" accept=".xlsx, .xls" onChange={handleImportExcel} disabled={processing} />
                         </label>
 
                         {/* PDF Catalog */}
@@ -1731,8 +1731,8 @@ export function InventoryList() {
                     {showFilters && (
                         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                             <div className="space-y-1.5">
-                                <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Proveedor</label>
-                                <select
+                                <label htmlFor="field-inventory-2" className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Proveedor</label>
+                                <select id="field-inventory-2"
                                     value={supplierFilter}
                                     onChange={(e) => setSupplierFilter(e.target.value)}
                                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200 text-xs font-medium focus:bg-white dark:focus:bg-slate-950 focus:border-primary-500 outline-none transition-all min-h-[38px]"
@@ -1743,8 +1743,8 @@ export function InventoryList() {
                             </div>
 
                             <div className="space-y-1.5">
-                                <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Categoría</label>
-                                <select
+                                <label htmlFor="field-inventory-3" className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Categoría</label>
+                                <select id="field-inventory-3"
                                     value={categoryFilter}
                                     onChange={(e) => setCategoryFilter(e.target.value)}
                                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200 text-xs font-medium focus:bg-white dark:focus:bg-slate-950 focus:border-primary-500 outline-none transition-all min-h-[38px]"
@@ -1778,9 +1778,9 @@ export function InventoryList() {
                             </div>
 
                             <div className="space-y-1.5">
-                                <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Rango de Precio ($)</label>
+                                <label htmlFor="field-inventory-4" className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Rango de Precio ($)</label>
                                 <div className="flex gap-2">
-                                    <input
+                                    <input id="field-inventory-4"
                                         type="number"
                                         placeholder="Mín"
                                         value={priceRange.min}

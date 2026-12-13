@@ -178,11 +178,11 @@ export default function PrinterScanModal({ isOpen, onClose, onScan, isScanning }
                 {/* Scan Parameters: DPI & Color Mode */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 dark:bg-slate-800/40 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800">
                     <div>
-                        <label className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider block mb-1.5 flex items-center gap-1">
+                        <label htmlFor="field-printerscanmodal-1" className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider block mb-1.5 flex items-center gap-1">
                             <Sliders size={12} className="text-primary-500" />
                             Resolución (DPI)
                         </label>
-                        <select
+                        <select id="field-printerscanmodal-1"
                             value={dpi}
                             onChange={(e) => setDpi(e.target.value)}
                             disabled={isScanning}
@@ -198,10 +198,10 @@ export default function PrinterScanModal({ isOpen, onClose, onScan, isScanning }
                     </div>
 
                     <div>
-                        <label className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider block mb-1.5">
+                        <label htmlFor="field-printerscanmodal-2" className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider block mb-1.5">
                             Modo de Color
                         </label>
-                        <select
+                        <select id="field-printerscanmodal-2"
                             value={colorMode}
                             onChange={(e) => setColorMode(e.target.value)}
                             disabled={isScanning}

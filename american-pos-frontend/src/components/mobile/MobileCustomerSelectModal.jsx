@@ -336,10 +336,10 @@ export default function MobileCustomerSelectModal({
                 >
                   {/* Nombre Completo */}
                   <div className="space-y-1">
-                    <label className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
+                    <label htmlFor="field-mobilecustomerselectmo-1" className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
                       Nombre Completo *
                     </label>
-                    <input
+                    <input id="field-mobilecustomerselectmo-1"
                       type="text"
                       enterKeyHint="next"
                       required
@@ -353,7 +353,7 @@ export default function MobileCustomerSelectModal({
 
                   {/* Documento / Cédula / RIF */}
                   <div className="space-y-1">
-                    <label className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
+                    <label htmlFor="field-mobilecustomerselectmo-2" className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
                       C.I. / RIF / Pasaporte
                     </label>
                     <div className="flex gap-1.5">
@@ -378,7 +378,7 @@ export default function MobileCustomerSelectModal({
                           ))}
                         </div>
                       )}
-                      <input
+                      <input id="field-mobilecustomerselectmo-2"
                         type="text"
                         enterKeyHint="next"
                         placeholder="Número de documento..."
@@ -391,12 +391,12 @@ export default function MobileCustomerSelectModal({
 
                   {/* Teléfono / WhatsApp */}
                   <div className="space-y-1">
-                    <label className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
+                    <label htmlFor="field-mobilecustomerselectmo-3" className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
                       Teléfono / WhatsApp
                     </label>
                     <div className="relative">
                       <Phone size={13} className={`absolute left-3 top-1/2 -translate-y-1/2 ${T.textMuted}`} />
-                      <input
+                      <input id="field-mobilecustomerselectmo-3"
                         type="tel"
                         inputMode="tel"
                         enterKeyHint="next"
@@ -413,10 +413,10 @@ export default function MobileCustomerSelectModal({
 
                   {/* Dirección */}
                   <div className="space-y-1">
-                    <label className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
+                    <label htmlFor="field-mobilecustomerselectmo-4" className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
                       Dirección (Opcional)
                     </label>
-                    <input
+                    <input id="field-mobilecustomerselectmo-4"
                       type="text"
                       enterKeyHint="next"
                       placeholder="Ej: Av. Bolívar, Local 12"
@@ -428,10 +428,10 @@ export default function MobileCustomerSelectModal({
 
                   {/* Límite de Crédito */}
                   <div className="space-y-1">
-                    <label className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
+                    <label htmlFor="field-mobilecustomerselectmo-5" className={`text-[10px] font-black uppercase tracking-wider ${T.textSecondary} block`}>
                       Límite de Crédito ($ USD)
                     </label>
-                    <input
+                    <input id="field-mobilecustomerselectmo-5"
                       type="number"
                       inputMode="decimal"
                       enterKeyHint="done"

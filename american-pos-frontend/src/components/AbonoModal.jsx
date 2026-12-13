@@ -831,11 +831,11 @@ export default function AbonoModal({ isOpen, onClose, onSave, customer = null, p
 
                                 {/* Campo Obligatorio: Referencia de Binance Pay */}
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-bold text-amber-900 dark:text-amber-300 uppercase tracking-wider flex items-center justify-between">
+                                    <label htmlFor="field-abonomodal-1" className="text-[10px] font-bold text-amber-900 dark:text-amber-300 uppercase tracking-wider flex items-center justify-between">
                                         <span>Nº de Referencia / Order ID (Binance) *</span>
                                         <span className="text-[9px] text-slate-500">Últimos 6 dígitos del comprobante</span>
                                     </label>
-                                    <input
+                                    <input id="field-abonomodal-1"
                                         type="text"
                                         required
                                         value={reference}
@@ -889,11 +889,11 @@ export default function AbonoModal({ isOpen, onClose, onSave, customer = null, p
                                 </div>
 
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-bold text-sky-900 dark:text-sky-300 uppercase tracking-wider flex items-center justify-between">
+                                    <label htmlFor="field-abonomodal-2" className="text-[10px] font-bold text-sky-900 dark:text-sky-300 uppercase tracking-wider flex items-center justify-between">
                                         <span>Nº de Referencia / Comprobante Bancario *</span>
                                         <span className="text-[9px] text-slate-400">Últimos 4 a 6 dígitos</span>
                                     </label>
-                                    <input
+                                    <input id="field-abonomodal-2"
                                         type="text"
                                         required
                                         value={reference}
@@ -921,10 +921,10 @@ export default function AbonoModal({ isOpen, onClose, onSave, customer = null, p
 
                                 <div className="grid grid-cols-2 gap-3 items-center">
                                     <div>
-                                        <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
+                                        <label htmlFor="field-abonomodal-3" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
                                             Recibido del Cliente ({isVesMethod ? 'Bs' : '$'})
                                         </label>
-                                        <input
+                                        <input id="field-abonomodal-3"
                                             type="number"
                                             step="0.01"
                                             value={cashReceived}
@@ -956,10 +956,10 @@ export default function AbonoModal({ isOpen, onClose, onSave, customer = null, p
                                     <span className="font-mono">{businessInfo.zelleEmail || 'pagos@empresa.com'}</span>
                                 </div>
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-bold text-purple-900 dark:text-purple-300 uppercase tracking-wider block">
+                                    <label htmlFor="field-abonomodal-4" className="text-[10px] font-bold text-purple-900 dark:text-purple-300 uppercase tracking-wider block">
                                         Nombre del Titular o Referencia Zelle
                                     </label>
-                                    <input
+                                    <input id="field-abonomodal-4"
                                         type="text"
                                         value={reference}
                                         onChange={(e) => setReference(e.target.value)}
@@ -972,10 +972,10 @@ export default function AbonoModal({ isOpen, onClose, onSave, customer = null, p
 
                         {/* Observaciones Contables */}
                         <div className="space-y-1">
-                            <label className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
+                            <label htmlFor="field-abonomodal-5" className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
                                 Observaciones / Concepto de Cobro
                             </label>
-                            <input
+                            <input id="field-abonomodal-5"
                                 type="text"
                                 name="notes"
                                 value={formData.notes}

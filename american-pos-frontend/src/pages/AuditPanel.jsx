@@ -885,11 +885,11 @@ const AuditPanel = () => {
                         <form onSubmit={handleSearchSubmit} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
                             {/* Universal Search */}
                             <div className="sm:col-span-4">
-                                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1">
+                                <label htmlFor="field-auditpanel-1" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1">
                                     <Search size={11} className="text-slate-400" /> Búsqueda Libre
                                 </label>
                                 <div className="relative">
-                                    <input 
+                                    <input id="field-auditpanel-1" 
                                         type="text" 
                                         name="search" 
                                         value={filters.search} 
@@ -912,10 +912,10 @@ const AuditPanel = () => {
 
                             {/* Cashier / User Selector */}
                             <div className="sm:col-span-3">
-                                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1">
+                                <label htmlFor="field-auditpanel-2" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1">
                                     <User size={11} className="text-slate-400" /> Usuario / Cajero
                                 </label>
-                                <select
+                                <select id="field-auditpanel-2"
                                     name="userId"
                                     value={filters.userId}
                                     onChange={handleFilterChange}
@@ -932,10 +932,10 @@ const AuditPanel = () => {
 
                             {/* Specific Action */}
                             <div className="sm:col-span-3">
-                                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1">
+                                <label htmlFor="field-auditpanel-3" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5 flex items-center gap-1">
                                     <Filter size={11} className="text-slate-400" /> Tipo de Acción
                                 </label>
-                                <select 
+                                <select id="field-auditpanel-3" 
                                     name="action" 
                                     value={filters.action} 
                                     onChange={handleFilterChange}
