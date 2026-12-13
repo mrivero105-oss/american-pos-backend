@@ -6,6 +6,29 @@ const { Op } = require('sequelize');
 const precision = require('../../utils/precision');
 const AlertService = require('../AlertService');
 const { canonicalizePaymentMethodId, isVesPaymentMethod, applyMovementToBreakdown } = require('./cashHelpers');
+const { isSingleCurrencyCountry } = require('../../constants/regionPresets');
+
+const convertMethodAmountToUsd = (methodId, amount, pMethods, userSettings, exchangeRate, isSingleMode) => {
+    const val = Number(amount) || 0;
+    const isVes = isVesPaymentMethod(methodId, pMethods);
+    if (isSingleMode && isVes) return 0;
+    const k = String(methodId || '').toLowerCase();
+    const m = Array.isArray(pMethods) ? pMethods.find(pm => pm && String(pm.id).toLowerCase() === k) : null;
+    const curr = String(m?.currency || '').toUpperCase();
+    if (curr === 'EUR' || k === 'cash_eur' || k.includes('euro') || k.includes('_eur')) {
+        const eurRate = Number(userSettings?.euroRate || userSettings?.businessInfo?.euroRate || 0);
+        return (eurRate > 0 && exchangeRate > 0)
+            ? precision.divide(precision.multiply(val, eurRate), exchangeRate)
+            : val;
+    }
+    if (curr === 'USDT' || k === 'binance_usdt' || k.includes('binance') || k.includes('usdt')) {
+        const cryptoRate = Number(userSettings?.binanceRate || userSettings?.businessInfo?.binanceRate || 0);
+        return (cryptoRate > 0 && exchangeRate > 0 && Math.abs(cryptoRate - exchangeRate) > 0.0001)
+            ? precision.divide(precision.multiply(val, cryptoRate), exchangeRate)
+            : val;
+    }
+    return isVes && exchangeRate > 0 ? precision.divide(val, exchangeRate) : val;
+};
 
 module.exports = {
     /**
@@ -633,13 +656,16 @@ module.exports = {
             const pMethods = userSettings.paymentMethods || [];
             const exchangeRate = Number(userSettings.exchangeRate) || 1.0;
 
-            // Compute or retrieve shift stats under transaction
+            // Compute or retrieve shift stats under transaction (incluyendo shiftId y branchId para paridad exacta con Reporte X)
             const stats = await this.getShiftStats(
                 currentShift.userId,
                 currentShift.openedAt,
                 companyId,
                 currentShift.registerId,
-                t
+                t,
+                null,
+                currentShift.id,
+                currentShift.branchId
             );
 
             const activeMovements = movements.filter(m => !m.id || !m.id.startsWith('OPEN-'));
@@ -675,7 +701,7 @@ module.exports = {
                 applyMovementToBreakdown(m, expectedBreakdown, pMethods);
             });
 
-            const isSingleMode = userSettings.currencyMode === 'SINGLE' || ['ecuador', 'usa', 'panama'].includes(userSettings.businessInfo?.country?.toLowerCase()?.trim());
+            const isSingleMode = userSettings.currencyMode === 'SINGLE' || isSingleCurrencyCountry(userSettings.businessInfo?.country);
 
             if (isSingleMode) {
                 Object.keys(expectedBreakdown).forEach(key => {
@@ -689,11 +715,9 @@ module.exports = {
             }
 
             const expectedAmountTotalUsd = precision.add(
-                Object.entries(expectedBreakdown).map(([id, val]) => {
-                    const isVes = isVesPaymentMethod(id, pMethods);
-                    if (isSingleMode && isVes) return 0;
-                    return isVes ? precision.divide(val, exchangeRate) : val;
-                })
+                Object.entries(expectedBreakdown).map(([id, val]) =>
+                    convertMethodAmountToUsd(id, val, pMethods, userSettings, exchangeRate, isSingleMode)
+                )
             );
 
             const expectedAmountTotal = precision.add(Object.values(expectedBreakdown).map(v => Number(v)));
@@ -755,11 +779,9 @@ module.exports = {
             });
 
             const finalAmountInputUsd = precision.add(
-                Object.entries(normalizedFinalBreakdown).map(([id, val]) => {
-                    const isVes = isVesPaymentMethod(id, pMethods);
-                    if (isSingleMode && isVes) return 0;
-                    return isVes ? precision.divide(Number(val), exchangeRate) : Number(val);
-                })
+                Object.entries(normalizedFinalBreakdown).map(([id, val]) =>
+                    convertMethodAmountToUsd(id, val, pMethods, userSettings, exchangeRate, isSingleMode)
+                )
             );
             const finalAmountInput = precision.round(finalAmountInputUsd);
 
@@ -1180,13 +1202,16 @@ module.exports = {
             const pMethods = userSettings.paymentMethods || [];
             const exchangeRate = Number(userSettings.exchangeRate) || 1.0;
 
-            // Compute or retrieve shift stats under transaction
+            // Compute or retrieve shift stats under transaction (incluyendo shiftId y branchId para paridad exacta con Reporte X)
             const stats = await this.getShiftStats(
                 currentShift.userId,
                 currentShift.openedAt,
                 companyId,
                 currentShift.registerId,
-                t
+                t,
+                null,
+                currentShift.id,
+                currentShift.branchId
             );
 
             const activeMovements = movements.filter(m => !m.id || !m.id.startsWith('OPEN-'));
@@ -1222,7 +1247,7 @@ module.exports = {
                 applyMovementToBreakdown(m, expectedBreakdown, pMethods);
             });
 
-            const isSingleMode = userSettings.currencyMode === 'SINGLE' || ['ecuador', 'usa', 'panama'].includes(userSettings.businessInfo?.country?.toLowerCase()?.trim());
+            const isSingleMode = userSettings.currencyMode === 'SINGLE' || isSingleCurrencyCountry(userSettings.businessInfo?.country);
 
             if (isSingleMode) {
                 Object.keys(expectedBreakdown).forEach(key => {

@@ -3,7 +3,7 @@
  * Strategy: Cache-First for App Shell & Static Assets, Network-First for APIs
  */
 
-const CACHE_NAME = 'isaac-pos-24.5.2.1797136704';
+const CACHE_NAME = 'isaac-pos-24.5.2.1797169626';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',

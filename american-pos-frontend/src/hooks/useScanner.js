@@ -217,6 +217,16 @@ export default function useScanner(onScan, options = {}) {
             timerRef.current = setTimeout(() => {
                 const pending = bufferRef.current.trim();
                 const count = pending.length;
+                const nativeHid = typeof window !== 'undefined' ? window.__isaacLastNativeHid : null;
+                const isRecentNativeDuplicate = Boolean(
+                    nativeHid &&
+                    nativeHid.barcode === pending &&
+                    (Date.now() - Number(nativeHid.ts || 0)) <= 450
+                );
+                if (isRecentNativeDuplicate) {
+                    resetBuffer();
+                    return;
+                }
                 if (count >= Math.max(minLength, 5) && avgInterval <= 55) {
                     resetBuffer();
                     dispatchScan(pending, { source: 'hardware_auto_burst', target: document.activeElement });
@@ -241,12 +251,18 @@ export default function useScanner(onScan, options = {}) {
             dispatchScan(code, { source: e?.detail?.source || 'remote', remote: true });
         };
 
+        const handleNativeHidAck = () => {
+            // Cuando el puente nativo Android ya emitió el código HID, limpiar buffer/timer JS para evitar doble lectura (+2)
+            resetBuffer();
+        };
+
         if (priority) {
             document.body.dataset.scannerModalActive = 'true';
         }
 
         window.addEventListener('keydown', handleKeyDown, true);
         window.addEventListener('remote-barcode-scan', handleRemoteScan);
+        window.addEventListener('isaac-native-hid-barcode', handleNativeHidAck);
 
         return () => {
             if (priority) {
@@ -254,6 +270,7 @@ export default function useScanner(onScan, options = {}) {
             }
             window.removeEventListener('keydown', handleKeyDown, true);
             window.removeEventListener('remote-barcode-scan', handleRemoteScan);
+            window.removeEventListener('isaac-native-hid-barcode', handleNativeHidAck);
             if (timerRef.current) clearTimeout(timerRef.current);
         };
     }, [timeout, minLength, enabled, allowInInputs, priority]);

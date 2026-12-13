@@ -258,20 +258,16 @@ class AutoMaintenanceService {
             await sequelize.query(`DELETE FROM sync_outbox WHERE status = 'SYNCED' AND created_at < NOW() - INTERVAL '7 days';`);
         } catch (_) {}
         try {
-            // 2. Rotación y compactación segura de AuditLogs:
-            // - Compactar blobs oldValue/newValue mayores a 60 días (preservando acción, usuario, entidad y fecha)
-            // - Purgar registros históricos de más de AUDIT_RETENTION_DAYS (default 180 días, mínimo 30)
-            const retentionDays = Math.max(30, parseInt(process.env.AUDIT_RETENTION_DAYS || '180', 10) || 180);
-            await sequelize.query(`
-                UPDATE "AuditLogs"
-                SET "oldValue" = NULL, "newValue" = NULL
-                WHERE "createdAt" < NOW() - INTERVAL '60 days'
-                  AND ("oldValue" IS NOT NULL OR "newValue" IS NOT NULL);
-            `);
-            await sequelize.query(`
-                DELETE FROM "AuditLogs"
-                WHERE "createdAt" < NOW() - MAKE_INTERVAL(days => :retentionDays);
-            `, { replacements: { retentionDays } });
+            // 2. Preservación de cadena HMAC en AuditLogs:
+            //    Jamás nulificar oldValue/newValue ni borrar registros por defecto porque invalidaría /audit/verify-chain.
+            //    Solo se permite purga destructiva si el operador activa explícitamente ALLOW_DESTRUCTIVE_AUDIT_PURGE=true.
+            if (process.env.ALLOW_DESTRUCTIVE_AUDIT_PURGE === 'true') {
+                const retentionDays = Math.max(30, parseInt(process.env.AUDIT_RETENTION_DAYS || '180', 10) || 180);
+                await sequelize.query(`
+                    DELETE FROM "AuditLogs"
+                    WHERE "createdAt" < NOW() - MAKE_INTERVAL(days => :retentionDays);
+                `, { replacements: { retentionDays } });
+            }
         } catch (_) {}
         const tables = ['Sales', 'SaleItems', 'Products', 'BranchStocks', 'StockMovements', 'AuditLogs', 'Promotions', 'sync_outbox', 'Users'];
         for (const table of tables) {
@@ -322,12 +318,12 @@ class AutoMaintenanceService {
             `);
             await sequelize.query(`ALTER TABLE "SalesHistory" ADD COLUMN IF NOT EXISTS "invoiceNumber" VARCHAR(255);`).catch(() => {});
 
-            // 2. Tabla padre particionada SaleItemsHistory
+            // 2. Tabla padre particionada SaleItemsHistory (productId nullable para ítems libres/manuales)
             await sequelize.query(`
                 CREATE TABLE IF NOT EXISTS "SaleItemsHistory" (
                     "id" BIGINT NOT NULL,
                     "saleId" VARCHAR(255) NOT NULL,
-                    "productId" VARCHAR(255) NOT NULL,
+                    "productId" VARCHAR(255),
                     "name" VARCHAR(255) NOT NULL DEFAULT 'Producto',
                     "quantity" NUMERIC(20, 6) NOT NULL,
                     "price" NUMERIC(20, 6) NOT NULL,
@@ -339,6 +335,7 @@ class AutoMaintenanceService {
                     PRIMARY KEY ("id", "createdAt")
                 ) PARTITION BY RANGE ("createdAt");
             `);
+            await sequelize.query(`ALTER TABLE "SaleItemsHistory" ALTER COLUMN "productId" DROP NOT NULL;`).catch(() => {});
 
             // 3. Crear dinámicamente particiones por año (2024..año_siguiente)
             const currentYear = new Date().getFullYear();
@@ -409,7 +406,7 @@ class AutoMaintenanceService {
                         SELECT
                             s.id, s."createdAt", s."updatedAt", s.date, s.total, s."companyId",
                             s.status, s.subtotal, s.tax, s.discount, s."paymentMethod", s."paymentMethods",
-                            s."invoiceNumber", s."customerId", s."customerName", s."userId", s."branchId",
+                            COALESCE(s."documentNumber", s."offlineDocumentNumber", s.id), s."customerId", s."customerName", s."userId", s."branchId",
                             s."exchangeRate", s."igtfAmount", s."documentType", s."paymentStatus",
                             s."registerId", s."promoDiscount", s."appliedPromotions"
                         FROM "Sales" s
@@ -470,6 +467,9 @@ class AutoMaintenanceService {
      * Purga controlada de logs de auditoría antiguos para evitar crecimiento desmedido de disco
      */
     async purgeAuditLogs(daysToKeep = 90) {
+        if (process.env.ALLOW_DESTRUCTIVE_AUDIT_PURGE !== 'true') {
+            return { purgedLogs: 0, daysToKeep, status: 'SKIPPED_HASH_CHAIN_PROTECTED' };
+        }
         const { runWithTenantContext } = require('../database/tenantContext');
         return runWithTenantContext({ companyId: '', userId: 'system-maintenance', isSuperAdmin: true }, async () => {
             try {

@@ -136,6 +136,13 @@ function registerSystemIpc({
 
     ipcMain.handle('start-postgres-install', async (event) => {
         if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        const ipcUser = await getAuthenticatedIpcUser();
+        const activeServerHandle = getActiveServerHandle();
+        const dbCurrentlyUp = Boolean(activeServerHandle && typeof activeServerHandle.isDbReady === 'function' && activeServerHandle.isDbReady());
+        if (dbCurrentlyUp && !isPrivilegedIpcRole(ipcUser)) {
+            log('[SECURITY] Bloqueado IPC start-postgres-install sin rol privilegiado con BD activa.');
+            return { success: false, error: 'Se requiere sesión de Administrador para instalar o reparar PostgreSQL.' };
+        }
         try {
             const { installPostgresAutomated } = require('../utils/postgresLauncher');
             const res = await installPostgresAutomated({
@@ -169,8 +176,14 @@ function registerSystemIpc({
 
     ipcMain.handle('open-manual-db-setup', async (event, options = {}) => {
         if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        const ipcUser = await getAuthenticatedIpcUser();
+        const activeServerHandle = getActiveServerHandle();
+        const dbCurrentlyUp = Boolean(activeServerHandle && typeof activeServerHandle.isDbReady === 'function' && activeServerHandle.isDbReady());
+        if (dbCurrentlyUp && !isPrivilegedIpcRole(ipcUser)) {
+            log('[SECURITY] Bloqueado IPC open-manual-db-setup sin rol privilegiado con BD activa.');
+            return { success: false, error: 'Se requiere sesión de Administrador para cambiar la configuración del servidor.' };
+        }
         try {
-            const activeServerHandle = getActiveServerHandle();
             const targetPort = getEphemeralSetupPort() || activeServerHandle?.mainPort || (await startEphemeralSetupServer());
             const query = options && options.switchToClient ? '?role=client' : '';
             const mainWindow = getMainWindow();

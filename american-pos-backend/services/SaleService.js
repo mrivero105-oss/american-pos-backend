@@ -1897,25 +1897,28 @@ class SaleService {
         const isSingleCountry = isSingleCurrencyCountry(country);
         const baseCurrency = regionCfg.currencyCode || 'USD';
 
+        const serverBinanceRate = Number(settings.binanceRate || settings.businessInfo?.binanceRate || 0);
+        const serverEuroRate = Number(settings.euroRate || settings.businessInfo?.euroRate || 0);
+
         if (saleData.paymentMethods?.length > 0) {
             return saleData.paymentMethods.map(p => {
                 const pCurr = String(p.currency || '').toUpperCase();
+                const cleanAmount = precision.round(Number(p.amount) || 0, 2);
                 const isBinance = p.method === 'binance_usdt' || pCurr === 'USDT';
                 if (isBinance) {
-                    const amountUsdt = precision.round(Number(p.amount) || 0, 2);
-                    const cryptoRate = Number(p.cryptoRate || exchangeRate || 0);
-                    let convertedAmountBs = Number(p.convertedAmountBs || 0);
-                    if (!convertedAmountBs && cryptoRate > 0) {
-                        convertedAmountBs = precision.round(precision.multiply(amountUsdt, cryptoRate), 2);
-                    }
+                    // ZERO-TRUST: jamás confiar en cryptoRate ni convertedAmount* enviados por el cliente
+                    const cryptoRate = serverBinanceRate > 0 ? serverBinanceRate : (exchangeRate > 0 ? exchangeRate : 0);
+                    const convertedAmountBs = cryptoRate > 0
+                        ? precision.round(precision.multiply(cleanAmount, cryptoRate), 2)
+                        : 0;
                     const convertedAmountUsd = (convertedAmountBs > 0 && exchangeRate > 0 && cryptoRate > 0 && Math.abs(cryptoRate - exchangeRate) > 0.0001)
                         ? precision.round(precision.divide(convertedAmountBs, exchangeRate), 2)
-                        : amountUsdt;
+                        : cleanAmount;
                     return {
                         ...p,
                         method: 'binance_usdt',
                         receiptLabel: p.receiptLabel || 'PAGO ELECTRÓNICO',
-                        amount: amountUsdt,
+                        amount: cleanAmount,
                         currency: 'USDT',
                         cryptoRate: cryptoRate > 0 ? cryptoRate : undefined,
                         convertedAmountBs: convertedAmountBs > 0 ? convertedAmountBs : undefined,
@@ -1923,24 +1926,20 @@ class SaleService {
                     };
                 }
 
-                // Pago en Euros dentro de Venezuela (moneda extranjera convertible vía tasa oficial Euro BCV)
+                // Pago en Euros dentro de Venezuela (moneda extranjera convertible vía tasa oficial Euro BCV del servidor)
                 const isForeignEur = !isSingleCountry && (pCurr === 'EUR' || p.method === 'cash_eur');
                 if (isForeignEur) {
-                    const amountEur = precision.round(Number(p.amount) || 0, 2);
-                    const eurRate = Number(p.eurRate || p.euroRate || settings.euroRate || settings.businessInfo?.euroRate || 0);
-                    let convertedAmountBs = Number(p.convertedAmountBs || 0);
-                    if (!convertedAmountBs && eurRate > 0) {
-                        convertedAmountBs = precision.round(precision.multiply(amountEur, eurRate), 2);
-                    }
-                    let convertedAmountUsd = Number(p.convertedAmountUsd || 0);
-                    if (convertedAmountBs > 0 && exchangeRate > 0) {
-                        convertedAmountUsd = precision.round(precision.divide(convertedAmountBs, exchangeRate), 2);
-                    } else if (!convertedAmountUsd) {
-                        convertedAmountUsd = amountEur;
-                    }
+                    // ZERO-TRUST: recalcular siempre con la tasa oficial Euro del servidor
+                    const eurRate = serverEuroRate > 0 ? serverEuroRate : 0;
+                    const convertedAmountBs = eurRate > 0
+                        ? precision.round(precision.multiply(cleanAmount, eurRate), 2)
+                        : 0;
+                    const convertedAmountUsd = (convertedAmountBs > 0 && exchangeRate > 0)
+                        ? precision.round(precision.divide(convertedAmountBs, exchangeRate), 2)
+                        : cleanAmount;
                     return {
                         ...p,
-                        amount: amountEur,
+                        amount: cleanAmount,
                         currency: 'EUR',
                         eurRate: eurRate > 0 ? eurRate : undefined,
                         convertedAmountBs: convertedAmountBs > 0 ? convertedAmountBs : undefined,
@@ -1948,12 +1947,28 @@ class SaleService {
                     };
                 }
 
-                // En países de moneda única (ej. España EUR, Colombia COP), garantizar moneda nativa del país
-                if (isSingleCountry && !pCurr) {
-                    return { ...p, currency: baseCurrency };
+                // Pago en Bolívares (VES/BS): recalcular siempre convertedAmountUsd en servidor con la tasa oficial
+                if (!isSingleCountry && (pCurr === 'VES' || pCurr === 'BS')) {
+                    const convertedAmountUsd = exchangeRate > 0
+                        ? precision.round(precision.divide(cleanAmount, exchangeRate), 2)
+                        : cleanAmount;
+                    return {
+                        ...p,
+                        amount: cleanAmount,
+                        currency: 'VES',
+                        convertedAmountUsd
+                    };
                 }
 
-                return p;
+                // Descartar cualquier convertedAmountUsd manipulado por el cliente en pagos en moneda base
+                const { convertedAmountUsd: _ignoredClientUsd, convertedAmountBs: _ignoredClientBs, ...safePayment } = p;
+
+                // En países de moneda única (ej. España EUR, Colombia COP), garantizar moneda nativa del país
+                if (isSingleCountry && !pCurr) {
+                    return { ...safePayment, amount: cleanAmount, currency: baseCurrency };
+                }
+
+                return { ...safePayment, amount: cleanAmount };
             });
         }
 

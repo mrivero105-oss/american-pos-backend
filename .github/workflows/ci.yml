@@ -72,6 +72,11 @@ jobs:
             const mobileKb = fs.statSync(path.join(mobileAssets, mobileEntry)).size / 1024;
             console.log('Mobile entry chunk:', mobileEntry, mobileKb.toFixed(2), 'KB');
             if (mobileKb >= 400) throw new Error('Mobile entry chunk exceeded 400 KB limit: ' + mobileKb.toFixed(2));
+            const html = fs.readFileSync(path.resolve('dist/index.html'), 'utf8');
+            if (/vendor-charts-/i.test(html)) {
+              throw new Error('vendor-charts leaked into initial Desktop dist/index.html modulepreload');
+            }
+            console.log('Verified vendor-charts is NOT preloaded in Desktop initial boot.');
           "
 
       - name: Upload built frontend dist artifact
@@ -182,6 +187,8 @@ jobs:
             tests/test_initial_admin_setup.test.mjs \
             tests/test_desktop_audit_remediation.test.mjs \
             tests/test_zero_cost_hardening.test.mjs \
+            tests/test_presentations_and_offline_sales.test.mjs \
+            tests/test_audit_p0_remediation.test.mjs \
             tests/test_hardening_10_of_10.test.mjs \
             tests/test_phase3_modern_stack.test.mjs
 
@@ -220,6 +227,11 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+            const html = fs.readFileSync(path.resolve('dist/index.html'), 'utf8');
+            if (/vendor-charts-/i.test(html)) {
+              throw new Error('vendor-charts leaked into initial Desktop dist/index.html modulepreload');
+            }
+            console.log('Verified vendor-charts is NOT preloaded in Desktop initial boot.');
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Restore built frontend assets (including dist-mobile)
@@ -439,6 +451,7 @@ jobs:
             'compilar_instalador_moderno_win10_11.ps1',
             'american-pos-backend/build_legacy.ps1',
             'american-pos-backend/build_release.ps1',
+            'american-pos-backend/scripts/instalar_postgresql.ps1',
             'build_ultra/sync_and_compile.ps1',
             'build_ultra/compilar_ambos_instaladores.ps1'
           )

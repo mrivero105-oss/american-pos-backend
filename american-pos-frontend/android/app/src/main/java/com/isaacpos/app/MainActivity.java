@@ -130,7 +130,13 @@ public class MainActivity extends BridgeActivity {
             "var active=document.activeElement;" +
             "var tag=active&&active.tagName?active.tagName.toUpperCase():'';" +
             "var inInput=(tag==='INPUT'||tag==='TEXTAREA'||(active&&active.isContentEditable));" +
-            "if(inInput){return;}" +
+            "if(inInput){" +
+            "  try{" +
+            "    active.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));" +
+            "  }catch(_e){}" +
+            "  return;" +
+            "}" +
+            "window.__isaacLastNativeHid={barcode:" + escaped + ",ts:Date.now()};" +
             "window.dispatchEvent(new CustomEvent('isaac-native-hid-barcode',{detail:{barcode:" + escaped + ",source:'native_hid'}}));" +
             "})();";
         webView.post(() -> {

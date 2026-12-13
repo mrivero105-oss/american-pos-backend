@@ -18,7 +18,7 @@ import localDb from '../../db/localDb';
 import { db as primaryDb } from '../../services/db';
 import lanSyncService from '../../services/lanSyncService';
 import syncManager from '../../services/syncManager';
-import syncService from '../../services/syncService';
+import syncService, { getPendingQueuedEntityIds } from '../../services/syncService';
 import cloudAuthAndDataService from '../../services/cloudAuthAndDataService';
 import cloudRateSyncService from '../../services/cloudRateSyncService';
 import mobilePrinterService from '../../services/mobilePrinterService';
@@ -778,14 +778,18 @@ export function useMobileCatalogAndSync({
           const deletedIds = Array.isArray(deltaPayload.deletedIds) ? deltaPayload.deletedIds.map(String) : [];
 
           if (changedProducts.length > 0 || deletedIds.length > 0) {
-            const pendingDeductions = await computePendingDeductions();
-            const adjustedDelta = applyPendingStockAdjustments(changedProducts, pendingDeductions);
+            const [pendingDeductions, pendingQueuedProductIds] = await Promise.all([
+              computePendingDeductions(),
+              getPendingQueuedEntityIds('products')
+            ]);
+            const adjustedDelta = applyPendingStockAdjustments(changedProducts, pendingDeductions)
+              .filter((prod) => prod && prod.id != null && !pendingQueuedProductIds.has(String(prod.id)));
             const catalogMap = new Map();
             for (const p of localItems) {
               if (p && p.id != null) catalogMap.set(String(p.id), p);
             }
             for (const delId of deletedIds) {
-              if (!delId.startsWith('off_prod_')) catalogMap.delete(delId);
+              if (!delId.startsWith('off_prod_') && !pendingQueuedProductIds.has(delId)) catalogMap.delete(delId);
             }
             for (const prod of adjustedDelta) {
               if (prod && prod.id != null) catalogMap.set(String(prod.id), prod);
@@ -800,7 +804,7 @@ export function useMobileCatalogAndSync({
               if (adjustedDelta.length > 0 && typeof primaryDb?.putAll === 'function') {
                 await primaryDb.putAll('products', adjustedDelta);
               }
-              const toDeleteIds = deletedIds.filter((delId) => !delId.startsWith('off_prod_'));
+              const toDeleteIds = deletedIds.filter((delId) => !delId.startsWith('off_prod_') && !pendingQueuedProductIds.has(delId));
               if (toDeleteIds.length > 0) {
                 await Promise.all(toDeleteIds.map((delId) => primaryDb.delete('products', delId)));
               }
@@ -901,14 +905,30 @@ export function useMobileCatalogAndSync({
         if (needsPersistence) {
           let mergedCatalog = adjustedRaw;
           try {
-            const existingOffline = typeof primaryDb?.getOfflinePendingRecords === 'function'
-              ? await primaryDb.getOfflinePendingRecords('products').catch(() => [])
-              : await primaryDb.getAll('products').catch(() => []);
-            const incomingIds = new Set(adjustedRaw.map((p) => String(p.id)).filter(Boolean));
-            const offlineOnly = (existingOffline || []).filter(
-              (p) => p?.id && String(p.id).startsWith('off_prod_') && !incomingIds.has(String(p.id))
+            const pendingQueuedProductIds = await getPendingQueuedEntityIds('products');
+            const existingRecords = pendingQueuedProductIds.size > 0
+              ? await primaryDb.getAll('products').catch(() => [])
+              : (typeof primaryDb?.getOfflinePendingRecords === 'function'
+                  ? await primaryDb.getOfflinePendingRecords('products').catch(() => [])
+                  : await primaryDb.getAll('products').catch(() => []));
+            const existingById = new Map();
+            for (const row of Array.isArray(existingRecords) ? existingRecords : []) {
+              if (row?.id != null) existingById.set(String(row.id), row);
+            }
+            if (pendingQueuedProductIds.size > 0) {
+              mergedCatalog = adjustedRaw.map((remoteRow) => {
+                const pid = String(remoteRow?.id ?? '');
+                if (pid && pendingQueuedProductIds.has(pid) && existingById.has(pid)) {
+                  return existingById.get(pid);
+                }
+                return remoteRow;
+              });
+            }
+            const incomingIds = new Set(mergedCatalog.map((p) => String(p.id)).filter(Boolean));
+            const offlineOnly = Array.from(existingById.values()).filter(
+              (p) => p?.id && (String(p.id).startsWith('off_prod_') || pendingQueuedProductIds.has(String(p.id))) && !incomingIds.has(String(p.id))
             );
-            if (offlineOnly.length > 0) mergedCatalog = [...offlineOnly, ...adjustedRaw];
+            if (offlineOnly.length > 0) mergedCatalog = [...offlineOnly, ...mergedCatalog];
           } catch { /* mantener catálogo remoto */ }
 
           catalogSignatureRef.current = remoteSig;
@@ -1111,16 +1131,19 @@ export function useMobileCatalogAndSync({
     const handleConnect = () => {
       setLanSocketConnected(true);
       setIsOnline(true);
-      scheduleRemoteCatalogRefresh(200);
       loadSettingsRef.current?.();
-      syncOfflineSalesQueueRef.current?.();
+      // Drenar mutaciones offline antes de descargar catálogo para preservar prioridad de cambios locales
+      Promise.resolve(syncOfflineSalesQueueRef.current?.()).finally(() => {
+        scheduleRemoteCatalogRefresh(200);
+      });
     };
     const handleDisconnect = () => setLanSocketConnected(false);
     const handleNetworkOnline = () => {
       setIsOnline(true);
-      scheduleRemoteCatalogRefresh(250);
       loadSettingsRef.current?.();
-      syncOfflineSalesQueueRef.current?.();
+      Promise.resolve(syncOfflineSalesQueueRef.current?.()).finally(() => {
+        scheduleRemoteCatalogRefresh(250);
+      });
     };
     const handleNetworkOffline = () => {
       setIsOnline(false);

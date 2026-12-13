@@ -87,19 +87,21 @@ final class PlayStoreUpdateBridge {
         }
     }
 
+    private static volatile boolean pendingDownloadedUpdate = false;
+
     private static synchronized void registerFlexibleListener(AppUpdateManager manager) {
         if (activeListener != null) {
             try { manager.unregisterListener(activeListener); } catch (Exception ignored) {}
         }
         activeListener = state -> {
             if (state != null && state.installStatus() == InstallStatus.DOWNLOADED) {
+                // Jamás invocar completeUpdate() en caliente durante un cobro activo;
+                // marcar pendiente para aplicarlo limpiamente al reanudar / reiniciar la app.
+                pendingDownloadedUpdate = true;
                 try {
                     manager.unregisterListener(activeListener);
                 } catch (Exception ignored) {}
                 activeListener = null;
-                try {
-                    manager.completeUpdate();
-                } catch (Exception ignored) {}
             }
         };
         try {
@@ -114,7 +116,8 @@ final class PlayStoreUpdateBridge {
                 ? activeManager
                 : AppUpdateManagerFactory.create(activity.getApplicationContext());
             manager.getAppUpdateInfo().addOnSuccessListener((AppUpdateInfo info) -> {
-                if (info.installStatus() == InstallStatus.DOWNLOADED) {
+                if (info.installStatus() == InstallStatus.DOWNLOADED && pendingDownloadedUpdate) {
+                    pendingDownloadedUpdate = false;
                     try { manager.completeUpdate(); } catch (Exception ignored) {}
                     return;
                 }

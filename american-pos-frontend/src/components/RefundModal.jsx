@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { X, CheckCircle2, RotateCcw, AlertTriangle } from 'lucide-react';
 import api from '../services/api';
 import toast from 'react-hot-toast';
@@ -10,11 +10,14 @@ export default function RefundModal({ isOpen, onClose, sale, onRefundSuccess, in
     const [reason, setReason] = useState('');
     const [processing, setProcessing] = useState(false);
     const [isPinModalOpen, setIsPinModalOpen] = useState(false);
+    const idempotencyKeyRef = useRef(null);
 
     useEffect(() => {
-        if (sale && sale.SaleItems) {
-            setRefundItems(sale.SaleItems.map(item => ({
+        if (sale && Array.isArray(sale.SaleItems)) {
+            idempotencyKeyRef.current = null;
+            setRefundItems(sale.SaleItems.map((item, idx) => ({
                 ...item,
+                lineKey: item.id ? `line_${item.id}` : `line_${item.productId || 'item'}_${idx}`,
                 returnQuantity: 0
             })));
         }
@@ -22,19 +25,21 @@ export default function RefundModal({ isOpen, onClose, sale, onRefundSuccess, in
 
     if (!isOpen || !sale) return null;
 
-    const handleQuantityChange = (productId, val) => {
-        const item = refundItems.find(i => i.productId === productId);
+    const handleQuantityChange = (lineKey, val) => {
+        const item = refundItems.find(i => i.lineKey === lineKey);
+        if (!item) return;
         let qty = parseFloat(val) || 0;
-        if (qty > item.quantity) qty = item.quantity;
+        if (qty > Number(item.quantity)) qty = Number(item.quantity);
         if (qty < 0) qty = 0;
 
+        idempotencyKeyRef.current = null;
         setRefundItems(prev => prev.map(i =>
-            i.productId === productId ? { ...i, returnQuantity: qty } : i
+            i.lineKey === lineKey ? { ...i, returnQuantity: qty } : i
         ));
     };
 
-    const totalRefund = refundItems.reduce((sum, item) => sum + (item.price * item.returnQuantity), 0);
-    const hasItemsToReturn = refundItems.some(item => item.returnQuantity > 0);
+    const totalRefund = refundItems.reduce((sum, item) => sum + (Number(item.price) * Number(item.returnQuantity)), 0);
+    const hasItemsToReturn = refundItems.some(item => Number(item.returnQuantity) > 0);
 
     const handleSubmit = () => {
         if (!hasItemsToReturn) {
@@ -50,33 +55,50 @@ export default function RefundModal({ isOpen, onClose, sale, onRefundSuccess, in
     };
 
     const processRefund = async (approvalId) => {
-
+        if (processing) return;
         try {
             setProcessing(true);
             const itemsToRefund = refundItems
-                .filter(item => item.returnQuantity > 0)
+                .filter(item => Number(item.returnQuantity) > 0)
                 .map(item => ({
+                    ...(item.id ? { saleItemId: item.id } : {}),
                     productId: item.productId,
                     name: item.name,
-                    price: item.price,
-                    quantity: item.returnQuantity
+                    price: Number(item.price) || 0,
+                    quantity: Number(item.returnQuantity),
+                    factorConversion: Number(item.factorConversion || item.unitsMultiplier || 1) || 1,
+                    ...(item.isBulk ? { isBulk: true, unitsPerBulk: Number(item.unitsPerBulk) || 1 } : {}),
+                    ...(item.isMidBulk ? { isMidBulk: true, unitsPerMidBulk: Number(item.unitsPerMidBulk) || 1 } : {})
                 }));
+
+            if (!idempotencyKeyRef.current) {
+                const rand = Math.random().toString(36).slice(2, 8);
+                idempotencyKeyRef.current = `refund_desk_${String(sale.id).replace(/[^a-zA-Z0-9_-]/g, '')}_${Date.now()}_${rand}`;
+            }
+
+            const structuredPayments = Array.isArray(sale.paymentMethods) && sale.paymentMethods.length > 0
+                ? sale.paymentMethods
+                : (sale.paymentMethod || 'cash_usd');
 
             const payload = {
                 saleId: sale.id,
                 reason: reason || 'Devolución de cliente',
                 items: itemsToRefund,
                 method: sale.paymentMethod,
+                paymentMethods: structuredPayments,
                 supervisorApprovalId: approvalId
             };
 
-            await api.post('/refunds', payload);
+            await api.post('/refunds', payload, {
+                headers: { 'Idempotency-Key': idempotencyKeyRef.current }
+            });
+            idempotencyKeyRef.current = null;
             toast.success('Devolución procesada exitosamente');
             onRefundSuccess();
             onClose();
         } catch (error) {
             console.error('Refund error:', error);
-            toast.error(error.response?.data?.error || 'Error al procesar la devolución');
+            toast.error(error.response?.data?.message || error.response?.data?.error || 'Error al procesar la devolución');
         } finally {
             setProcessing(false);
         }
@@ -138,7 +160,7 @@ export default function RefundModal({ isOpen, onClose, sale, onRefundSuccess, in
                                             </thead>
                                             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                                                 {refundItems.map((item) => (
-                                                    <tr key={item.productId} className={`transition-colors ${item.returnQuantity > 0 ? 'bg-red-50/50 dark:bg-red-950/20' : ''}`}>
+                                                    <tr key={item.lineKey} className={`transition-colors ${item.returnQuantity > 0 ? 'bg-red-50/50 dark:bg-red-950/20' : ''}`}>
                                                         <td className="py-3 px-4">
                                                             <div className="font-semibold text-slate-900 dark:text-white leading-snug">{item.name}</div>
                                                             <div className="text-[11px] font-mono text-slate-400">${Number(item.price).toFixed(2)}</div>
@@ -157,7 +179,7 @@ export default function RefundModal({ isOpen, onClose, sale, onRefundSuccess, in
                                                                     min="0"
                                                                     step="any"
                                                                     value={item.returnQuantity}
-                                                                    onChange={(e) => handleQuantityChange(item.productId, e.target.value)}
+                                                                    onChange={(e) => handleQuantityChange(item.lineKey, e.target.value)}
                                                                     className="w-16 px-2 py-1 text-center bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md focus:ring-1 focus:ring-red-500 outline-none font-bold text-xs text-slate-800 dark:text-white transition-colors"
                                                                 />
                                                             </div>

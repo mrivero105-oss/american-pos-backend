@@ -180,8 +180,19 @@ test('4D. AutoMaintenanceService lee rowCount desde metadata de sequelize.query 
         assert.equal(archiveRes.archivedItems, 19);
         assert.equal(deleteExecuted, true, 'Debe ejecutar DELETE FROM "Sales" cuando metadata.rowCount > 0');
 
-        const purgeRes = await AutoMaintenanceService.purgeAuditLogs(90);
-        assert.equal(purgeRes.purgedLogs, 12);
+        const protectedPurge = await AutoMaintenanceService.purgeAuditLogs(90);
+        assert.equal(protectedPurge.purgedLogs, 0);
+        assert.equal(protectedPurge.status, 'SKIPPED_HASH_CHAIN_PROTECTED');
+
+        const prevDestructiveFlag = process.env.ALLOW_DESTRUCTIVE_AUDIT_PURGE;
+        process.env.ALLOW_DESTRUCTIVE_AUDIT_PURGE = 'true';
+        try {
+            const purgeRes = await AutoMaintenanceService.purgeAuditLogs(90);
+            assert.equal(purgeRes.purgedLogs, 12);
+        } finally {
+            if (prevDestructiveFlag === undefined) delete process.env.ALLOW_DESTRUCTIVE_AUDIT_PURGE;
+            else process.env.ALLOW_DESTRUCTIVE_AUDIT_PURGE = prevDestructiveFlag;
+        }
     } finally {
         sequelize.transaction = origTransaction;
         sequelize.query = origQuery;

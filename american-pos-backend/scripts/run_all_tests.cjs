@@ -110,6 +110,20 @@ const steps = [
     cmd: 'node',
     args: ['--test', '--test-concurrency=1', 'tests/test_mobile_audit_remediation.test.mjs'],
   },
+  {
+    name: '[BE] Desktop & Zero-Cost Hardening, Initial Admin, Presentations/Offline Sales & Audit P0',
+    cwd: backendDir,
+    cmd: 'node',
+    args: [
+      '--test',
+      '--test-concurrency=1',
+      'tests/test_initial_admin_setup.test.mjs',
+      'tests/test_desktop_audit_remediation.test.mjs',
+      'tests/test_zero_cost_hardening.test.mjs',
+      'tests/test_presentations_and_offline_sales.test.mjs',
+      'tests/test_audit_p0_remediation.test.mjs',
+    ],
+  },
 ];
 
 if (!skipSlowE2E) {

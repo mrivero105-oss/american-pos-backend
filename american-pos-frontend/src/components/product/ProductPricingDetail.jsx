@@ -793,6 +793,7 @@ export default function ProductPricingDetail({
                                             <div className="relative">
                                                 <input
                                                     type="text"
+                                                    data-barcode-input="true"
                                                     placeholder="Opcional..."
                                                     value={pres.barcode || ''}
                                                     onChange={(e) => handleUpdatePresentation(index, 'barcode', e.target.value)}

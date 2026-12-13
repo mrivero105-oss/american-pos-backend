@@ -141,20 +141,81 @@ function registerUpdaterIpc({
             log('[SECURITY] Bloqueado IPC download-update sin rol privilegiado.');
             return { success: false, error: 'Se requiere sesión de Administrador para descargar actualizaciones.' };
         }
+        const { parseDesktopYmlMetadata, verifyDesktopUpdateSignature } = require('../utils/desktopUpdateVerifier');
+        const axios = require('axios');
+        const OFFICIAL_RELEASE_ORIGIN = 'https://github.com';
+        const OFFICIAL_RELEASE_PATH_PREFIX = '/mrivero105-oss/american-pos-backend/releases/download/';
+        const channelYml = (/^22\./.test(String(process.versions?.electron || ''))) ? 'legacy.yml' : 'modern.yml';
+
+        const fetchVerifiedManifestMeta = async (targetUrl = null) => {
+            let meta = { version: null, fileName: null, sha512: null, rsaSignature: null, rsaKeyId: null };
+            const ymlCandidates = [channelYml, 'latest.yml'];
+            if (targetUrl) {
+                const parsedUrl = new URL(targetUrl);
+                const fileName = path.basename(parsedUrl.pathname);
+                const releaseDir = parsedUrl.pathname.substring(0, parsedUrl.pathname.lastIndexOf('/'));
+                for (const ymlName of ymlCandidates) {
+                    try {
+                        const ymlRes = await axios.get(`${parsedUrl.origin}${releaseDir}/${ymlName}`, {
+                            timeout: 6000,
+                            headers: { 'User-Agent': 'IsaacPOS-Updater-Service/2.0' }
+                        });
+                        const candidate = parseDesktopYmlMetadata(ymlRes?.data || '', fileName);
+                        if (candidate.sha512) {
+                            meta = candidate;
+                            break;
+                        }
+                    } catch (_e) {}
+                }
+            } else {
+                for (const ymlName of ymlCandidates) {
+                    try {
+                        const ymlRes = await axios.get(`https://github.com/mrivero105-oss/american-pos-backend/releases/latest/download/${ymlName}`, {
+                            timeout: 6000,
+                            headers: { 'User-Agent': 'IsaacPOS-Updater-Service/2.0' }
+                        });
+                        if (ymlRes?.data) {
+                            meta = parseDesktopYmlMetadata(ymlRes.data);
+                            if (meta.sha512) break;
+                        }
+                    } catch (_e) {}
+                }
+            }
+            return meta;
+        };
+
+        // Pre-validación criptográfica RSA-2048 fail-closed ANTES de invocar electron-updater
+        let preCheckedMeta = null;
+        let preCheckedRsa = { present: false, valid: false, reason: 'Manifiesto de actualización no disponible' };
+        try {
+            const safePreUrl = (downloadUrl && typeof downloadUrl === 'string' && downloadUrl.startsWith(`${OFFICIAL_RELEASE_ORIGIN}${OFFICIAL_RELEASE_PATH_PREFIX}`) && !downloadUrl.includes('..'))
+                ? downloadUrl.trim()
+                : null;
+            preCheckedMeta = await fetchVerifiedManifestMeta(safePreUrl);
+            preCheckedRsa = verifyDesktopUpdateSignature(preCheckedMeta);
+        } catch (preErr) {
+            log(`[SECURITY] Error consultando manifiesto RSA-2048 previo a descarga: ${preErr.message}`);
+        }
+
+        if (!preCheckedRsa.present || !preCheckedRsa.valid) {
+            log(`[SECURITY] Blocked download-update (fail-closed RSA-2048): ${preCheckedRsa.reason || 'Firma RSA-2048 ausente en manifiesto oficial'}`);
+            return {
+                success: false,
+                error: `Actualización bloqueada por seguridad: ${preCheckedRsa.reason || 'El manifiesto oficial carece de firma RSA-2048 válida.'}`
+            };
+        }
+
         const updater = getAutoUpdater();
         if (updater) {
             try {
                 await updater.downloadUpdate();
-                return { success: true };
+                return { success: true, rsaVerified: true };
             } catch (e) {
                 log(`electronUpdaterInstance error: ${e.message}`);
             }
         }
         try {
-            const axios = require('axios');
             let url = downloadUrl;
-            const OFFICIAL_RELEASE_ORIGIN = 'https://github.com';
-            const OFFICIAL_RELEASE_PATH_PREFIX = '/mrivero105-oss/american-pos-backend/releases/download/';
             if (url && typeof url === 'string') {
                 try {
                     const parsed = new URL(url.trim());
@@ -177,58 +238,21 @@ function registerUpdaterIpc({
                 }
             }
 
-            const { parseDesktopYmlMetadata, verifyDesktopUpdateSignature } = require('../utils/desktopUpdateVerifier');
-
-            let ymlText = null;
-            let expectedSha512 = null;
-            let updateMeta = { version: null, fileName: null, sha512: null, rsaSignature: null, rsaKeyId: null };
-            const channelYml = (/^22\./.test(String(process.versions?.electron || ''))) ? 'legacy.yml' : 'modern.yml';
+            let updateMeta = preCheckedMeta || { version: null, fileName: null, sha512: null, rsaSignature: null, rsaKeyId: null };
+            let expectedSha512 = updateMeta.sha512;
             if (!url || typeof url !== 'string') {
-                let res = null;
-                for (const ymlName of [channelYml, 'latest.yml']) {
-                    try {
-                        res = await axios.get(`https://github.com/mrivero105-oss/american-pos-backend/releases/latest/download/${ymlName}`, {
-                            timeout: 6000,
-                            headers: { 'User-Agent': 'IsaacPOS-Updater-Service/2.0' }
-                        });
-                        if (res?.data) break;
-                    } catch (_e) {}
-                }
-                ymlText = res?.data || '';
-                updateMeta = parseDesktopYmlMetadata(ymlText);
-                expectedSha512 = updateMeta.sha512;
                 if (updateMeta.version && updateMeta.fileName) {
                     url = `https://github.com/mrivero105-oss/american-pos-backend/releases/download/v${updateMeta.version}/${updateMeta.fileName}`;
                 }
-            } else {
-                try {
-                    const parsedUrl = new URL(url);
-                    const fileName = path.basename(parsedUrl.pathname);
-                    const releaseDir = parsedUrl.pathname.substring(0, parsedUrl.pathname.lastIndexOf('/'));
-                    for (const ymlName of [channelYml, 'latest.yml']) {
-                        try {
-                            const ymlRes = await axios.get(`${parsedUrl.origin}${releaseDir}/${ymlName}`, {
-                                timeout: 6000,
-                                headers: { 'User-Agent': 'IsaacPOS-Updater-Service/2.0' }
-                            });
-                            ymlText = ymlRes?.data || '';
-                            const candidateMeta = parseDesktopYmlMetadata(ymlText, fileName);
-                            if (candidateMeta.sha512) {
-                                updateMeta = candidateMeta;
-                                expectedSha512 = candidateMeta.sha512;
-                                break;
-                            }
-                        } catch (_e) {}
-                    }
-                } catch (ymlErr) {
-                    log(`[SECURITY] No se pudo obtener yml para verificar SHA-512 de ${url}: ${ymlErr.message}`);
-                }
+            } else if (!expectedSha512) {
+                updateMeta = await fetchVerifiedManifestMeta(url);
+                expectedSha512 = updateMeta.sha512;
             }
 
             const rsaCheck = verifyDesktopUpdateSignature(updateMeta);
-            if (rsaCheck.present && !rsaCheck.valid) {
-                log(`[SECURITY] Blocked download-update due to INVALID RSA-2048 manifest signature: ${rsaCheck.reason}`);
-                return { success: false, error: `Actualización bloqueada: ${rsaCheck.reason}` };
+            if (!rsaCheck.present || !rsaCheck.valid) {
+                log(`[SECURITY] Blocked fallback download-update due to missing/invalid RSA-2048 signature: ${rsaCheck.reason}`);
+                return { success: false, error: `Actualización bloqueada: ${rsaCheck.reason || 'Firma RSA-2048 ausente o inválida.'}` };
             }
 
             if (url) {
@@ -281,10 +305,8 @@ function registerUpdaterIpc({
                     return { success: true, rsaVerified: Boolean(rsaCheck.present && rsaCheck.valid) };
                 } catch (dlErr) {
                     try { if (fs.existsSync(exePath)) fs.unlinkSync(exePath); } catch (_) {}
-                    log(`Error descargando fallback en segundo plano: ${dlErr.message}`);
-                    log('Abriendo fallback en navegador externo...');
-                    await shell.openExternal(url);
-                    return { success: true, fallbackWeb: true };
+                    log(`Error descargando actualización verificada: ${dlErr.message}`);
+                    return { success: false, error: `Error descargando actualización verificada: ${dlErr.message}` };
                 }
             }
         } catch (err) {

@@ -990,7 +990,7 @@ export function useMobileCheckoutFlow({
       notes: cleanRef ? `Ref: ${cleanRef}` : (effectiveDocType === 'nota_entrega' ? 'Nota de Entrega' : 'Venta Terminal Móvil')
     };
 
-    const deductLocalInventory = async () => {
+    const buildInventoryDeductionMap = () => {
       const deductedByCleanId = new Map();
       for (let i = 0; i < safeCart.length; i++) {
         const c = safeCart[i];
@@ -1000,33 +1000,56 @@ export function useMobileCheckoutFlow({
         const units = Number(c.quantity) * mult;
         deductedByCleanId.set(cleanId, (deductedByCleanId.get(cleanId) || 0) + units);
       }
+      return deductedByCleanId;
+    };
 
-      if (deductedByCleanId.size > 0) {
-        setProducts(prev => prev.map(p => {
-          const totalUnitsToDeduct = deductedByCleanId.get(String(p.id));
-          if (!totalUnitsToDeduct) return p;
-          const currentStock = Number(p.stockQuantity ?? p.stock ?? 0);
-          const nextStock = Math.max(0, currentStock - totalUnitsToDeduct);
-          return { ...p, stockQuantity: nextStock, stock: nextStock };
-        }));
-      }
+    const applyReactInventoryDeduction = (deductedByCleanId) => {
+      if (deductedByCleanId.size === 0) return;
+      setProducts(prev => prev.map(p => {
+        const totalUnitsToDeduct = deductedByCleanId.get(String(p.id));
+        if (!totalUnitsToDeduct) return p;
+        const currentStock = Number(p.stockQuantity ?? p.stock ?? 0);
+        const nextStock = Math.max(0, currentStock - totalUnitsToDeduct);
+        return { ...p, stockQuantity: nextStock, stock: nextStock };
+      }));
+    };
 
-      try {
-        if (localDb && localDb.products && deductedByCleanId.size > 0) {
-          await localDb.transaction('rw', localDb.products, async () => {
-            for (const [cleanId, totalUnitsToDeduct] of deductedByCleanId.entries()) {
-              // Priorizar lectura fresca de BD antes que snapshot React para evitar sobrescribir ventas consecutivas
-              const currentProd = (await localDb.products.get(cleanId)) || productsMap.get(cleanId);
-              if (currentProd) {
-                const currentStock = Number(currentProd.stockQuantity ?? currentProd.stock ?? 0);
-                const newStock = Math.max(0, currentStock - totalUnitsToDeduct);
-                await localDb.products.update(cleanId, { stockQuantity: newStock, stock: newStock });
-              }
-            }
+    const buildAtomicProductUpdateOps = async (deductedByCleanId) => {
+      const ops = [];
+      for (const [cleanId, totalUnitsToDeduct] of deductedByCleanId.entries()) {
+        const currentProd = (await primaryDb.getById('products', cleanId).catch(() => null)) || productsMap.get(cleanId);
+        if (currentProd) {
+          const currentStock = Number(currentProd.stockQuantity ?? currentProd.stock ?? 0);
+          const newStock = Math.max(0, currentStock - totalUnitsToDeduct);
+          ops.push({
+            op: 'put',
+            storeName: 'products',
+            item: { ...currentProd, stockQuantity: newStock, stock: newStock }
           });
         }
+      }
+      return ops;
+    };
+
+    const deductLocalInventory = async () => {
+      const deductedByCleanId = buildInventoryDeductionMap();
+      applyReactInventoryDeduction(deductedByCleanId);
+
+      try {
+        if (deductedByCleanId.size > 0) {
+          const productOps = await buildAtomicProductUpdateOps(deductedByCleanId);
+          if (productOps.length > 0 && typeof primaryDb.runNativeBatchTransaction === 'function') {
+            await primaryDb.runNativeBatchTransaction(productOps);
+          } else if (localDb && localDb.products) {
+            await localDb.transaction('rw', localDb.products, async () => {
+              for (const op of productOps) {
+                await localDb.products.put(op.item);
+              }
+            });
+          }
+        }
       } catch (caughtErr) {
-        console.warn('[useMobileCheckoutFlow] Error en deducción atómica IndexedDB:', caughtErr?.message || caughtErr);
+        console.warn('[useMobileCheckoutFlow] Error en deducción atómica IndexedDB/SQLite:', caughtErr?.message || caughtErr);
       }
     };
 
@@ -1151,15 +1174,29 @@ export function useMobileCheckoutFlow({
         created_at: nowOfflineIso
       };
 
+      // Persistencia ACID real en 1 sola transacción (sales + deducción de inventario en SQLite WAL)
+      const deductedByCleanId = buildInventoryDeductionMap();
       try {
-        await primaryDb.put('sales', offlineSaleRecord);
+        const productOps = await buildAtomicProductUpdateOps(deductedByCleanId);
+        const atomicOps = [
+          { op: 'put', storeName: 'sales', item: offlineSaleRecord },
+          ...productOps
+        ];
+        if (typeof primaryDb.runNativeBatchTransaction === 'function') {
+          await primaryDb.runNativeBatchTransaction(atomicOps);
+        } else {
+          await primaryDb.put('sales', offlineSaleRecord);
+          for (const op of productOps) {
+            await primaryDb.put('products', op.item);
+          }
+        }
       } catch (storeErr) {
         console.error('[useMobileCheckoutFlow] Error crítico guardando venta offline:', storeErr);
         showToast('❌ Error guardando venta en almacenamiento local. No se vació el carrito.');
         return;
       }
 
-      await deductLocalInventory();
+      applyReactInventoryDeduction(deductedByCleanId);
 
       setSalesHistory(prev => [offlineSaleRecord, ...prev]);
       setPendingSalesCount(prev => prev + 1);
@@ -1183,10 +1220,18 @@ export function useMobileCheckoutFlow({
         typeof navigator !== 'undefined' && navigator.onLine !== false && cloudAuthAndDataService.hasActiveCloudSession()
       );
       if (hasCloudSession) {
-        // Respaldar inmediatamente en cloud_ventas_moviles para descarga automática en la PC al encenderse
-        cloudAuthAndDataService.pushMobileSaleToCloud(offlineSaleRecord, user).then((cloudPush) => {
+        // Respaldar inmediatamente en cloud_ventas_moviles sin revivir status si syncManager ya la sincronizó por LAN
+        cloudAuthAndDataService.pushMobileSaleToCloud(offlineSaleRecord, user).then(async (cloudPush) => {
           if (cloudPush?.ok) {
-            primaryDb.put('sales', { ...offlineSaleRecord, cloudBackedUp: true, cloudBackedUpAt: new Date().toISOString() }).catch(() => {});
+            const latestSale = (typeof primaryDb.getById === 'function'
+              ? await primaryDb.getById('sales', offlineSaleRecord.id).catch(() => null)
+              : null);
+            if (!latestSale) return;
+            await primaryDb.put('sales', {
+              ...latestSale,
+              cloudBackedUp: true,
+              cloudBackedUpAt: new Date().toISOString()
+            }).catch(() => {});
           }
         }).catch(() => {});
         showToast(`☁️ Venta #${offlineInvoiceNum} guardada offline y respaldada en la nube 4G.`);

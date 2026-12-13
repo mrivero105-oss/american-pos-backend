@@ -52,7 +52,6 @@ const ProductPresentation = sequelize.define('ProductPresentation', {
     barcode: { 
         type: DataTypes.STRING, 
         allowNull: true,
-        unique: true,
         set(val) {
             const clean = typeof val === 'string' ? val.trim() : null;
             this.setDataValue('barcode', clean ? clean : null);
@@ -83,7 +82,8 @@ const ProductPresentation = sequelize.define('ProductPresentation', {
         },
         {
             unique: true,
-            fields: ['barcode'],
+            name: 'idx_presentaciones_company_barcode_unique',
+            fields: ['companyId', 'barcode'],
             where: {
                 barcode: { [require('sequelize').Op.ne]: null }
             }

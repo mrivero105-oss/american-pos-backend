@@ -54,6 +54,11 @@ class OnlineLicenseService {
     }
 
     getGatewayUrl(explicitUrl = null) {
+        // PRIORIDAD ABSOLUTA DEL PROVEEDOR: LOCKED_LICENSE_GATEWAY_URL jamás puede ser evadida por cloud_license_config.json local
+        const lockedFromEnv = process.env.LOCKED_LICENSE_GATEWAY_URL;
+        if (lockedFromEnv && String(lockedFromEnv).trim()) {
+            return String(lockedFromEnv).trim().replace(/\/+$/, '');
+        }
         if (explicitUrl && typeof explicitUrl === 'string' && explicitUrl.trim()) {
             return explicitUrl.trim().replace(/\/+$/, '');
         }
@@ -66,11 +71,32 @@ class OnlineLicenseService {
                 }
             }
         } catch (_) {}
-        const fromEnv = process.env.LOCKED_LICENSE_GATEWAY_URL || process.env.LICENSE_GATEWAY_URL || SecretVault.getSecret('LICENSE_GATEWAY_URL') || '';
+        const fromEnv = process.env.LICENSE_GATEWAY_URL || SecretVault.getSecret('LICENSE_GATEWAY_URL') || '';
         if (fromEnv && fromEnv.trim()) {
             return fromEnv.trim().replace(/\/+$/, '');
         }
         return '';
+    }
+
+    _recordOfflineClockWatermark(licenseRecord, nowMs) {
+        try {
+            if (!licenseRecord || typeof licenseRecord.update !== 'function') return;
+            const meta = (licenseRecord.meta && typeof licenseRecord.meta === 'object') ? licenseRecord.meta : {};
+            const prevWatermark = Number(meta.onlineSync?.maxObservedLocalMs || 0);
+            // Avanzar marca monotónica en BD al menos cada 5 minutos de reloj local (impide congelar/atrasar reloj offline)
+            const WATERMARK_STEP_MS = 5 * 60 * 1000;
+            if (nowMs > prevWatermark + WATERMARK_STEP_MS) {
+                const nextMeta = {
+                    ...meta,
+                    onlineSync: {
+                        ...(meta.onlineSync || {}),
+                        maxObservedLocalMs: nowMs
+                    }
+                };
+                licenseRecord.meta = nextMeta;
+                licenseRecord.update({ meta: nextMeta }).catch(() => {});
+            }
+        } catch (_) {}
     }
 
     saveGatewayUrl(gatewayUrl) {
@@ -199,6 +225,17 @@ class OnlineLicenseService {
                 };
             }
 
+            if (meta.onlineSync?.maxObservedLocalMs && (now + CLOCK_SKEW_TOLERANCE_MS < Number(meta.onlineSync.maxObservedLocalMs))) {
+                return {
+                    allowed: false,
+                    code: 'licencia_verificacion_requerida',
+                    graceExpired: true,
+                    clockSkew: true,
+                    reason: 'Se detectó retroceso en la fecha del sistema respecto al último uso registrado. Conecta el equipo a internet para validar tu licencia.',
+                    lease
+                };
+            }
+
             if (lease.graceUntil && now > lease.graceUntil) {
                 return {
                     allowed: false,
@@ -209,6 +246,10 @@ class OnlineLicenseService {
                     graceDays: lease.graceDays,
                     lease
                 };
+            }
+
+            if (options.nowMs === undefined) {
+                this._recordOfflineClockWatermark(licenseRecord, now);
             }
 
             return {
@@ -255,6 +296,10 @@ class OnlineLicenseService {
                 graceUntil: new Date(initialGraceUntil).toISOString(),
                 reason: `Han transcurrido más de ${defaultGraceDays} días sin completar la primera verificación en línea. Conecta el equipo a internet.`
             };
+        }
+
+        if (options.nowMs === undefined) {
+            this._recordOfflineClockWatermark(licenseRecord, now);
         }
 
         return {

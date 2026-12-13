@@ -9,6 +9,7 @@ const cache = require('../utils/cacheService');
 const { isSingleCurrencyCountry, buildPublicRegionMetadata } = require('../constants/regionPresets');
 const { isPrivateLanClient } = require('../utils/networkContext');
 const { verifyToken } = require('../middleware/auth');
+const { runWithTenantContext } = require('../database/tenantContext');
 
 const requireLanOrAuthForPublicCatalog = (req, res, next) => {
     if (isPrivateLanClient(req) || process.env.ALLOW_PUBLIC_EXTERNAL_CATALOG === 'true') {
@@ -231,11 +232,15 @@ router.get('/display/feed', requireLanOrAuthForPublicCatalog, async (req, res) =
 
 /**
  * GET /:companyId
- * Catálogo web público (sin autenticación)
+ * Catálogo web de solo lectura (LAN libre; tráfico externo requiere JWT salvo opt-in ALLOW_PUBLIC_EXTERNAL_CATALOG=true)
+ * Siempre ejecuta bajo contexto RLS del tenant solicitado (jamás como superusuario).
  */
-router.get('/:companyId', async (req, res) => {
+router.get('/:companyId', requireLanOrAuthForPublicCatalog, async (req, res) => {
     try {
-        const { companyId } = req.params;
+        const companyId = String(req.params.companyId || '').trim();
+        if (!companyId || companyId.length > 64) {
+            return res.status(400).json({ error: 'Identificador de comercio inválido' });
+        }
         
         // Configuración de la empresa
         const allSettings = readJson(SETTINGS_FILE);
@@ -245,18 +250,21 @@ router.get('/:companyId', async (req, res) => {
             return res.status(404).json({ error: 'Comercio no encontrado' });
         }
 
-        const products = await Product.findAll({
-            where: {
-                companyId: companyId,
-                status: 'active'
-            },
-            attributes: ['id', 'name', 'price', 'category', 'stockQuantity', 'imageUri'],
-            order: [
-                ['category', 'ASC'],
-                ['name', 'ASC']
-            ],
-            raw: true
-        });
+        const products = await runWithTenantContext(
+            { companyId, userId: 'public-catalog', isSuperAdmin: false },
+            () => Product.findAll({
+                where: {
+                    companyId: companyId,
+                    status: 'active'
+                },
+                attributes: ['id', 'name', 'price', 'category', 'stockQuantity', 'imageUri'],
+                order: [
+                    ['category', 'ASC'],
+                    ['name', 'ASC']
+                ],
+                raw: true
+            })
+        );
 
         // Limpiar información sensible y filtrar sin stock si está configurado así
         const publicProducts = products

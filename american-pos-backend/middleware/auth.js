@@ -440,14 +440,14 @@ const verifyToken = async (req, res, next) => {
             } catch (e) { /* ignore invalid tokens on public routes */ }
         }
 
-        // If no token, use the explicit header
-        if (!req.user && companyIdHeader) {
+        // If no token, use the explicit header (salvo en POST /settings/business inicial, donde jamás se acepta X-Company-Id arbitrario)
+        if (!req.user && companyIdHeader && !isInitialBusinessSetupPost) {
             req.user = { companyId: companyIdHeader, role: 'anonymous_sync', isPublicContext: true };
         }
 
         // Final fallback to company '2' to avoid crashes and preserve store context
         if (!req.user) {
-            req.user = { companyId: companyIdHeader || '2', role: 'public_guest', isPublicContext: true };
+            req.user = { companyId: isInitialBusinessSetupPost ? '2' : (companyIdHeader || '2'), role: 'public_guest', isPublicContext: true };
         }
 
         return wrapTenantNext(req, next);

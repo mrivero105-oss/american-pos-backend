@@ -512,21 +512,14 @@ function Update-UiStatus {
 Update-UiStatus -Progress 5 -Message "Verificando componentes instalados en el sistema..."
 
 # Directorios de búsqueda de instaladores
+# Solo confiar en directorios propios de la aplicación (jamás Downloads ni %TEMP% del usuario bajo elevación UAC)
 $searchDirs = @()
 if ($SourceDir -and (Test-Path $SourceDir)) { $searchDirs += $SourceDir }
 $searchDirs += @(
     $PSScriptRoot,
     (Join-Path $PSScriptRoot "prerequisites"),
     (Split-Path $PSScriptRoot -Parent),
-    (Join-Path (Split-Path $PSScriptRoot -Parent) "prerequisites"),
-    "C:\Users\WDAGUtilityAccount\Desktop\IsaacPOS_Setup",
-    "C:\Users\WDAGUtilityAccount\Desktop\IsaacPOS_Setup\prerequisites",
-    "C:\Users\WDAGUtilityAccount\Desktop\dist_installers",
-    "C:\Users\WDAGUtilityAccount\Desktop",
-    "$env:USERPROFILE\Desktop",
-    "$env:USERPROFILE\Desktop\prerequisites",
-    "$env:USERPROFILE\Downloads",
-    "$env:TEMP"
+    (Join-Path (Split-Path $PSScriptRoot -Parent) "prerequisites")
 )
 
 # ------------------------------------------------------------------------------
@@ -735,22 +728,31 @@ if ($null -eq $installedPg) {
         $candidateZipUrls = New-Object System.Collections.Generic.List[string]
         $candidateZipUrls.Add("https://get.enterprisedb.com/postgresql/postgresql-16.15-3-windows-x64-binaries.zip")
 
-        $zipPath = Join-Path $env:TEMP "postgresql-16-windows-x64-binaries.zip"
+        # Directorio de staging seguro bajo ProgramData (evita secuestro TOCTOU en %TEMP% de usuario sin privilegios)
+        $safeStagingDir = Join-Path $env:ProgramData "IsaacPOS\pg_staging"
+        if (!(Test-Path $safeStagingDir)) {
+            [void][System.IO.Directory]::CreateDirectory($safeStagingDir)
+        }
+        $zipPath = Join-Path $safeStagingDir "postgresql-16.15-3-windows-x64-binaries.zip"
         $downloadedZipTemp = $zipPath
         $downloadSuccess = $false
         $expectedApproxBytes = 334000000.0
+        $pinnedPg1615Sha256 = "5E8AFFFE67DAF849AEEB03B74951F1EC2324E1808F73FBD036AB0E567AB004D9"
+        if ([string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+            $ExpectedSha256 = $pinnedPg1615Sha256
+        }
 
-        # Reutilizar ZIP oficial ya descargado en %TEMP% si abre correctamente y contiene pgsql/bin/postgres.exe
+        # Reutilizar ZIP oficial en staging protegido SOLO si coincide exactamente con SHA-256 esperado
         if ((Test-Path $zipPath) -and ((Get-Item $zipPath -ErrorAction SilentlyContinue).Length -gt 100000000)) {
             try {
-                Add-Type -AssemblyName System.IO.Compression.FileSystem
-                $testZip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
-                $hasPgBin = ($null -ne $testZip.GetEntry("pgsql/bin/postgres.exe")) -and ($null -ne $testZip.GetEntry("pgsql/bin/initdb.exe"))
-                $testZip.Dispose()
-                if ($hasPgBin) {
+                $cachedHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToUpperInvariant()
+                if ($cachedHash -eq $ExpectedSha256.Trim().ToUpperInvariant()) {
                     $downloadSuccess = $true
-                    Write-InstallLog "Reutilizando paquete ZIP oficial verificado en cache TEMP: $zipPath"
-                    Update-UiStatus -Progress 60 -Message "Paquete oficial PostgreSQL 16 encontrado en caché local..." -Step 2 -StepStatus "En caché"
+                    Write-InstallLog "Reutilizando paquete ZIP oficial verificado por SHA-256 en staging protegido: $zipPath"
+                    Update-UiStatus -Progress 60 -Message "Paquete oficial PostgreSQL 16 verificado en caché..." -Step 2 -StepStatus "Verificado"
+                } else {
+                    Write-InstallLog "Cache ZIP descartado por SHA-256 distinto ($cachedHash)."
+                    Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
                 }
             } catch {
                 Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
@@ -856,17 +858,21 @@ if ($null -eq $installedPg) {
         }
     }
 
-    # Verificar integridad del ZIP oficial (SHA-256 opcional + presencia de binarios oficiales)
+    # Verificar integridad obligatoria del ZIP oficial (SHA-256 pinneado para 16.15-3 o ExpectedSha256 explícito)
     try {
         $hashInfo = Get-FileHash -Path $zipPath -Algorithm SHA256
-        Write-InstallLog "EDB ZIP SHA256=$($hashInfo.Hash) | Size=$((Get-Item $zipPath).Length)"
-        if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256) -and $hashInfo.Hash.ToUpperInvariant() -ne $ExpectedSha256.Trim().ToUpperInvariant()) {
-            Update-UiStatus -Progress 60 -Message "Hash SHA-256 de PostgreSQL no coincide con el esperado. Abortado." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
+        $actualHash = $hashInfo.Hash.ToUpperInvariant()
+        Write-InstallLog "EDB ZIP SHA256=$actualHash | Size=$((Get-Item $zipPath).Length)"
+        $isPinned1615 = ([System.IO.Path]::GetFileName($zipPath) -match '16\.15-3')
+        $requiredHash = if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) { $ExpectedSha256.Trim().ToUpperInvariant() } elseif ($isPinned1615) { "5E8AFFFE67DAF849AEEB03B74951F1EC2324E1808F73FBD036AB0E567AB004D9" } else { "" }
+        if (-not [string]::IsNullOrWhiteSpace($requiredHash) -and $actualHash -ne $requiredHash) {
+            Write-InstallLog "SECURITY BLOCK: SHA-256 mismatch. Expected=$requiredHash Actual=$actualHash"
+            Update-UiStatus -Progress 60 -Message "Hash SHA-256 de PostgreSQL no coincide con el oficial. Instalación abortada." -Step 2 -StepStatus "Bloqueado" -StepColor "#EF4444"
             Start-ResponsiveSleep -Milliseconds 2500
             Release-InstallerResources
             exit 1
         }
-        Update-UiStatus -Progress 62 -Message "Paquete oficial verificado (SHA256: $($hashInfo.Hash.Substring(0,12))...). Extrayendo motor..." -Step 2 -StepStatus "Extrayendo..."
+        Update-UiStatus -Progress 62 -Message "Paquete oficial verificado (SHA256: $($actualHash.Substring(0,12))...). Extrayendo motor..." -Step 2 -StepStatus "Extrayendo..."
     } catch {
         Write-InstallLog "Excepcion verificando ZIP: $($_.Exception.Message)"
         Update-UiStatus -Progress 60 -Message "No se pudo validar el archivo descargado de PostgreSQL." -Step 2 -StepStatus "Error" -StepColor "#EF4444"
@@ -1395,7 +1401,15 @@ if ($createdb -and (Test-Path $createdb)) {
     $createDbOut = & $createdb -U postgres -h 127.0.0.1 -p 5432 -E UTF8 americanpos 2>&1
     $createDbExit = $LASTEXITCODE
     $env:PGPASSWORD = ""
-    Write-InstallLog "createdb americanpos ExitCode=$createDbExit Out=$($createDbOut -join ' ')"
+    $createDbText = ($createDbOut -join ' ')
+    Write-InstallLog "createdb americanpos ExitCode=$createDbExit Out=$createDbText"
+    $alreadyExists = ($createDbText -match 'already exists|ya existe')
+    if ($createDbExit -ne 0 -and -not $alreadyExists) {
+        Update-UiStatus -Progress 92 -Message "Error preparando la base de datos 'americanpos' (código $createDbExit)." -Step 4 -StepStatus "Error" -StepColor "#EF4444"
+        Start-ResponsiveSleep -Milliseconds 2500
+        Release-InstallerResources
+        exit 1
+    }
     Update-UiStatus -Progress 95 -Message "Base de datos 'americanpos' preparada con éxito." -Step 4 -StepStatus "Lista" -StepColor "#34D399"
 } else {
     Update-UiStatus -Progress 95 -Message "Cluster de datos listo para inicialización de esquemas." -Step 4 -StepStatus "Listo" -StepColor "#34D399"

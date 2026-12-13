@@ -146,8 +146,8 @@ export const usePosShortcuts = (props) => {
                 setActionDialog({ isOpen: true, type: 'ADD_MANUAL', data: { defaultValue: 'Varios' } });
             }
             
-            // F6: Clear Cart Direct (sin alerta modal bloqueante)
-            if (e.key === 'F6' && cartLength > 0 && !isActionModalOpen) {
+            // F6 (sin Shift/Alt/Ctrl): Clear Cart Direct (evita colisión con Shift+F6 de Control de Caja)
+            if (e.key === 'F6' && !e.shiftKey && !e.altKey && !e.ctrlKey && cartLength > 0 && !isActionModalOpen) {
                 e.preventDefault();
                 const { handleClearCart } = propsRef.current;
                 if (typeof handleClearCart === 'function') {

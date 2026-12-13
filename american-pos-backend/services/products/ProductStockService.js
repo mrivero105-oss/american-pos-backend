@@ -67,7 +67,7 @@ async function syncPresentations(productId, companyId, primaryBarcode, presentat
                 usedPresBarcodes.add(cleanBarcode);
                 await ProductPresentation.update(
                     { barcode: null },
-                    { where: { barcode: cleanBarcode }, transaction }
+                    { where: { barcode: cleanBarcode, companyId }, transaction }
                 );
             }
         }
@@ -169,6 +169,25 @@ async function applyBranchStockAdjustment({
             referenceId: productId,
             date: new Date().toISOString()
         }, { transaction });
+    }
+
+    // En entorno multi-sucursal, mantener Products.stockQuantity y Products.stock sincronizados
+    // con la suma real de TODAS las sucursales para no borrar el inventario de otras sedes.
+    if (activeBranchId) {
+        const refreshedBranchStocks = await BranchStock.findAll({
+            where: { productId, companyId },
+            attributes: ['quantity'],
+            transaction
+        });
+        if (Array.isArray(refreshedBranchStocks) && refreshedBranchStocks.length > 0) {
+            const totalGlobalStock = precision.add(refreshedBranchStocks.map((s) => Number(s.quantity) || 0));
+            updateData.stockQuantity = totalGlobalStock;
+            updateData.stock = totalGlobalStock;
+        } else {
+            updateData.stock = Number(updateData.stockQuantity);
+        }
+    } else {
+        updateData.stock = Number(updateData.stockQuantity);
     }
 
     const finalStock = Number(updateData.stockQuantity);

@@ -89,18 +89,18 @@ test('R3. Auth: public-cashiers bloquea enumeración cross-tenant y RBAC acepta 
     }
 });
 
-test('R4. SaleService._normalizePayments alinea Binance P2P vs BCV y preserva paridad 1:1 por defecto', () => {
-    // Caso A: Paridad 1:1 (cryptoRate === exchangeRate = 50)
+test('R4. SaleService._normalizePayments alinea Binance P2P vs BCV (Zero-Trust con tasa de servidor) y preserva paridad 1:1 por defecto', () => {
+    // Caso A: Paridad 1:1 cuando no hay binanceRate diferenciada en settings (ignora cryptoRate cliente)
     const eqCase = SaleService._normalizePayments({
-        paymentMethods: [{ method: 'binance_usdt', amount: 10, currency: 'USDT', cryptoRate: 50 }]
+        paymentMethods: [{ method: 'binance_usdt', amount: 10, currency: 'USDT', cryptoRate: 999 }]
     }, 10, 50, {});
     assert.equal(eqCase[0].convertedAmountUsd, 10);
     assert.equal(eqCase[0].convertedAmountBs, 500);
 
-    // Caso B: Tasa P2P diferenciada (cryptoRate = 60, exchangeRate = 50 -> 8.33 USDT * 60 = 499.80 Bs / 50 = $10.00)
+    // Caso B: Tasa P2P diferenciada configurada en servidor (settings.binanceRate = 60, exchangeRate = 50 -> 8.33 USDT * 60 = 499.80 Bs / 50 = $10.00)
     const p2pCase = SaleService._normalizePayments({
-        paymentMethods: [{ method: 'binance_usdt', amount: 8.33, currency: 'USDT', cryptoRate: 60 }]
-    }, 10, 50, {});
+        paymentMethods: [{ method: 'binance_usdt', amount: 8.33, currency: 'USDT', cryptoRate: 999 }]
+    }, 10, 50, { binanceRate: 60 });
     assert.equal(p2pCase[0].convertedAmountBs, 499.8);
     assert.equal(p2pCase[0].convertedAmountUsd, 10);
 });

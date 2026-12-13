@@ -497,10 +497,14 @@ router.post('/business', validate(businessSettingsSchema), async (req, res) => {
         const role = req.user?.role?.toLowerCase();
         const hasPermission = req.user?.permissions?.canManageSettings;
         
-        // Verificación anti-bypass: Solo se permite setup sin autenticación si es la instalación inicial limpia (0 usuarios en BD)
+        // Verificación anti-bypass: Solo se permite setup sin autenticación si es la instalación inicial limpia (0 usuarios GLOBALES en BD, ignorando RLS por X-Company-Id)
         let isBrandNewSetup = false;
         if (!req.user || req.user.role === 'public_guest' || req.user.isPublicContext) {
-            const totalUsers = await User.count().catch(() => 1);
+            const { runWithTenantContext } = require('../database/tenantContext');
+            const totalUsers = await runWithTenantContext(
+                { companyId: '', userId: 'initial-setup-check', isSuperAdmin: true },
+                () => User.count()
+            ).catch(() => 1);
             isBrandNewSetup = (totalUsers === 0) && (info?.initialSetupCompleted === true);
         }
 

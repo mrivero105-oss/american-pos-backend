@@ -229,22 +229,74 @@ async function getPendingOfflineStockDeductions() {
 }
 
 /**
+ * Obtiene el conjunto de IDs de productos o clientes con ediciones pendientes (PUT/PATCH) en `syncQueue`
+ * para impedir que una descarga de catálogo (`syncProducts`/`loadProducts`) sobreescriba cambios offline
+ * antes de que `syncManager` drene la cola.
+ */
+async function getPendingQueuedEntityIds(storeName) {
+    const ids = new Set();
+    if (storeName !== 'products' && storeName !== 'customers') return ids;
+    const prefix = storeName === 'products' ? '/products/' : '/customers/';
+    try {
+        const queue = await db.getAll('syncQueue').catch(() => []);
+        if (!Array.isArray(queue)) return ids;
+        for (const item of queue) {
+            if (!item || typeof item !== 'object') continue;
+            const method = String(item.method || '').toUpperCase();
+            if (method !== 'PUT' && method !== 'PATCH') continue;
+            const ep = String(item.endpoint || '').trim();
+            if (ep.startsWith(prefix)) {
+                const rest = ep.slice(prefix.length).split(/[/?#]/)[0];
+                if (rest) ids.add(String(rest));
+            }
+            if (item.tempLocalId) {
+                ids.add(String(item.tempLocalId));
+            }
+        }
+    } catch { /* best-effort */ }
+    return ids;
+}
+
+/**
  * Persiste una colección de forma atómica en el motor unificado (SQLite Nativo Android WAL / UnifiedDB),
- * preservando siempre registros creados offline pendientes de sincronización (off_prod_*, cust_off_*, pending_sync).
+ * preservando siempre registros creados offline pendientes de sincronización (off_prod_*, cust_off_*, pending_sync)
+ * y registros existentes con mutaciones PUT/PATCH pendientes en syncQueue.
  */
 async function persistCollectionAtomically(storeName, items = [], keyPath = 'id') {
-    const safeItems = Array.isArray(items) ? [...items] : [];
+    let safeItems = Array.isArray(items) ? [...items] : [];
     if (storeName === 'products' || storeName === 'customers') {
         try {
-            const existing = typeof db.getOfflinePendingRecords === 'function'
-                ? await db.getOfflinePendingRecords(storeName).catch(() => [])
-                : await db.getAll(storeName).catch(() => []);
+            const pendingEditedIds = await getPendingQueuedEntityIds(storeName);
+            const existingAll = pendingEditedIds.size > 0
+                ? await db.getAll(storeName).catch(() => [])
+                : (typeof db.getOfflinePendingRecords === 'function'
+                    ? await db.getOfflinePendingRecords(storeName).catch(() => [])
+                    : await db.getAll(storeName).catch(() => []));
+            const existingById = new Map();
+            for (const row of Array.isArray(existingAll) ? existingAll : []) {
+                if (!row) continue;
+                const idStr = String(row?.[keyPath] ?? '');
+                if (idStr) existingById.set(idStr, row);
+            }
+
+            // Conservar versión local editada offline cuando existe un PUT/PATCH pendiente en syncQueue
+            if (pendingEditedIds.size > 0) {
+                safeItems = safeItems.map((remoteRow) => {
+                    const idStr = String(remoteRow?.[keyPath] ?? '');
+                    if (idStr && pendingEditedIds.has(idStr) && existingById.has(idStr)) {
+                        return existingById.get(idStr);
+                    }
+                    return remoteRow;
+                });
+            }
+
             const incomingIds = new Set(safeItems.map((it) => String(it?.[keyPath] ?? '')).filter(Boolean));
-            const preservedOffline = (Array.isArray(existing) ? existing : []).filter((row) => {
+            const preservedOffline = Array.from(existingById.values()).filter((row) => {
                 if (!row) return false;
                 const idStr = String(row?.[keyPath] ?? '');
                 if (!idStr || incomingIds.has(idStr)) return false;
                 return (
+                    pendingEditedIds.has(idStr) ||
                     row.status === 'pending_sync' ||
                     row.isOffline === true ||
                     idStr.startsWith('off_prod_') ||
@@ -1224,5 +1276,5 @@ export const syncService = {
     }
 };
 
-export { persistCollectionAtomically, getPendingOfflineStockDeductions };
+export { persistCollectionAtomically, getPendingOfflineStockDeductions, getPendingQueuedEntityIds };
 export default syncService;

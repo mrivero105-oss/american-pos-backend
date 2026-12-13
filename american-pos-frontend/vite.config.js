@@ -116,27 +116,64 @@ export default defineConfig(({ command }) => ({
     chunkSizeWarningLimit: 500,
     rollupOptions: {
       output: {
-        manualChunks(id) {
-          const normalized = id.replace(/\\/g, '/');
-          if (normalized.includes('commonjsHelpers')) return 'vendor-react';
-          if (!normalized.includes('/node_modules/')) return undefined;
-          const rules = [
-            ['vendor-react', ['/node_modules/react/', '/node_modules/react-dom/', '/node_modules/react-router/', '/node_modules/react-router-dom/', '/node_modules/@remix-run/router/', '/node_modules/scheduler/']],
-            ['vendor-icons', ['/node_modules/lucide-react/']],
-            ['vendor-docs', ['/node_modules/jspdf/', '/node_modules/html2canvas-pro/']],
-            ['vendor-charts', ['/node_modules/recharts/']],
-            ['vendor-motion', ['/node_modules/framer-motion/', '/node_modules/motion-dom/', '/node_modules/motion-utils/']],
-            ['vendor-zxing', ['/node_modules/@zxing/library/']],
-            ['vendor-realtime', ['/node_modules/socket.io-client/', '/node_modules/engine.io-client/', '/node_modules/socket.io-parser/']],
-            ['vendor-capacitor', ['/node_modules/@capacitor/core/', '/node_modules/@capacitor/clipboard/', '/node_modules/@capgo/capacitor-updater/']],
-            ['vendor-qr', ['/node_modules/qrcode/', '/node_modules/jsbarcode/']],
-            ['vendor-state', ['/node_modules/zustand/']],
-            ['vendor-utils', ['/node_modules/axios/', '/node_modules/date-fns/', '/node_modules/uuid/']]
-          ];
-          for (const [chunkName, patterns] of rules) {
-            if (patterns.some((p) => normalized.includes(p))) return chunkName;
-          }
-          return undefined;
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              priority: 50,
+              test: /[\\/]node_modules[\\/](react|react-dom|react-is|react-router|react-router-dom|@remix-run[\\/]router|scheduler|use-sync-external-store|react-compiler-runtime)[\\/]|commonjsHelpers/
+            },
+            {
+              name: 'vendor-icons',
+              priority: 30,
+              test: /[\\/]node_modules[\\/]lucide-react[\\/]/
+            },
+            {
+              name: 'vendor-motion',
+              priority: 25,
+              test: /[\\/]node_modules[\\/](framer-motion|motion-dom|motion-utils)[\\/]/
+            },
+            {
+              name: 'vendor-realtime',
+              priority: 25,
+              test: /[\\/]node_modules[\\/](socket\.io-client|engine\.io-client|socket\.io-parser)[\\/]/
+            },
+            {
+              name: 'vendor-capacitor',
+              priority: 25,
+              test: /[\\/]node_modules[\\/](@capacitor[\\/](core|clipboard)|@capgo[\\/]capacitor-updater)[\\/]/
+            },
+            {
+              name: 'vendor-state',
+              priority: 25,
+              test: /[\\/]node_modules[\\/]zustand[\\/]/
+            },
+            {
+              name: 'vendor-utils',
+              priority: 20,
+              test: /[\\/]node_modules[\\/](axios|date-fns|uuid)[\\/]/
+            },
+            {
+              name: 'vendor-qr',
+              priority: 15,
+              test: /[\\/]node_modules[\\/](qrcode|jsbarcode)[\\/]/
+            },
+            {
+              name: 'vendor-zxing',
+              priority: 15,
+              test: /[\\/]node_modules[\\/]@zxing[\\/]library[\\/]/
+            },
+            {
+              name: 'vendor-docs',
+              priority: 10,
+              test: /[\\/]node_modules[\\/](jspdf|html2canvas-pro)[\\/]/
+            },
+            {
+              name: 'vendor-charts',
+              priority: 10,
+              test: /[\\/]node_modules[\\/](recharts|victory-vendor|d3-[^\\/]+|@reduxjs[\\/]toolkit|react-redux|reselect|es-toolkit)[\\/]/
+            }
+          ]
         }
       }
     }

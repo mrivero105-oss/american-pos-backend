@@ -6,7 +6,7 @@
  * estadísticas extendidas e índices B-Tree/GIN.
  */
 
-const TARGET_SCHEMA_VERSION = 240501;
+const TARGET_SCHEMA_VERSION = 240502;
 const POST_CONNECT_SCHEMA_MARKER = `post_connect:${TARGET_SCHEMA_VERSION}`;
 
 // Conservado por compatibilidad de exportación; el esquema en PostgreSQL se gestiona vía runPostConnectMigrations
@@ -730,6 +730,56 @@ async function runPostConnectMigrations(sequelize, options = {}) {
     // 5. Índices GIN (pg_trgm + jsonb_path_ops), B-Tree compuestos y Estadísticas Extendidas (PostgreSQL 16)
     try {
         console.log('[Schema] Applying high-performance PostgreSQL 16 indexes & extended statistics...');
+
+        // 5a. Migración segura de unicidad multi-tenant en product_presentaciones(barcode)
+        // y deduplicación previa de BranchStocks(productId, branchId) para instalaciones actualizadas.
+        try {
+            await sequelize.query('ALTER TABLE "product_presentaciones" DROP CONSTRAINT IF EXISTS "product_presentaciones_barcode_key"');
+            await sequelize.query(`
+                DO $$
+                DECLARE r RECORD;
+                BEGIN
+                    FOR r IN
+                        SELECT c.conname
+                        FROM pg_constraint c
+                        JOIN pg_class t ON t.oid = c.conrelid
+                        JOIN pg_namespace n ON n.oid = t.relnamespace
+                        WHERE n.nspname = 'public'
+                          AND t.relname = 'product_presentaciones'
+                          AND c.contype = 'u'
+                          AND array_length(c.conkey, 1) = 1
+                          AND EXISTS (
+                              SELECT 1 FROM pg_attribute a
+                              WHERE a.attrelid = t.oid AND a.attnum = c.conkey[1] AND a.attname = 'barcode'
+                          )
+                    LOOP
+                        EXECUTE format('ALTER TABLE public."product_presentaciones" DROP CONSTRAINT IF EXISTS %I', r.conname);
+                    END LOOP;
+                END $$;
+            `);
+        } catch (_presMigErr) {
+            // La tabla puede no existir aún en la primera corrida
+        }
+
+        try {
+            await sequelize.query(`
+                DELETE FROM "BranchStocks"
+                WHERE id IN (
+                    SELECT id FROM (
+                        SELECT id,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY "productId", "branchId"
+                                   ORDER BY "updatedAt" DESC NULLS LAST, id DESC
+                               ) AS rn
+                        FROM "BranchStocks"
+                    ) ranked
+                    WHERE ranked.rn > 1
+                )
+            `);
+        } catch (_bsDedupErr) {
+            // La tabla puede no existir aún en la primera corrida
+        }
+
         const indexes = [
             'CREATE INDEX IF NOT EXISTS idx_products_company ON "Products"("companyId")',
             'CREATE INDEX IF NOT EXISTS idx_products_category ON "Products"("category")',
@@ -748,6 +798,7 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             'CREATE INDEX IF NOT EXISTS idx_products_bulk_barcode_trgm ON "Products" USING gin (COALESCE("bulkBarcode", \'\') gin_trgm_ops)',
             'CREATE INDEX IF NOT EXISTS idx_products_midbulk_barcode_trgm ON "Products" USING gin (COALESCE("midBulkBarcode", \'\') gin_trgm_ops)',
             'CREATE INDEX IF NOT EXISTS idx_presentations_barcode_trgm ON "product_presentaciones" USING gin (COALESCE("barcode", \'\') gin_trgm_ops)',
+            'CREATE UNIQUE INDEX IF NOT EXISTS idx_presentaciones_company_barcode_unique ON "product_presentaciones" ("companyId", "barcode") WHERE "barcode" IS NOT NULL',
             'CREATE INDEX IF NOT EXISTS idx_product_presentaciones_product_id ON "product_presentaciones" ("productId")',
             'CREATE INDEX IF NOT EXISTS idx_variante_productos_producto_id ON "variante_productos" ("producto_id")',
             'CREATE INDEX IF NOT EXISTS idx_saleitems_sale_prod ON "SaleItems" ("saleId", "productId")',
@@ -758,6 +809,7 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             'CREATE INDEX IF NOT EXISTS idx_branchstocks_company_updated ON "BranchStocks" ("companyId", "updatedAt" DESC)',
             'CREATE INDEX IF NOT EXISTS idx_branchstocks_company_updated_inc ON "BranchStocks" ("companyId", "updatedAt" DESC) INCLUDE ("productId")',
             'CREATE INDEX IF NOT EXISTS idx_branchstocks_product_branch ON "BranchStocks" ("productId", "branchId") INCLUDE ("quantity")',
+            'CREATE UNIQUE INDEX IF NOT EXISTS idx_branchstocks_product_branch_unique ON "BranchStocks" ("productId", "branchId")',
             'CREATE INDEX IF NOT EXISTS idx_customers_company ON "Customers"("companyId")',
             'CREATE INDEX IF NOT EXISTS idx_customers_company_updated ON "Customers" ("companyId", "updatedAt" DESC)',
             'CREATE INDEX IF NOT EXISTS idx_customers_company_active ON "Customers" ("companyId", "isActive")',

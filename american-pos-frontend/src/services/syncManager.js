@@ -208,6 +208,39 @@ class SyncManager {
       } catch (_updCustErr) {
         console.warn('[SyncManager] Error actualizando customerId en ventas pendientes:', _updCustErr?.message || _updCustErr);
       }
+
+      // Propagar reconciliación a endpoints/payloads pendientes en syncQueue (evita 404 en PUT /customers/cust_off_*)
+      try {
+        if (db && db.syncQueue) {
+          const queued = await db.syncQueue.toArray();
+          for (const q of Array.isArray(queued) ? queued : []) {
+            if (!q || !q.id) continue;
+            let ep = String(q.endpoint || '');
+            let touched = false;
+            let nextPayload = q.payload;
+            for (const oldId of tempIdsToPurge) {
+              if (ep.includes(oldId)) {
+                ep = ep.split(oldId).join(realId);
+                touched = true;
+              }
+              if (nextPayload && typeof nextPayload === 'object' && String(nextPayload.customerId || '') === oldId) {
+                nextPayload = { ...nextPayload, customerId: realId };
+                touched = true;
+              }
+            }
+            if (touched) {
+              await db.syncQueue.put({
+                ...q,
+                endpoint: ep,
+                payload: nextPayload,
+                ...(tempIdsToPurge.has(String(q.tempLocalId || '')) ? { tempLocalId: realId } : {})
+              }).catch(() => {});
+            }
+          }
+        }
+      } catch (_updQueueCustErr) {
+        console.warn('[SyncManager] Error reconciliando syncQueue para cliente:', _updQueueCustErr?.message || _updQueueCustErr);
+      }
     }
   }
 
@@ -272,6 +305,39 @@ class SyncManager {
         }
       } catch (_updProdErr) {
         console.warn('[SyncManager] Error actualizando productId en ventas pendientes:', _updProdErr?.message || _updProdErr);
+      }
+
+      // Propagar reconciliación a endpoints/payloads pendientes en syncQueue (evita 404 en PUT /products/off_prod_*)
+      try {
+        if (db && db.syncQueue) {
+          const queued = await db.syncQueue.toArray();
+          for (const q of Array.isArray(queued) ? queued : []) {
+            if (!q || !q.id) continue;
+            let ep = String(q.endpoint || '');
+            let touched = false;
+            let nextPayload = q.payload;
+            for (const oldId of tempIdsToPurge) {
+              if (ep.includes(oldId)) {
+                ep = ep.split(oldId).join(realId);
+                touched = true;
+              }
+              if (nextPayload && typeof nextPayload === 'object' && String(nextPayload.productId || '') === oldId) {
+                nextPayload = { ...nextPayload, productId: realId };
+                touched = true;
+              }
+            }
+            if (touched) {
+              await db.syncQueue.put({
+                ...q,
+                endpoint: ep,
+                payload: nextPayload,
+                ...(tempIdsToPurge.has(String(q.tempLocalId || '')) ? { tempLocalId: realId } : {})
+              }).catch(() => {});
+            }
+          }
+        }
+      } catch (_updQueueProdErr) {
+        console.warn('[SyncManager] Error reconciliando syncQueue para producto:', _updQueueProdErr?.message || _updQueueProdErr);
       }
     }
   }
