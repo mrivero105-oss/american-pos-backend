@@ -111,7 +111,7 @@ const steps = [
     args: ['--test', '--test-concurrency=1', 'tests/test_mobile_audit_remediation.test.mjs'],
   },
   {
-    name: '[BE] Desktop & Zero-Cost Hardening, Initial Admin, Presentations/Offline Sales, Audit P0 & P1',
+    name: '[BE] Desktop & Zero-Cost Hardening, Initial Admin, Presentations/Offline Sales, Audit P0, P1 & P2',
     cwd: backendDir,
     cmd: 'node',
     args: [
@@ -121,8 +121,10 @@ const steps = [
       'tests/test_desktop_audit_remediation.test.mjs',
       'tests/test_zero_cost_hardening.test.mjs',
       'tests/test_presentations_and_offline_sales.test.mjs',
+      'tests/supabaseCloudAutonomy.test.js',
       'tests/test_audit_p0_remediation.test.mjs',
       'tests/test_audit_p1_remediation.test.mjs',
+      'tests/test_audit_p2_remediation.test.mjs',
     ],
   },
   {

@@ -46,7 +46,9 @@ test('ProductService.updateProduct adjunta Presentations actualizadas al objeto 
 });
 
 test('/sync/initial-adoption incluye sales recientes con control por rol/tenant y excluye nodos sync-node', () => {
-    const src = fs.readFileSync(path.join(backendRoot, 'index.js'), 'utf8');
+    const indexSrc = fs.readFileSync(path.join(backendRoot, 'index.js'), 'utf8');
+    assert.match(indexSrc, /registerSyncAdoptionRoutes\(app,/);
+    const src = fs.readFileSync(path.join(backendRoot, 'routes/syncAdoption.js'), 'utf8');
     assert.match(src, /const isSyncNodeActor = Boolean\(req\.user\?\.isSyncNode\);/);
     assert.match(src, /const canAdoptRecentSales = !isSyncNodeActor && Boolean\(canViewAllSales \|\| req\.user\?\.id\);/);
     assert.match(src, /Sale\.findAll\(\{/);

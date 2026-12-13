@@ -1,15 +1,15 @@
 {
-  "version": "24.5.2.1797172047",
-  "buildTime": "2026-12-13T14:27:44.025Z",
+  "version": "24.5.2.1797180181",
+  "buildTime": "2026-12-13T16:43:17.755Z",
   "bundleUrl": "/dist.zip",
-  "checksum": "528787219da84ceaeb9c7f6c75b10b976af30b58c56b1e142c95d5a4341b1eec",
+  "checksum": "985f10376a2b46280c682ebf2ec8c8404d711c961617d0a87e978531b4a230be",
   "minApkVersionCode": 240408,
   "apiMajor": 2,
   "channel": "stable",
   "otaManifestVersion": 2,
-  "otaSignature": "DmGJII0F41BtuRq+0BQVRNztNJRuL6bb2tghvTY9gr2Plk5UB/RMTTLs4j9LM9YOPr7dRGIohyy+xkOWuNYLEiVQnEUGnRbDO1/mxVlUDwOyF9Y/FK5E84UFNLrmOINAi8MnsWjWqF+U5gOxja9+bDl8CfGLkIBgmqvlYUDqiz1wHLDbrXQexTElkvOIphAmW5Feet9vGsWSlRWJtBWsEqsvL2hybzeH7U9Cho9IpBK/SE4uoXuM6TKQ7LIyoAFRy//5b1Q/BavqL7ajPQoKsuYnPHkaXlzZS/4YaCbKX2SE7Jj25zLwBWSeCOS/lw2dX+P4Aqh/LxxDFo8UMmP4qQ==",
-  "otaManifestSignature": "O9Fya1wkik/jmlhtVebXSD56RsbmmY7Dq8/BzAz1T+g4v/Ic3DlvbrlZD1MLeQ29549WvfrGNps+4l709z+cuxl5NDRBskUVFaf/EZ8TrpZvkbGDSUxsk8sRXQtVpvF2kVT21XGRcrMI8Y0S1qOtb7zlV1lLcD0V+k3e+WMSUYBbxpl+4GqrDjGEwL44YglyIxJenZruruy9fJvm4B8Ve0NFxtmsX/Nd5AKjx96clC9Q2Va2RGEq0PU2kUQ0Ck1grkTG4bEb3WUVUtfGZWgf2KtgUP16rZrvV8jxGfTfuwZziI7zV6y9LZpoRZfbIezqHBCsU24oeYdfp3DZED8vKg==",
-  "otaManifestSignatureV2": "fp5XFZMpodO864xj3beMfI26Iq8V+efsoTQlA0Bsg/eQPUQDfH2O8i6DPvPE1G0/w2JMpvT79yCk+fb++54x9/gk5fGF6s8f/kl0sIfV7YAJec0ohaMZ/qY2hsIGxofHjRwFjvyHyl/8Jhegad65RRmENCGOK5AO7UPdhpbZ8GfyBysvx9uWvh3uxwdAqvVctCk4tW4cGLMhp2Ez5o+6GHS5/maPqCp7RDZ9ueeo6LdW3e6dlGvF/lkVKQRKtNoyHRndBCC8XM5ReFBUOwKGgPgizEPDLivwb+8hDnnZeNR4ywP/0hCqjxolSQ6mlx4Jx6nMGP9a6iGW5dnSnl256g==",
+  "otaSignature": "JkPYj6fje5OigfjgTgOJjgKoR+9s2w92eCR1fZ69a48yiEEn/eFehfOcjAJ8avL/6+jljEoKPQv6oECO/arEDWnoO+8xR3HEsf9X31KliuXJJ4un++0/FgnuwupM5K2d3YihbeGhZtRKSRC6fGz/wRVaBJei/mhVVZcaFmcIjHwgiQmK5j1nbxI3h29er2sgS9Uyts2Xvm7/xFBY1nvGYQzKX6rhvkoQydqlsxKmclwC+WD6UvfqhlRCPhKdLZdLwwXLvlYAPf/sKxN+6mpF1H75Qfkj6+DIudkIRZAiGdIDO8Oyck9nBCDuXssljTB9JcKBaPKbGhZ62GvD8Ev1sQ==",
+  "otaManifestSignature": "OSZO03Fxj+dbvfCOhNOTmzAi0B8lfVKI/gt0Gg4gdqE/UlKhRrb0g8AcU+PnJD7CWcmxG2LrLiXq23POEDF1kxE/lf/h7DW+mi3VYU3nJOL4X58i29DR6VWN35zfjnUfnOVVxpVhrD/SHvmTWpY8xXWZeQUtKuZtvGErRq1Bb5HMwacQDbpD5LWc9oBJs9H0mejNICIxFtOt7ZDDByRshZj8NIc9QwszWJxVYoQ/gRiiz4euWCr41jTM3s7fo6rvAdzXtcFsFhtdWlk/PH/NQWgLe0ZrPK9VGB0ADTzu5W2WbTdayZuhZZGi0i+f9M0vNE+NVGVr7AtFL/7AX/yk3g==",
+  "otaManifestSignatureV2": "daf5GtDvwWiO3EqfcFH/NDLhOI5iJ6Ne5f7/umNf6W/nIvlbfrb7+UJS7vnvEWYXXvq9TJPdkTQtz+5SXgEzGnxw5CDUgMoazgf7MKnMZ7h5oj+g5BweNgrmKvhGJAv4j/tBbey+Tebygk+j/tY7tN/aKWp2+oRZQYPuEIXKKmB+mzeeYlYat7rfarK7/E4oQlMQGVRd0jkV4ll+gF+dbANVvdfD5xQMzyaukvLRNCa0HyVic1CqBKTJpDUNLw+f1+1KETpoEhXJ6K33Te0l+4yQi6OJ6ygfOyYejc6k3mSb8Ik4VMOBI3XNYd8jxVE6YKT6aJB/PvCDvxjno4m+oQ==",
   "otaSignatureAlg": "RSA-SHA256",
   "apkUrl": "/Isaac-POS-Mobile.apk"
 }

@@ -290,11 +290,40 @@ function reconfigureDB(customConfig) {
     return attachTenantRlsConnectionHook(sequelize);
 }
 
+/**
+ * Ejecuta una operación opcional dentro de una transacción PostgreSQL usando SAVEPOINT.
+ * Previene el error `25P02: current transaction is aborted` cuando un bloque `try/catch`
+ * captura una falla SQL no crítica dentro de una transacción abierta.
+ */
+async function runInSavepoint(transaction, rawName, fn) {
+    if (!transaction || typeof sequelize?.query !== 'function') {
+        return await fn();
+    }
+    const safeName = `sp_${String(rawName || 'op').replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 48)}_${Math.floor(Math.random() * 100000)}`;
+    const isPg = typeof sequelize.getDialect === 'function' ? sequelize.getDialect() === 'postgres' : true;
+    if (!isPg || typeof transaction.commit !== 'function') {
+        return await fn();
+    }
+    await sequelize.query(`SAVEPOINT "${safeName}"`, { transaction });
+    try {
+        const result = await fn();
+        await sequelize.query(`RELEASE SAVEPOINT "${safeName}"`, { transaction });
+        return result;
+    } catch (err) {
+        try {
+            await sequelize.query(`ROLLBACK TO SAVEPOINT "${safeName}"`, { transaction });
+            await sequelize.query(`RELEASE SAVEPOINT "${safeName}"`, { transaction });
+        } catch (_rbErr) { /* noop */ }
+        throw err;
+    }
+}
+
 module.exports = {
     sequelize,
     connectDB,
     initSequelize,
     reconfigureDB,
+    runInSavepoint,
     repairSchema,
     TARGET_SCHEMA_VERSION
 };

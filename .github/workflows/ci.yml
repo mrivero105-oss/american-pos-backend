@@ -38,6 +38,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Run Frontend SCA Security Audit (production critical gate)
+        run: npm audit --omit=dev --audit-level=critical
+
       - name: Run ESLint strict checks
         run: |
           npx eslint . --max-warnings=0
@@ -150,6 +153,10 @@ jobs:
             echo "OWNER_SECRET_KEY=$(openssl rand -hex 16)"
           } >> "$GITHUB_ENV"
 
+      - name: Run Backend SCA Security Audit (production critical gate)
+        working-directory: american-pos-backend
+        run: npm audit --omit=dev --audit-level=critical
+
       - name: Run Vortex Math & Legacy Security/Auth suites
         working-directory: american-pos-backend
         run: |
@@ -191,8 +198,10 @@ jobs:
             tests/test_desktop_audit_remediation.test.mjs \
             tests/test_zero_cost_hardening.test.mjs \
             tests/test_presentations_and_offline_sales.test.mjs \
+            tests/supabaseCloudAutonomy.test.js \
             tests/test_audit_p0_remediation.test.mjs \
             tests/test_audit_p1_remediation.test.mjs \
+            tests/test_audit_p2_remediation.test.mjs \
             tests/test_cloud_ownership_lock.test.mjs \
             tests/test_credit_overdue_unlock.test.mjs \
             tests/test_i18n_regions.test.mjs \
@@ -207,6 +216,15 @@ jobs:
             tests/test_whatsapp_login_adapter.test.mjs \
             tests/test_hardening_10_of_10.test.mjs \
             tests/test_phase3_modern_stack.test.mjs
+
+      - name: Generate Backend Quantitative Coverage Report (%)
+        working-directory: american-pos-backend
+        run: |
+          npm run test:coverage | tee /tmp/backend-coverage.txt
+          echo "### Backend Core Test Coverage" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^ℹ (all files|tests |pass |fail )" /tmp/backend-coverage.txt >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
   android-native-ci:
     name: Android Native CI (Dual Flavor Release APK/AAB, JUnit, Lint & 10/10 Gates)
@@ -243,11 +261,6 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
-            const html = fs.readFileSync(path.resolve('dist/index.html'), 'utf8');
-            if (/vendor-charts-/i.test(html)) {
-              throw new Error('vendor-charts leaked into initial Desktop dist/index.html modulepreload');
-            }
-            console.log('Verified vendor-charts is NOT preloaded in Desktop initial boot.');
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Restore built frontend assets (including dist-mobile)
@@ -524,3 +537,11 @@ jobs:
               console.log('Verified Electron 45 Modern 7/7 security fuses.');
             })().catch((e) => { console.error(e); process.exit(1); });
           "
+
+      - name: Run Real Electron 45 Launch & ContextIsolation E2E Smoke Test
+        working-directory: american-pos-backend
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          npm --no-save install playwright-core
+          npm run test:electron

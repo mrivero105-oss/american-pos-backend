@@ -228,8 +228,11 @@ async function signRemoteLease(params: {
     const signingKey = await importRsaSigningKey();
     const now = Date.now();
     const graceDays = parseGraceDays(params.graceDays, 7);
+    // Con graceDays === 0 (modo estrictamente online), otorgar ventana técnica mínima de 15 min
+    // para absorber la latencia de red del propio heartbeat sin expirar en el milisegundo de emisión.
+    const ONLINE_ONLY_LEASE_WINDOW_MS = 15 * 60 * 1000;
     const graceUntilMs = params.status === 'active'
-        ? now + graceDays * 86400000
+        ? (graceDays > 0 ? now + graceDays * 86400000 : now + ONLINE_ONLY_LEASE_WINDOW_MS)
         : now;
 
     const payloadObj = {
@@ -368,7 +371,13 @@ Deno.serve(async (req: Request) => {
         auth: { persistSession: false }
     });
 
-    const clientIp = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim() || 'unknown';
+    const cfIp = (req.headers.get('cf-connecting-ip') || '').trim();
+    const realIp = (req.headers.get('x-real-ip') || '').trim();
+    const xffParts = (req.headers.get('x-forwarded-for') || '')
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+    const clientIp = cfIp || realIp || (xffParts.length > 0 ? xffParts[xffParts.length - 1] : 'unknown');
 
     try {
         // 1. Healthcheck público

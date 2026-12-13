@@ -389,16 +389,32 @@ module.exports = {
                     if (shiftAgeHours > 12) {
                         console.log(`[CASH] Auto-closing stale shift ${activeRegisterShift.id} on register ${registerId} (${shiftAgeHours.toFixed(1)}h old)`);
                         let staleExpected = activeRegisterShift.expectedAmount ?? activeRegisterShift.initialAmount ?? 0;
+                        const { runInSavepoint } = require('../../database/connection');
                         try {
-                            const staleStats = await this.getShiftStats(activeRegisterShift.userId, activeRegisterShift.openedAt, companyId, activeRegisterShift.registerId, t, null, activeRegisterShift.id, activeRegisterShift.branchId);
+                            const staleStats = await runInSavepoint(t, 'stale_shift_stats', () =>
+                                this.getShiftStats(activeRegisterShift.userId, activeRegisterShift.openedAt, companyId, activeRegisterShift.registerId, t, null, activeRegisterShift.id, activeRegisterShift.branchId)
+                            );
                             if (staleStats) staleExpected = precision.round(precision.add([Number(activeRegisterShift.initialAmount) || 0, Number(staleStats.cashSalesTotal) || 0, Number(staleStats.movementsNetUsd) || 0]));
                         } catch (_) {}
                         await activeRegisterShift.update({
                             status: 'closed',
                             closedAt: new Date().toISOString(),
                             expectedAmount: staleExpected,
-                            closingNotes: '[AUTO-CIERRE] Cierre automático de turno anterior (>12h)'
+                            closingNotes: '[AUTO-CIERRE SIN ARQUEO - REQUIERE AUDITORIA] Cierre automático de turno anterior (>12h)'
                         }, { transaction: t });
+                        try {
+                            const AlertService = require('../AlertService');
+                            if (typeof AlertService.triggerAlert === 'function') {
+                                AlertService.triggerAlert({
+                                    companyId,
+                                    userId: activeRegisterShift.userId || userId,
+                                    type: 'STALE_SHIFT_AUTO_CLOSED',
+                                    severity: 'high',
+                                    message: `Turno #${activeRegisterShift.id} en ${registerName} cerrado automáticamente tras ${shiftAgeHours.toFixed(1)}h sin arqueo físico. Esperado: $${Number(staleExpected || 0).toFixed(2)}.`,
+                                    metadata: { shiftId: activeRegisterShift.id, registerId, shiftAgeHours: Number(shiftAgeHours.toFixed(1)), expectedAmount: staleExpected }
+                                }).catch(() => {});
+                            }
+                        } catch (_) {}
                     } else if (String(activeRegisterShift.userId) === String(userId)) {
                         const err = new Error(`Ya tienes un turno de caja abierto en esta caja (${registerName})`);
                         err.code = 'SHIFT_ALREADY_OPEN';

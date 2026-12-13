@@ -1,0 +1,183 @@
+name: Isaac POS Desktop Release (Signed CD)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag de release (ej. v24.5.3)'
+        required: true
+        type: string
+      include_legacy_win7:
+        description: 'Incluir instalador Legacy Win 7/8 (best-effort / deprecated)'
+        required: false
+        default: true
+        type: boolean
+      require_authenticode:
+        description: 'Fallar si no hay certificado Authenticode (CSC_LINK o Azure Trusted Signing)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+  build-and-release-desktop:
+    name: Build, Sign & Publish Windows Desktop Installers
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            american-pos-frontend/package-lock.json
+            american-pos-backend/package-lock.json
+
+      - name: Install dependencies (Frontend & Backend)
+        run: |
+          npm --prefix american-pos-frontend ci
+          npm --prefix american-pos-backend ci
+
+      - name: Build Desktop & Mobile Frontend bundles
+        working-directory: american-pos-frontend
+        env:
+          ALLOW_UNSIGNED_OTA_DEV: ${{ secrets.OTA_SIGNING_PRIVATE_KEY_PEM == '' && 'true' || 'false' }}
+          OTA_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.OTA_SIGNING_PRIVATE_KEY_PEM }}
+        run: |
+          npm run build
+          npm run build:mobile
+
+      - name: Prepare Desktop RSA-2048 update signing key (if configured)
+        shell: pwsh
+        env:
+          DESKTOP_UPDATE_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.DESKTOP_UPDATE_SIGNING_PRIVATE_KEY_PEM }}
+        run: |
+          if ($env:DESKTOP_UPDATE_SIGNING_PRIVATE_KEY_PEM) {
+            $keyDir = Join-Path $env:RUNNER_TEMP "isaac-keys"
+            New-Item -ItemType Directory -Path $keyDir -Force | Out-Null
+            $keyPath = Join-Path $keyDir "desktop_update_private.pem"
+            [System.IO.File]::WriteAllText($keyPath, $env:DESKTOP_UPDATE_SIGNING_PRIVATE_KEY_PEM, (New-Object System.Text.UTF8Encoding($false)))
+            "DESKTOP_UPDATE_SIGNING_PRIVATE_KEY_PATH=$keyPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            Write-Host "Llave privada RSA-2048 de auto-update preparada en entorno efimero."
+          } else {
+            Write-Warning "DESKTOP_UPDATE_SIGNING_PRIVATE_KEY_PEM no configurado; los manifiestos modern.yml/legacy.yml no llevaran firma RSA-2048 en este run."
+          }
+
+      - name: Build Windows 10/11 Modern Installer (Electron 45 + 7/7 Fuses)
+        shell: pwsh
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
+          REQUIRE_AUTHENTICODE_SIGNATURE: ${{ (inputs.require_authenticode == true && secrets.AZURE_TRUSTED_SIGNING_ACCOUNT == '') && 'true' || 'false' }}
+        run: |
+          ./compilar_instalador_moderno_win10_11.ps1
+
+      - name: Build Windows 7/8/8.1 Legacy Installer (best-effort / Chromium 108 CSS patch)
+        if: ${{ github.event_name == 'push' || inputs.include_legacy_win7 != false }}
+        shell: pwsh
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
+          REQUIRE_AUTHENTICODE_SIGNATURE: 'false'
+        run: |
+          ./compilar_instalador_win7_8.ps1
+
+      - name: Sign installers with Azure Trusted Signing (optional when configured)
+        if: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT != '' && secrets.AZURE_TRUSTED_SIGNING_PROFILE != '' }}
+        uses: azure/trusted-signing-action@v0.5.9
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+          files-folder: dist_installers
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Re-sign modern.yml / legacy.yml RSA-2048 after Authenticode and verify Fuses + SHA256SUMS
+        shell: pwsh
+        env:
+          REQUIRE_AUTHENTICODE_SIGNATURE: ${{ inputs.require_authenticode == true && 'true' || 'false' }}
+        run: |
+          $modernExe = "dist_installers/4_IsaacPOS_Windows10_11_Modern_Setup.exe"
+          $legacyExe = "dist_installers/3_IsaacPOS_Windows7_8_8.1_Setup.exe"
+          if (-not (Test-Path $modernExe)) { throw "Falta $modernExe" }
+
+          if ($env:DESKTOP_UPDATE_SIGNING_PRIVATE_KEY_PATH -and (Test-Path $env:DESKTOP_UPDATE_SIGNING_PRIVATE_KEY_PATH)) {
+            if (Test-Path "dist_installers/modern.yml") {
+              node american-pos-backend/scripts/sign_desktop_release.cjs "dist_installers/modern.yml" $modernExe
+            }
+            if ((Test-Path "dist_installers/legacy.yml") -and (Test-Path $legacyExe)) {
+              node american-pos-backend/scripts/sign_desktop_release.cjs "dist_installers/legacy.yml" $legacyExe
+            }
+          }
+
+          if ($env:REQUIRE_AUTHENTICODE_SIGNATURE -eq "true") {
+            $sig = Get-AuthenticodeSignature -FilePath $modernExe
+            if (-not $sig -or $sig.Status -ne "Valid") {
+              throw "REQUIRE_AUTHENTICODE_SIGNATURE=true: firma Authenticode invalida en $modernExe ($($sig.Status))"
+            }
+          }
+
+          # Generar SHA256SUMS.txt verificable
+          $files = Get-ChildItem -Path "dist_installers" -File | Where-Object {
+            $_.Name -in @(
+              "4_IsaacPOS_Windows10_11_Modern_Setup.exe",
+              "3_IsaacPOS_Windows7_8_8.1_Setup.exe",
+              "modern.yml",
+              "legacy.yml",
+              "instalar_postgresql.ps1"
+            )
+          }
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($f.Name)"
+          }
+          [System.IO.File]::WriteAllLines("dist_installers/SHA256SUMS.txt", $lines, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content "dist_installers/SHA256SUMS.txt"
+
+      - name: Run Electron Modern real launch E2E smoke test
+        working-directory: american-pos-backend
+        run: npm run test:electron
+
+      - name: Create or update Draft GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+        run: |
+          $assets = @(
+            "dist_installers/4_IsaacPOS_Windows10_11_Modern_Setup.exe",
+            "dist_installers/modern.yml",
+            "dist_installers/SHA256SUMS.txt",
+            "dist_installers/instalar_postgresql.ps1"
+          )
+          if (Test-Path "dist_installers/3_IsaacPOS_Windows7_8_8.1_Setup.exe") {
+            $assets += "dist_installers/3_IsaacPOS_Windows7_8_8.1_Setup.exe"
+          }
+          if (Test-Path "dist_installers/legacy.yml") {
+            $assets += "dist_installers/legacy.yml"
+          }
+          $existing = gh release view $env:TAG_NAME 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG_NAME @assets --clobber
+          } else {
+            gh release create $env:TAG_NAME @assets --draft --title "Isaac POS $env:TAG_NAME" --notes "Release automatizado de Isaac POS Desktop (Modern Win 10/11 + Legacy Win 7/8 best-effort). Verifique integridad con SHA256SUMS.txt."
+          }

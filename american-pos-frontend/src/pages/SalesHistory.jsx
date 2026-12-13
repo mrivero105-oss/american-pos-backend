@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import api from '../services/api';
 import toast from 'react-hot-toast';
 import {
@@ -53,6 +54,25 @@ export default function SalesHistory() {
     const [page, setPage] = useState(1);
     const [hasMore, setHasMore] = useState(false);
     const [totalItems, setTotalItems] = useState(0);
+    const [isDesktopViewport, setIsDesktopViewport] = useState(() => (
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+            ? window.matchMedia('(min-width: 768px)').matches
+            : true
+    ));
+    const desktopListParentRef = useRef(null);
+
+    useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+        const mql = window.matchMedia('(min-width: 768px)');
+        const onChange = (e) => setIsDesktopViewport(Boolean(e.matches));
+        setIsDesktopViewport(Boolean(mql.matches));
+        if (typeof mql.addEventListener === 'function') {
+            mql.addEventListener('change', onChange);
+            return () => mql.removeEventListener('change', onChange);
+        }
+        mql.addListener?.(onChange);
+        return () => mql.removeListener?.(onChange);
+    }, []);
 
     // Filters
     const [searchTerm, setSearchTerm] = useState('');
@@ -585,6 +605,22 @@ export default function SalesHistory() {
         });
     };
 
+    const shouldVirtualizeDesktop = isDesktopViewport && filteredSales.length > 40;
+    const rowVirtualizer = useVirtualizer({
+        count: shouldVirtualizeDesktop ? filteredSales.length : 0,
+        getScrollElement: () => desktopListParentRef.current,
+        estimateSize: () => 64,
+        overscan: 10
+    });
+    const virtualRows = shouldVirtualizeDesktop ? rowVirtualizer.getVirtualItems() : [];
+    const paddingTop = virtualRows.length > 0 ? virtualRows[0].start : 0;
+    const paddingBottom = virtualRows.length > 0
+        ? Math.max(0, rowVirtualizer.getTotalSize() - virtualRows[virtualRows.length - 1].end)
+        : 0;
+    const desktopVisibleSales = (shouldVirtualizeDesktop && virtualRows.length > 0)
+        ? virtualRows.map((vr) => filteredSales[vr.index]).filter(Boolean)
+        : filteredSales;
+
     const isAdmin = ['admin', 'superadmin', 'owner', 'supervisor'].includes(user?.role?.toLowerCase());
 
     return (
@@ -776,8 +812,12 @@ export default function SalesHistory() {
             {/* Grid de Ventas Principal */}
             <div className="px-1 sm:px-4 lg:px-6">
                 <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
-                    {/* Vista Desktop / Tabla Contable */}
-                    <div className="hidden md:block overflow-x-auto">
+                    {/* Vista Desktop / Tabla Contable (solo montada en viewport >= 768px para evitar DOM duplicado) */}
+                    {isDesktopViewport && (
+                    <div
+                        ref={desktopListParentRef}
+                        className={`overflow-x-auto ${shouldVirtualizeDesktop ? 'max-h-[68vh] overflow-y-auto custom-scrollbar' : ''}`}
+                    >
                         <table className="w-full text-left border-collapse">
                             <thead>
                                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 text-slate-500 dark:text-slate-400 text-[11px] font-semibold uppercase tracking-wider">
@@ -817,7 +857,11 @@ export default function SalesHistory() {
                                         </td>
                                     </tr>
                                 ) : (
-                                    filteredSales.map((sale) => {
+                                    <>
+                                    {paddingTop > 0 && (
+                                        <tr aria-hidden="true"><td colSpan="7" style={{ height: `${paddingTop}px`, padding: 0 }} /></tr>
+                                    )}
+                                    {desktopVisibleSales.map((sale) => {
                                         const isCancelled = sale.status === 'cancelled';
                                         const isRefunded = sale.status === 'refunded';
                                         const shortId = sale.id.split('-')[0].toUpperCase();
@@ -938,14 +982,20 @@ export default function SalesHistory() {
                                                 </td>
                                             </tr>
                                         );
-                                    })
+                                    })}
+                                    {paddingBottom > 0 && (
+                                        <tr aria-hidden="true"><td colSpan="7" style={{ height: `${paddingBottom}px`, padding: 0 }} /></tr>
+                                    )}
+                                    </>
                                 )}
                             </tbody>
                         </table>
                     </div>
+                    )}
 
-                    {/* Mobile View Card System */}
-                    <div className="md:hidden p-3.5 sm:p-5 space-y-3">
+                    {/* Mobile View Card System (solo montado en viewport < 768px para eliminar DOM duplicado) */}
+                    {!isDesktopViewport && (
+                    <div className="p-3.5 sm:p-5 space-y-3">
                         {loading ? (
                             <div className="py-20 text-center animate-pulse text-primary-500 font-black uppercase text-xs tracking-widest flex flex-col items-center gap-2">
                                 <RefreshCw size={24} className="animate-spin" />
@@ -1038,6 +1088,7 @@ export default function SalesHistory() {
                             })
                         )}
                     </div>
+                    )}
 
                     {/* Load More Button & Summary Bar */}
                     <div className="p-4 sm:p-6 bg-slate-50/50 dark:bg-black/20 border-t border-slate-200/60 dark:border-white/5 flex flex-col sm:flex-row items-center justify-between gap-3">

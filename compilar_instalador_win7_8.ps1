@@ -1,9 +1,11 @@
 ﻿# ==============================================================================
 # ISAAC POS - Compilador de Instalador Especial para Windows 7, 8 y 8.1
 # ==============================================================================
+# NOTA DE CICLO DE VIDA: Edicion Legacy (best-effort / deprecated) basada en
+# Electron 22.3.27 (Chromium 108 EOL). Para Windows 10/11 utilice siempre la
+# edicion Modern (Electron 45 + 7/7 Fuses).
 # Genera:
 #   dist_installers\3_IsaacPOS_Windows7_8_8.1_Setup.exe
-#   3_IsaacPOS_Windows7_8_8.1_Setup.exe (en la raíz del proyecto)
 #
 # Motor: Electron 22.3.27 (Chromium 108 + Node.js 16.17.1 embebidos)
 # Base de datos: PostgreSQL 16 (Servidor Local o modo Caja Terminal LAN)
@@ -54,16 +56,41 @@ if ($vcManifest.Count -eq 3) {
     [System.IO.File]::WriteAllText((Join-Path $vcStageDir "manifest.sha256.json"), ($vcManifest | ConvertTo-Json), $utf8NoBomBuild)
 }
 
-# 3. Compilar instalador NSIS con electron-builder
-Write-Host "`n[2/3] Compilando instalador NSIS con motor Electron 22.3.27..." -ForegroundColor Yellow
+# 3. Parchear temporalmente CSS Tailwind v4 (color-mix -> rgba) para Chromium 108 (Win 7/8) y compilar NSIS
+Write-Host "`n[2/3] Aplicando parche CSS Chromium 108 y compilando instalador NSIS (Electron 22.3.27)..." -ForegroundColor Yellow
+$publicAssetsDir = "$backendDir\public\assets"
+$cssPatchScript = "$rootDir\american-pos-frontend\scripts\patch_legacy_css_win7.cjs"
+$cssBackupDir = Join-Path $env:TEMP ("isaac_legacy_css_bak_" + [guid]::NewGuid().ToString("N"))
+$cssPatched = $false
+
 Push-Location $backendDir
 try {
+    if ((Test-Path $publicAssetsDir) -and (Test-Path $cssPatchScript)) {
+        New-Item -ItemType Directory -Path $cssBackupDir -Force | Out-Null
+        Get-ChildItem -Path $publicAssetsDir -Filter "*.css" -File | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination (Join-Path $cssBackupDir $_.Name) -Force
+        }
+        & node $cssPatchScript $publicAssetsDir
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Fallo el post-procesador CSS Legacy para Chromium 108."
+            exit 1
+        }
+        $cssPatched = $true
+    }
+
     cmd.exe /c "npx electron-builder --config electron-builder.legacy.json --win nsis"
     if ($LASTEXITCODE -ne 0 -and !(Test-Path "$backendDir\dist_final_installer\$installerName")) {
         Write-Error "Fallo durante la compilacion con electron-builder."
         exit 1
     }
 } finally {
+    if ($cssPatched -and (Test-Path $cssBackupDir)) {
+        Get-ChildItem -Path $cssBackupDir -Filter "*.css" -File | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination (Join-Path $publicAssetsDir $_.Name) -Force
+        }
+        Remove-Item -Path $cssBackupDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host "CSS original de public/assets restaurado intacto tras empaquetado Legacy." -ForegroundColor DarkGray
+    }
     Pop-Location
 }
 

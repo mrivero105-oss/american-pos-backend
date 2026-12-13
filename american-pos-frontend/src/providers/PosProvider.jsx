@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import toast from 'react-hot-toast';
 import api from '../services/api';
-import { PosContext } from '../hooks/PosContext';
+import { PosContext, PosSearchContext } from '../hooks/PosContext';
 import { useSocket } from '../hooks/SocketContext';
 import { useAuth } from '../hooks/AuthContext';
 import secureMobileStorage from '../utils/secureMobileStorage';
@@ -1131,6 +1131,11 @@ export function PosProvider({ children }) {
     const activeEffectiveEuroRate = isSingleCountryActive ? 0 : (Number(euroRate) || 0);
     const activeEffectiveMode = isUsdOnlyActive ? 'USD' : (isSingleCountryActive ? 'SINGLE' : currencyMode);
 
+    const searchContextValue = useMemo(() => ({
+        searchTerm,
+        setSearchTerm: setSearchTermVal
+    }), [searchTerm, setSearchTermVal]);
+
     const value = useMemo(() => ({
         isHydrating,
         cart: posState.cart,
@@ -1140,7 +1145,6 @@ export function PosProvider({ children }) {
         setSelectedCustomer,
         discountActive: posState.discountActive,
         setDiscountActive,
-        searchTerm: searchTerm,
         setSearchTerm: setSearchTermVal,
         heldSales,
         setHeldSales,
@@ -1181,7 +1185,7 @@ export function PosProvider({ children }) {
         handleRestoreDraft,
         handleDiscardDraft
     }), [
-        posState, searchTerm, heldSales, activeEffectiveRate, activeEffectiveEuroRate, activeEffectiveMode, isUsdOnlyActive, isDollarCountryActive, country, globalSettings, businessMode,
+        posState, heldSales, activeEffectiveRate, activeEffectiveEuroRate, activeEffectiveMode, isUsdOnlyActive, isDollarCountryActive, country, globalSettings, businessMode,
         registerId, registerDisplayName, allowedCategories, setAllowedCategories, allowedProducts, setAllowedProducts, posViewMode, isHydrating, isShiftOpen, currentShift,
         activePromotions, refreshActivePromotions, promoEvaluation,
         setCart, setSelectedCustomer, setDiscountActive, setSearchTermVal, 
@@ -1202,7 +1206,9 @@ export function PosProvider({ children }) {
 
     return (
         <PosContext.Provider value={value}>
-            {children}
+            <PosSearchContext.Provider value={searchContextValue}>
+                {children}
+            </PosSearchContext.Provider>
         </PosContext.Provider>
     );
 }

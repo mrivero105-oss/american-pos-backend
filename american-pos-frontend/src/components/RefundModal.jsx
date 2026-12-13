@@ -199,8 +199,9 @@ export default function RefundModal({ isOpen, onClose, sale, onRefundSuccess, in
 
                             {/* Reason */}
                             <div className="space-y-1.5">
-                                <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider px-1">Motivo de la Devolución</label>
+                                <label htmlFor="refund-reason-input" className="text-xs font-semibold text-slate-500 uppercase tracking-wider px-1">Motivo de la Devolución</label>
                                 <textarea
+                                    id="refund-reason-input"
                                     value={reason}
                                     onChange={(e) => setReason(e.target.value)}
                                     placeholder="Ej: Producto defectuoso, cambio de opinión..."

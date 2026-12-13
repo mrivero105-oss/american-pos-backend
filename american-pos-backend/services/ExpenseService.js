@@ -189,28 +189,31 @@ class ExpenseService {
                     );
                 }
 
-                // Sincronizar con CashMovement si cambió el monto, moneda o descripción
+                // Sincronizar con CashMovement si cambió el monto, moneda o descripción (aislado en SAVEPOINT PG16)
                 if (normalizedUpdate.amount !== undefined || normalizedUpdate.nativeAmount !== undefined || normalizedUpdate.description !== undefined) {
+                    const { runInSavepoint } = require('../database/connection');
                     try {
-                        const { CashMovement } = require('../database/models');
-                        const updates = {};
-                        const finalCur = (normalizedUpdate.currency || updatedExpense.currency || 'USD').toUpperCase();
-                        if (normalizedUpdate.amount !== undefined || normalizedUpdate.nativeAmount !== undefined) {
-                            if (finalCur === 'VES' && parseFloat(normalizedUpdate.nativeAmount) > 0) {
-                                updates.amount = parseFloat(normalizedUpdate.nativeAmount);
-                            } else {
-                                updates.amount = parseFloat(normalizedUpdate.amount ?? updatedExpense.amount);
+                        await runInSavepoint(t, 'expense_cash_upd', async () => {
+                            const { CashMovement } = require('../database/models');
+                            const updates = {};
+                            const finalCur = (normalizedUpdate.currency || updatedExpense.currency || 'USD').toUpperCase();
+                            if (normalizedUpdate.amount !== undefined || normalizedUpdate.nativeAmount !== undefined) {
+                                if (finalCur === 'VES' && parseFloat(normalizedUpdate.nativeAmount) > 0) {
+                                    updates.amount = parseFloat(normalizedUpdate.nativeAmount);
+                                } else {
+                                    updates.amount = parseFloat(normalizedUpdate.amount ?? updatedExpense.amount);
+                                }
+                                updates.currency = finalCur;
                             }
-                            updates.currency = finalCur;
-                        }
-                        if (normalizedUpdate.description !== undefined) updates.reason = `Gasto: ${normalizedUpdate.description} [${id}]`;
-                        await CashMovement.update(updates, {
-                            where: {
-                                companyId,
-                                type: 'expense',
-                                reason: { [Op.like]: `%[${id}]%` }
-                            },
-                            transaction: t
+                            if (normalizedUpdate.description !== undefined) updates.reason = `Gasto: ${normalizedUpdate.description} [${id}]`;
+                            await CashMovement.update(updates, {
+                                where: {
+                                    companyId,
+                                    type: 'expense',
+                                    reason: { [Op.like]: `%[${id}]%` }
+                                },
+                                transaction: t
+                            });
                         });
                     } catch (e) {
                         console.warn('[ExpenseService] Error al actualizar CashMovement asociado:', e.message);
@@ -247,16 +250,19 @@ class ExpenseService {
 
             const deleted = await Expense.destroy({ where: { id, companyId }, transaction: t });
             if (deleted) {
-                // Eliminar movimiento de caja asociado para mantener el arqueo exacto
+                // Eliminar movimiento de caja asociado para mantener el arqueo exacto (aislado en SAVEPOINT PG16)
+                const { runInSavepoint } = require('../database/connection');
                 try {
-                    const { CashMovement } = require('../database/models');
-                    await CashMovement.destroy({
-                        where: {
-                            companyId,
-                            type: 'expense',
-                            reason: { [Op.like]: `%[${id}]%` }
-                        },
-                        transaction: t
+                    await runInSavepoint(t, 'expense_cash_del', async () => {
+                        const { CashMovement } = require('../database/models');
+                        await CashMovement.destroy({
+                            where: {
+                                companyId,
+                                type: 'expense',
+                                reason: { [Op.like]: `%[${id}]%` }
+                            },
+                            transaction: t
+                        });
                     });
                 } catch (e) {
                     console.warn('[ExpenseService] Error al eliminar CashMovement asociado:', e.message);

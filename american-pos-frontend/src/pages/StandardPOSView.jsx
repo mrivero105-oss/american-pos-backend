@@ -12,7 +12,7 @@ import { useAuth } from '../hooks/AuthContext';
 import { useNavigate, useLocation } from 'react-router-dom';
 import api from '../services/api';
 import { db } from '../services/db';
-import { usePos } from '../hooks/PosContext';
+import { usePos, usePosSearch } from '../hooks/PosContext';
 import { useSocket } from '../hooks/SocketContext';
 import { lazy, Suspense } from 'react';
 import CheckoutModal from '../components/CheckoutModal';
@@ -52,8 +52,6 @@ export default function POS() {
         heldSales,
         setHeldSales,
         clearPosState,
-        searchTerm,
-        setSearchTerm,
         exchangeRate,
         currencyMode,
         registerId,
@@ -64,10 +62,13 @@ export default function POS() {
         posViewMode,
         setPosViewMode,
         isHydrating,
+        isShiftOpen,
+        promptOpenCashShift,
         promoEvaluation,
         appliedPromotions,
         totalPromoSavings
     } = usePos();
+    const { searchTerm, setSearchTerm } = usePosSearch();
     const { socket } = useSocket();
     const { layoutStyle, posLayout, viewLayout, setViewLayout, theme } = useTheme();
 
@@ -1235,6 +1236,8 @@ export default function POS() {
         isCheckoutOpen,
         isReceiptOpen,
         isActionModalOpen: actionDialog.isOpen,
+        isShiftOpen,
+        promptOpenCashShift,
         cartLength: localCart.length,
         localCart,
         filteredProducts: unifiedProductsForKeyboard,

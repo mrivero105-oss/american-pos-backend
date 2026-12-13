@@ -109,6 +109,13 @@ function stopEphemeralSetupServer() {
     }
 }
 
+// 🔒 Aislamiento hermético para pruebas automatizadas (nunca toca %APPDATA% de producción ni compite con SingleInstanceLock)
+if (process.env.ISAAC_TEST_ISOLATED === '1' && process.env.USER_DATA_PATH) {
+    try {
+        app.setPath('userData', process.env.USER_DATA_PATH);
+    } catch (_) {}
+}
+
 // 🔒 SINGLE INSTANCE LOCK: Evitar doble inicio al encender la PC o al abrir el acceso directo varias veces
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {

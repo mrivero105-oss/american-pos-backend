@@ -320,28 +320,28 @@ export default function BlindClosureModal(props) {
 
                         <div className="space-y-4 max-w-sm mx-auto">
                             <div className="space-y-1">
-                                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">{isSingleCurrencyMode(businessSettings) ? 'Total Tarjeta / Débito ($)' : 'Total Cierre Punto Venta (Bs)'}</label>
-                                <input type="number" inputMode="decimal" min="0" step="any" value={closureData.card || ''} onChange={(e) => setClosureData({...closureData, card: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 font-black text-xl text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
+                                <label htmlFor="blind-card-input" className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">{isSingleCurrencyMode(businessSettings) ? 'Total Tarjeta / Débito ($)' : 'Total Cierre Punto Venta (Bs)'}</label>
+                                <input id="blind-card-input" type="number" inputMode="decimal" min="0" step="any" value={closureData.card || ''} onChange={(e) => setClosureData({...closureData, card: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 font-black text-xl text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
                             </div>
                             {!isSingleCurrencyMode(businessSettings) && (
                                 <div className="space-y-1">
-                                    <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Total Pago Móvil (Bs)</label>
-                                    <input type="number" inputMode="decimal" min="0" step="any" value={closureData.mobile || ''} onChange={(e) => setClosureData({...closureData, mobile: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 font-black text-xl text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
+                                    <label htmlFor="blind-mobile-input" className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Total Pago Móvil (Bs)</label>
+                                    <input id="blind-mobile-input" type="number" inputMode="decimal" min="0" step="any" value={closureData.mobile || ''} onChange={(e) => setClosureData({...closureData, mobile: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 font-black text-xl text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
                                 </div>
                             )}
                             <div className="space-y-1">
-                                <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">{isSingleCurrencyMode(businessSettings) ? 'Total Transferencia / Zelle ($)' : 'Total Zelle ($)'}</label>
-                                <input type="number" inputMode="decimal" min="0" step="any" value={closureData.zelle || ''} onChange={(e) => setClosureData({...closureData, zelle: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 font-black text-xl text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
+                                <label htmlFor="blind-zelle-input" className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">{isSingleCurrencyMode(businessSettings) ? 'Total Transferencia / Zelle ($)' : 'Total Zelle ($)'}</label>
+                                <input id="blind-zelle-input" type="number" inputMode="decimal" min="0" step="any" value={closureData.zelle || ''} onChange={(e) => setClosureData({...closureData, zelle: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 font-black text-xl text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
                             </div>
                             {!isSingleCurrencyMode(businessSettings) && (
                                 <div className="grid grid-cols-2 gap-3">
                                     <div className="space-y-1">
-                                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Efectivo EUR (€)</label>
-                                        <input type="number" inputMode="decimal" min="0" step="any" value={closureData.eur || ''} onChange={(e) => setClosureData({...closureData, eur: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-3 py-3 font-black text-lg text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
+                                        <label htmlFor="blind-eur-input" className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Efectivo EUR (€)</label>
+                                        <input id="blind-eur-input" type="number" inputMode="decimal" min="0" step="any" value={closureData.eur || ''} onChange={(e) => setClosureData({...closureData, eur: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-3 py-3 font-black text-lg text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
                                     </div>
                                     <div className="space-y-1">
-                                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Binance USDT</label>
-                                        <input type="number" inputMode="decimal" min="0" step="any" value={closureData.usdt || ''} onChange={(e) => setClosureData({...closureData, usdt: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-3 py-3 font-black text-lg text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
+                                        <label htmlFor="blind-usdt-input" className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Binance USDT</label>
+                                        <input id="blind-usdt-input" type="number" inputMode="decimal" min="0" step="any" value={closureData.usdt || ''} onChange={(e) => setClosureData({...closureData, usdt: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-3 py-3 font-black text-lg text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
                                     </div>
                                 </div>
                             )}

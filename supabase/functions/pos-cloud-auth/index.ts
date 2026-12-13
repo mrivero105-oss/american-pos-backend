@@ -91,11 +91,22 @@ async function sha256Hex(input: string): Promise<string> {
     .join('');
 }
 
+function getTrustedClientIp(req: Request): string {
+  const cfIp = (req.headers.get('cf-connecting-ip') || '').trim();
+  if (cfIp) return cfIp;
+  const realIp = (req.headers.get('x-real-ip') || '').trim();
+  if (realIp) return realIp;
+  const xffParts = (req.headers.get('x-forwarded-for') || '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  // Usar el último hop agregado por el reverse proxy (evita spoofing del primer elemento XFF)
+  return xffParts.length > 0 ? xffParts[xffParts.length - 1] : 'unknown';
+}
+
 function getClientKey(req: Request, identifier: string): string {
-  const fwd = (req.headers.get('x-forwarded-for') || req.headers.get('cf-connecting-ip') || 'unknown')
-    .split(',')[0]
-    .trim();
-  return `${fwd}:${identifier}`;
+  const ip = getTrustedClientIp(req);
+  return `${ip}:${identifier}`;
 }
 
 function checkRateLimit(key: string): { blocked: boolean; minutesLeft: number } {

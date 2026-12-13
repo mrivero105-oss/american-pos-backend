@@ -94,6 +94,7 @@ ALTER TABLE public.cloud_ventas ADD COLUMN IF NOT EXISTS sucursal_id TEXT NOT NU
 ALTER TABLE public.cloud_ventas ADD COLUMN IF NOT EXISTS total_bs NUMERIC(14, 2) NOT NULL DEFAULT 0;
 ALTER TABLE public.cloud_ventas ADD COLUMN IF NOT EXISTS tasa_cambio NUMERIC(14, 4) NOT NULL DEFAULT 1;
 ALTER TABLE public.cloud_ventas ADD COLUMN IF NOT EXISTS cajero_nombre TEXT DEFAULT '';
+ALTER TABLE public.cloud_ventas ADD COLUMN IF NOT EXISTS cashier_id TEXT DEFAULT '';
 ALTER TABLE public.cloud_ventas ADD COLUMN IF NOT EXISTS estado TEXT NOT NULL DEFAULT 'completed';
 CREATE INDEX IF NOT EXISTS idx_cloud_ventas_fecha ON public.cloud_ventas (fecha_hora DESC);
 
@@ -112,6 +113,7 @@ CREATE TABLE IF NOT EXISTS public.cloud_cierres_caja (
 );
 ALTER TABLE public.cloud_cierres_caja ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT '2';
 ALTER TABLE public.cloud_cierres_caja ADD COLUMN IF NOT EXISTS sucursal_id TEXT NOT NULL DEFAULT 'principal';
+ALTER TABLE public.cloud_cierres_caja ADD COLUMN IF NOT EXISTS cashier_id TEXT DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_cloud_cierres_fecha ON public.cloud_cierres_caja (fecha_cierre DESC);
 
 -- 6. Directorio PRIVADO de usuarios sincronizados para autenticación Cloud 24/7
@@ -285,6 +287,18 @@ CREATE POLICY "pos_auth_read_cloud_ventas"
     USING (
         COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_active')::boolean, false) = true
         AND company_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_company_id'), '')
+        AND (
+            LOWER(COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_role'), '')) IN ('admin', 'owner', 'superadmin', 'manager', 'supervisor', 'gerente', 'administrador')
+            OR (
+                COALESCE(cashier_id, '') <> ''
+                AND cashier_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_user_id'), '')
+            )
+            OR (
+                COALESCE(cashier_id, '') = ''
+                AND COALESCE(cajero_nombre, '') <> ''
+                AND LOWER(cajero_nombre) = LOWER(COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_name'), ''))
+            )
+        )
     );
 
 DROP POLICY IF EXISTS "pos_auth_read_cloud_cierres" ON public.cloud_cierres_caja;
@@ -295,6 +309,18 @@ CREATE POLICY "pos_auth_read_cloud_cierres"
     USING (
         COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_active')::boolean, false) = true
         AND company_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_company_id'), '')
+        AND (
+            LOWER(COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_role'), '')) IN ('admin', 'owner', 'superadmin', 'manager', 'supervisor', 'gerente', 'administrador')
+            OR (
+                COALESCE(cashier_id, '') <> ''
+                AND cashier_id = COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_user_id'), '')
+            )
+            OR (
+                COALESCE(cashier_id, '') = ''
+                AND COALESCE(cajero_nombre, '') <> ''
+                AND LOWER(cajero_nombre) = LOWER(COALESCE(((select auth.jwt()) -> 'app_metadata' ->> 'pos_name'), ''))
+            )
+        )
     );
 
 DROP POLICY IF EXISTS "pos_auth_read_cloud_ventas_moviles" ON public.cloud_ventas_moviles;
