@@ -727,9 +727,17 @@ class ProductService {
                 );
             }
 
+            const createdPresentations = await ProductPresentation.findAll({
+                where: { productId },
+                order: [['orderIndex', 'ASC']],
+                raw: true,
+                transaction: t
+            }).catch(() => []);
+
             await t.commit();
             this.invalidateCatalogCache(companyId);
             const plainProduct = newProduct.get({ plain: true });
+            plainProduct.Presentations = createdPresentations || [];
             await this._logAudit(reqUser, 'CREATE_PRODUCT', `Creado producto: ${plainProduct.name}`, productId, null, plainProduct);
             return plainProduct;
         } catch (error) {
@@ -831,10 +839,19 @@ class ProductService {
                     { replaceExisting: true }
                 );
             }
+
+            const currentPresentations = await ProductPresentation.findAll({
+                where: { productId },
+                order: [['orderIndex', 'ASC']],
+                raw: true,
+                transaction: t
+            }).catch(() => []);
             
             await t.commit();
             this.invalidateCatalogCache(companyId);
-            return updatedProduct.get({ plain: true });
+            const plainUpdated = updatedProduct.get({ plain: true });
+            plainUpdated.Presentations = currentPresentations || [];
+            return plainUpdated;
 
         } catch (error) {
             await t.rollback();

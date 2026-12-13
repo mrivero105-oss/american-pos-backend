@@ -1,10 +1,14 @@
-import { useState, useMemo, useCallback } from 'react';
-import api from '../../services/api';
+import { useState, useMemo, useCallback, useRef } from 'react';
+import api, { isRemotePublicUrl } from '../../services/api';
 import localDb from '../../db/localDb';
 import { db as primaryDb } from '../../services/db';
 import lanSyncService from '../../services/lanSyncService';
+import cloudAuthAndDataService from '../../services/cloudAuthAndDataService';
 import mobilePrinterService from '../../services/mobilePrinterService';
 import { normalizeProductImage } from '../../utils/imageProcess';
+import { getActiveServerFingerprint } from '../../utils/mobileResilience';
+import { buildPresentationFormState, buildPresentationPayload } from '../../domain/productPresentations';
+import { isOfflineNoNetworkMode } from '../../domain/salesOffline';
 import { playSuccessSound, playErrorSound } from '../../utils/sounds';
 import { triggerHaptic } from '../../utils/haptics';
 
@@ -46,8 +50,12 @@ export function useMobileQuickForms({
   setIsCustomerSelectModalOpen,
   whatsAppModalData,
   setWhatsAppModalData,
+  isOnline = true,
+  socketConnected = false,
+  serverHealth = null,
   showToast
 }) {
+  const editingProductRef = useRef(null);
   // Producto rápido
   const [productFormData, setProductFormData] = useState({
     id: null,
@@ -283,10 +291,8 @@ export function useMobileQuickForms({
       ? Number(product.margin).toFixed(1).replace(/\.0$/, '')
       : (costU > 0 && priceU > 0 ? (((priceU - costU) / costU) * 100).toFixed(1).replace(/\.0$/, '') : '');
 
-    const upb = Number(product.unitsPerBulk || 0);
-    const bp = Number(product.bulkPrice || 0);
-    const upmb = Number(product.unitsPerMidBulk || 0);
-    const mbp = Number(product.midBulkPrice || 0);
+    editingProductRef.current = product;
+    const presState = buildPresentationFormState(product, exchangeRate);
 
     setProductFormData({
       id: product.id,
@@ -304,18 +310,7 @@ export function useMobileQuickForms({
       allowNegative: Boolean(product.allowNegative),
       taxStatus: product.taxStatus || 'gravable',
       imageUri: product.imageUrl || product.imageUri || product.image || '',
-      bulkUnitName: product.bulkUnitName || 'Caja',
-      unitsPerBulk: upb > 1 ? String(upb) : '',
-      bulkPrice: bp > 0 ? String(bp) : '',
-      bulkPriceBs: (product.bulkPriceBs && Number(product.bulkPriceBs) > 0) ? String(product.bulkPriceBs) : (bp > 0 ? String((bp * exchangeRate).toFixed(2)) : ''),
-      bulkBarcode: product.bulkBarcode || '',
-      bulkCost: product.bulkCost ? String(product.bulkCost) : '',
-      enableMidBulk: Boolean(upmb > 1 || mbp > 0),
-      midBulkUnitName: product.midBulkUnitName || 'Media Caja',
-      unitsPerMidBulk: upmb > 1 ? String(upmb) : '',
-      midBulkPrice: mbp > 0 ? String(mbp) : '',
-      midBulkPriceBs: (product.midBulkPriceBs && Number(product.midBulkPriceBs) > 0) ? String(product.midBulkPriceBs) : (mbp > 0 ? String((mbp * exchangeRate).toFixed(2)) : ''),
-      midBulkBarcode: product.midBulkBarcode || '',
+      ...presState,
       batchNumber: product.batchNumber || '',
       expirationDate: product.expirationDate || '',
       es_controlado: Boolean(product.es_controlado),
@@ -332,7 +327,9 @@ export function useMobileQuickForms({
       showToast('No tienes permisos para crear productos', 'error');
       return;
     }
+    editingProductRef.current = null;
     const rawBarcode = typeof initialBarcode === 'string' ? initialBarcode.trim() : '';
+    const emptyPresState = buildPresentationFormState(null);
     setProductFormData({
       id: null,
       name: '',
@@ -349,18 +346,7 @@ export function useMobileQuickForms({
       allowNegative: false,
       taxStatus: 'gravable',
       imageUri: '',
-      bulkUnitName: 'Caja',
-      unitsPerBulk: '',
-      bulkPrice: '',
-      bulkPriceBs: '',
-      bulkBarcode: '',
-      bulkCost: '',
-      enableMidBulk: false,
-      midBulkUnitName: 'Media Caja',
-      unitsPerMidBulk: '',
-      midBulkPrice: '',
-      midBulkPriceBs: '',
-      midBulkBarcode: '',
+      ...emptyPresState,
       batchNumber: '',
       expirationDate: '',
       es_controlado: false,
@@ -477,10 +463,12 @@ export function useMobileQuickForms({
     if (isNaN(stock) || stock < 0) { showToast('Ingresa un stock numérico válido'); return; }
 
     setIsSavingProduct(true);
-    const upb = parseFloat(productFormData.unitsPerBulk) || 1;
-    const bp = parseFloat(productFormData.bulkPrice) || (upb > 1 && price > 0 ? Number((price * upb).toFixed(2)) : 0);
-    const upmb = productFormData.enableMidBulk ? (parseFloat(productFormData.unitsPerMidBulk) || 0) : 0;
-    const mbp = productFormData.enableMidBulk ? (parseFloat(productFormData.midBulkPrice) || 0) : 0;
+    const presPayload = buildPresentationPayload(productFormData, {
+      price,
+      cost: cost || 0,
+      exchangeRate,
+      includeCosts: canViewCostsMobile
+    });
 
     const payload = {
       name,
@@ -501,17 +489,7 @@ export function useMobileQuickForms({
       taxStatus: productFormData.taxStatus || 'gravable',
       imageUri: productFormData.imageUri || null,
       imageUrl: productFormData.imageUri || null,
-      bulkUnitName: productFormData.bulkUnitName || 'Caja',
-      unitsPerBulk: upb,
-      bulkPrice: bp,
-      bulkPriceBs: bp > 0 ? (bp * exchangeRate) : 0,
-      bulkBarcode: productFormData.bulkBarcode ? productFormData.bulkBarcode.trim() : null,
-      ...(canViewCostsMobile ? { bulkCost: parseFloat(productFormData.bulkCost) || ((cost || 0) * upb) } : {}),
-      midBulkUnitName: productFormData.midBulkUnitName || 'Media Caja',
-      unitsPerMidBulk: upmb,
-      midBulkPrice: mbp,
-      midBulkPriceBs: mbp > 0 ? (mbp * exchangeRate) : 0,
-      midBulkBarcode: productFormData.midBulkBarcode ? productFormData.midBulkBarcode.trim() : null,
+      ...presPayload,
       batchNumber: productFormData.batchNumber ? productFormData.batchNumber.trim() : null,
       expirationDate: productFormData.expirationDate || null,
       es_controlado: Boolean(productFormData.es_controlado),
@@ -520,21 +498,54 @@ export function useMobileQuickForms({
     };
 
     try {
+      const isFastOffline = Boolean(
+        isOfflineNoNetworkMode() ||
+        !isOnline ||
+        cloudAuthAndDataService.isCloudOnlyMode() ||
+        (serverHealth === false && !socketConnected && !lanSyncService?.socket?.connected)
+      );
+      if (isFastOffline) {
+        const fastErr = new Error('OFFLINE_FASTPATH_PRODUCT_SAVE');
+        fastErr.isOfflineFastPath = true;
+        throw fastErr;
+      }
+
+      const activeBase = String(api?.defaults?.baseURL || '');
+      const saveTimeoutMs = (activeBase && isRemotePublicUrl(activeBase)) ? 4500 : 2800;
+
       let savedProd;
       if (productFormData.isNew) {
-        const res = await api.post('/products', payload, { timeout: 5000 });
-        savedProd = res.data?.product || res.data || { ...payload, id: `p_${Date.now()}` };
+        const res = await api.post('/products', payload, { timeout: saveTimeoutMs });
+        const rawSaved = res.data?.product || res.data || { ...payload, id: `p_${Date.now()}` };
+        savedProd = {
+          ...payload,
+          ...rawSaved,
+          Presentations: Array.isArray(rawSaved?.Presentations) ? rawSaved.Presentations : presPayload.presentations,
+          presentations: Array.isArray(rawSaved?.Presentations) ? rawSaved.Presentations : presPayload.presentations
+        };
         setProducts((prev) => [savedProd, ...prev]);
         showToast(`✅ Producto "${name}" creado exitosamente`);
       } else {
         const prodId = productFormData.id;
-        const res = await api.put(`/products/${prodId}`, payload, { timeout: 5000 });
-        savedProd = res.data?.product || res.data || { ...payload, id: prodId };
+        const res = await api.put(`/products/${prodId}`, payload, { timeout: saveTimeoutMs });
+        const rawSaved = res.data?.product || res.data || { ...payload, id: prodId };
+        const basePrev = editingProductRef.current && String(editingProductRef.current.id) === String(prodId)
+          ? editingProductRef.current
+          : {};
+        savedProd = {
+          ...basePrev,
+          ...payload,
+          ...rawSaved,
+          id: prodId,
+          Presentations: Array.isArray(rawSaved?.Presentations) ? rawSaved.Presentations : presPayload.presentations,
+          presentations: Array.isArray(rawSaved?.Presentations) ? rawSaved.Presentations : presPayload.presentations
+        };
         setProducts((prev) => prev.map((p) => (String(p.id) === String(prodId) ? { ...p, ...savedProd } : p)));
         showToast(`✅ "${name}" actualizado en el servidor PC`);
       }
 
       if (localDb && localDb.products) await localDb.products.put(savedProd).catch(() => {});
+      await primaryDb.put('products', savedProd).catch(() => {});
       try {
         if (lanSyncService.socket) {
           lanSyncService.socket.emit('product_updated', savedProd);
@@ -550,16 +561,29 @@ export function useMobileQuickForms({
         return;
       }
       const fallbackId = productFormData.isNew ? `off_prod_${Date.now()}` : productFormData.id;
-      const fallbackProd = { ...payload, id: fallbackId };
+      const basePrev = (!productFormData.isNew && editingProductRef.current && String(editingProductRef.current.id) === String(fallbackId))
+        ? editingProductRef.current
+        : {};
+      const fallbackProd = {
+        ...basePrev,
+        ...payload,
+        id: fallbackId,
+        Presentations: presPayload.presentations,
+        presentations: presPayload.presentations
+      };
       if (productFormData.isNew) {
         setProducts((prev) => [fallbackProd, ...prev]);
       } else {
         setProducts((prev) => prev.map((p) => (String(p.id) === String(fallbackId) ? { ...p, ...fallbackProd } : p)));
       }
       if (localDb && localDb.products) await localDb.products.put(fallbackProd).catch(() => {});
+      await primaryDb.put('products', fallbackProd).catch(() => {});
       try {
+        const queueId = `prod_sync_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
         await primaryDb.put('syncQueue', {
-          id: `prod_sync_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          id: queueId,
+          idempotencyKey: queueId,
+          serverFingerprint: getActiveServerFingerprint() || undefined,
           tempLocalId: fallbackId,
           endpoint: productFormData.isNew ? '/products' : `/products/${fallbackId}`,
           method: productFormData.isNew ? 'POST' : 'PUT',
@@ -575,7 +599,8 @@ export function useMobileQuickForms({
     }
   }, [
     productFormData, canCreateProductsMobile, canEditCatalogMobile, canViewCostsMobile,
-    exchangeRate, setProducts, countPendingOfflineSales, setIsQuickProductModalOpen, showToast
+    exchangeRate, isOnline, socketConnected, serverHealth,
+    setProducts, countPendingOfflineSales, setIsQuickProductModalOpen, showToast
   ]);
 
   const shareReceiptWhatsApp = useCallback((sale) => {

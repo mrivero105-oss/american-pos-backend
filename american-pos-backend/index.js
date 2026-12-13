@@ -1205,7 +1205,7 @@ const startServer = (ports, userDataPath = null) => {
             // Initial Adoption Sync for Mobile Devices (Requires terminal license and authorized sync/token)
             app.get(['/api/sync/initial-adoption', '/sync/initial-adoption'], waitForDb, verifySyncOrToken, verifyLicense, async (req, res) => {
                 try {
-                    const { Product, Customer, Supplier, User, BranchStock, VarianteProducto, ProductPresentation } = require('./database/models');
+                    const { Product, Customer, Supplier, User, BranchStock, VarianteProducto, ProductPresentation, Sale, SaleItem } = require('./database/models');
                     const { SETTINGS_FILE } = require('./config/paths');
                     const { readJson } = require('./utils/helpers');
                     const { isVenezuelaCountry, getRegionConfig, buildPublicRegionMetadata } = require('./constants/regionPresets');
@@ -1240,6 +1240,18 @@ const startServer = (ports, userDataPath = null) => {
                         req.user?.permissions?.canManageSuppliers === true ||
                         req.user?.permissions?.canManagePurchases === true ||
                         req.user?.permissions?.canManageInventory === true;
+                    const isSyncNodeActor = Boolean(req.user?.isSyncNode);
+                    const canViewAllSales = !isSyncNodeActor && (
+                        isSupervisorOrAboveRole(userRole) ||
+                        req.user?.permissions?.canViewSalesHistory === true
+                    );
+                    const canAdoptRecentSales = !isSyncNodeActor && Boolean(canViewAllSales || req.user?.id);
+                    const recentSalesWhere = {
+                        companyId: (companyId === '2' || companyId === 'default')
+                            ? { [Op.or]: ['2', 'default', null] }
+                            : companyId,
+                        ...(!canViewAllSales && req.user?.id ? { userId: req.user.id } : {})
+                    };
 
                     const loadSettingsCached = async () => {
                         let cached = cacheService.get('all_settings');
@@ -1251,7 +1263,7 @@ const startServer = (ports, userDataPath = null) => {
                     };
 
                     // Fast-Path Sin Producto Cartesiano ORM: consultas planas (raw: true) en paralelo + ensamblado O(N)
-                    const [rawProducts, customers, suppliers, cashiers, rawSettings] = await Promise.all([
+                    const [rawProducts, customers, suppliers, cashiers, rawSettings, rawRecentSales] = await Promise.all([
                         Product.findAll({
                             where: { status: 'active', companyId },
                             attributes: productAttributes,
@@ -1277,8 +1289,68 @@ const startServer = (ports, userDataPath = null) => {
                             attributes: ['id', 'username', 'name', 'role', 'avatarColor', 'companyId', 'defaultCurrency'],
                             raw: true
                         }),
-                        loadSettingsCached()
+                        loadSettingsCached(),
+                        canAdoptRecentSales
+                            ? Sale.findAll({
+                                where: recentSalesWhere,
+                                attributes: [
+                                    'id', 'date', 'total', 'subtotal', 'tax', 'discount', 'igtfAmount',
+                                    'paymentMethod', 'paymentMethods', 'customerId', 'customerName',
+                                    'userId', 'companyId', 'branchId', 'timestamp', 'status',
+                                    'exchangeRate', 'documentType', 'paymentStatus', 'registerId',
+                                    'registerName', 'receivedAmount', 'changeAmount', 'changeBreakdown',
+                                    'documentNumber', 'offlineDocumentNumber', 'cashierName', 'createdAt'
+                                ],
+                                order: [['date', 'DESC']],
+                                limit: 100,
+                                raw: true
+                            }).catch(() => [])
+                            : Promise.resolve([])
                     ]);
+
+                    let sales = Array.isArray(rawRecentSales) ? rawRecentSales : [];
+                    if (sales.length > 0) {
+                        const saleIds = sales.map((s) => s.id).filter(Boolean);
+                        const saleItemAttrs = [
+                            'id', 'saleId', 'productId', 'name', 'quantity', 'price', 'subtotal',
+                            'factorConversion', 'isBulk', 'unitsPerBulk', 'isMidBulk', 'unitsPerMidBulk',
+                            ...(canViewCosts ? ['cost'] : [])
+                        ];
+                        const saleItemsRaw = await SaleItem.findAll({
+                            where: { saleId: { [Op.in]: saleIds } },
+                            attributes: saleItemAttrs,
+                            raw: true
+                        }).catch(() => []);
+                        const itemsBySale = new Map();
+                        for (const item of (saleItemsRaw || [])) {
+                            const sid = String(item.saleId);
+                            let arr = itemsBySale.get(sid);
+                            if (!arr) { arr = []; itemsBySale.set(sid, arr); }
+                            arr.push(item);
+                        }
+                        sales = sales.map((s) => {
+                            const sid = String(s.id);
+                            const saleItems = itemsBySale.get(sid) || [];
+                            const totalNum = parseFloat(s.total) || 0;
+                            const rateNum = parseFloat(s.exchangeRate) || 1;
+                            const isoDate = s.date || s.createdAt || s.timestamp || null;
+                            return {
+                                ...s,
+                                id: sid,
+                                invoiceNumber: s.documentNumber || s.offlineDocumentNumber || sid,
+                                total: totalNum,
+                                totalUSD: totalNum,
+                                totalBS: Number((totalNum * rateNum).toFixed(2)),
+                                date: isoDate,
+                                created_at: isoDate,
+                                createdAt: s.createdAt || isoDate,
+                                status: s.status || 'synced',
+                                isOffline: false,
+                                SaleItems: saleItems,
+                                items: saleItems
+                            };
+                        });
+                    }
 
                     const products = Array.isArray(rawProducts) ? rawProducts : [];
                     if (products.length > 0) {
@@ -1445,6 +1517,7 @@ const startServer = (ports, userDataPath = null) => {
                         customers,
                         suppliers,
                         cashiers,
+                        sales,
                         settings
                     });
                 } catch (err) {

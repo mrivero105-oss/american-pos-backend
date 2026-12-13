@@ -25,6 +25,12 @@ import mobilePrinterService from '../../services/mobilePrinterService';
 import { cacheAllProductImages } from '../../services/imageCache';
 import { getSupabaseHeaders, getSupabaseRestUrl, hasSupabaseConfig } from '../../config/supabaseConfig';
 import { isSoundMuted } from '../../utils/sounds';
+import {
+  normalizeSaleRecord,
+  isProtectedOfflineSale,
+  mergeAndSortSalesLists,
+  isOfflineNoNetworkMode
+} from '../../domain/salesOffline';
 
 export const getCleanProductId = (rawId) =>
   String(rawId || '').replace(/__bulk$|__mid$|__pres_.*$|__wpres_.*$|__srv_.*$/, '');
@@ -352,6 +358,12 @@ export function useMobileCatalogAndSync({
   const activeModuleRef = useRef(activeModule);
   useEffect(() => { activeModuleRef.current = activeModule; }, [activeModule]);
 
+  const serverHealthRef = useRef(serverHealth);
+  useEffect(() => { serverHealthRef.current = serverHealth; }, [serverHealth]);
+
+  const socketConnectedRef = useRef(socketConnected);
+  useEffect(() => { socketConnectedRef.current = socketConnected; }, [socketConnected]);
+
   const catalogSignatureRef = useRef('');
   const inFlightLoadProductsRef = useRef(null);
   const lastProductsSyncAtRef = useRef(0);
@@ -372,46 +384,79 @@ export function useMobileCatalogAndSync({
     }
   }, []);
 
-  const loadSalesHistory = useCallback(async () => {
+  const loadSalesHistory = useCallback(async (options = {}) => {
+    const forceRemote = Boolean(options?.forceRemote);
+    // 1. Lectura local íntegra y pintado INMEDIATO (<30ms) ANTES de cualquier consulta de red.
+    //    Evita pantalla vacía durante 8-18s en modo offline y elimina fallos de orderBy('created_at') sobre camelCase.
     let localItems = [];
+    let initialProtectedSales = [];
     try {
-      if (localDb && localDb.sales) {
-        const readLocalSales = async () => {
-          try {
-            const orderedLocal = await localDb.sales.orderBy('created_at').reverse().limit(100).toArray();
-            return Array.isArray(orderedLocal) ? orderedLocal : [];
-          } catch (localErr) {
-            console.warn('[MobilePOS] Error ordenando ventas locales, usando respaldo:', localErr?.message || localErr);
-            const rawLocal = await localDb.sales.toArray();
-            const sortedFallback = Array.isArray(rawLocal)
-              ? [...rawLocal].sort((a, b) => {
-                  const ta = new Date(a?.created_at || a?.createdAt || a?.date || 0).getTime() || 0;
-                  const tb = new Date(b?.created_at || b?.createdAt || b?.date || 0).getTime() || 0;
-                  return tb - ta;
-                })
-              : [];
-            return sortedFallback.slice(0, 100);
-          }
-        };
-        const localRes = await readLocalWithSoftBudget(readLocalSales(), 350, (lateSales) => {
-          setSalesHistory((prev) => (Array.isArray(prev) && prev.length > 0 ? prev : lateSales));
+      const [allLocalRes, protectedRes] = await Promise.all([
+        (primaryDb && typeof primaryDb.getAll === 'function'
+          ? primaryDb.getAll('sales')
+          : (localDb?.sales ? localDb.sales.toArray() : Promise.resolve([]))
+        ).catch(() => []),
+        (primaryDb && typeof primaryDb.getOfflineProtectedSales === 'function'
+          ? primaryDb.getOfflineProtectedSales()
+          : Promise.resolve([])
+        ).catch(() => [])
+      ]);
+
+      localItems = Array.isArray(allLocalRes) ? allLocalRes : [];
+      initialProtectedSales = Array.isArray(protectedRes) && protectedRes.length > 0
+        ? protectedRes
+        : localItems.filter(isProtectedOfflineSale);
+
+      const immediateLocalMerged = mergeAndSortSalesLists({
+        protectedSales: initialProtectedSales,
+        localSales: localItems,
+        remoteSales: [],
+        remoteAuthoritative: false
+      });
+
+      // Pintar de inmediato lo disponible en SQLite/IndexedDB (sin esperar timeouts TCP/HTTP)
+      if (immediateLocalMerged.length > 0) {
+        setSalesHistory((prev) => {
+          const prevProtected = (Array.isArray(prev) ? prev : []).filter(isProtectedOfflineSale);
+          return mergeAndSortSalesLists({
+            protectedSales: [...initialProtectedSales, ...prevProtected],
+            localSales: immediateLocalMerged,
+            remoteSales: [],
+            remoteAuthoritative: false
+          });
         });
-        localItems = localRes.items;
       }
     } catch (fallbackErr) {
       console.warn('[MobilePOS] Error leyendo ventas locales:', fallbackErr?.message || fallbackErr);
     }
 
+    await countPendingOfflineSales();
+
+    // 2. Fast-Path Offline: si no hay red o la PC está confirmada offline y no hay Cloud disponible, terminar al instante.
+    const isOfflineMode = isOfflineNoNetworkMode();
+    const canReadCloud = cloudAuthAndDataService.canReadFromSupabaseCloud();
+    const isCloudOnly = cloudAuthAndDataService.isCloudOnlyMode();
+    const isPcKnownDown = serverHealthRef.current === false && !lanSyncService?.socket?.connected && !socketConnectedRef.current;
+
+    if (isOfflineMode && !canReadCloud && !forceRemote) {
+      return;
+    }
+    if (isPcKnownDown && !canReadCloud && !isCloudOnly && !forceRemote) {
+      return;
+    }
+
     let remoteItems = [];
     let fetchedFromPc = false;
-    if (cloudAuthAndDataService.isCloudOnlyMode()) {
+    if (isCloudOnly || (isPcKnownDown && canReadCloud && !forceRemote)) {
       const cloudRes = await cloudAuthAndDataService.fetchCloudSales(150).catch(() => null);
       if (cloudRes?.ok && Array.isArray(cloudRes.sales)) {
         remoteItems = cloudRes.sales;
       }
-    } else {
+    } else if (!isOfflineMode || forceRemote) {
       try {
-        const res = await api.get('/sales?limit=100', { timeout: 8000 });
+        const activeBase = String(api?.defaults?.baseURL || '');
+        const salesTimeoutMs = (activeBase && isRemotePublicUrl(activeBase)) ? 5000 : 3500;
+        const res = await api.get('/sales?limit=100', { timeout: salesTimeoutMs });
         const rawList = Array.isArray(res.data)
           ? res.data
           : (res.data?.data || res.data?.sales || res.data?.rows || []);
@@ -419,7 +464,7 @@ export function useMobileCatalogAndSync({
         fetchedFromPc = true;
       } catch (_e) {
         console.warn('[MobilePOS] Error al cargar ventas del servidor:', _e);
-        if (cloudAuthAndDataService.canReadFromSupabaseCloud()) {
+        if (canReadCloud) {
           const cloudRes = await cloudAuthAndDataService.fetchCloudSales(150).catch(() => null);
           if (cloudRes?.ok && Array.isArray(cloudRes.sales)) {
             remoteItems = cloudRes.sales;
@@ -428,54 +473,41 @@ export function useMobileCatalogAndSync({
       }
     }
 
-    // Lectura íntegra de ventas protegidas (pending_sync + quarantined + pending) SIN límite 100 ni corte 350ms
-    let protectedOfflineSales = [];
+    // Si no llegaron ventas remotas y tampoco hubo respuesta nueva de PC, conservar la vista local recién pintada
+    if (!fetchedFromPc && remoteItems.length === 0) {
+      return;
+    }
+
+    // 3. Releer ventas protegidas frescas (por si el operador cobró una venta offline mientras el GET estaba en vuelo)
+    let protectedOfflineSales = initialProtectedSales;
     try {
       if (primaryDb && typeof primaryDb.getOfflineProtectedSales === 'function') {
         protectedOfflineSales = await primaryDb.getOfflineProtectedSales();
-      } else {
-        protectedOfflineSales = localItems.filter(
-          (s) => s && (s.status === 'pending_sync' || s.status === 'quarantined' || s.status === 'pending' || (s.status !== 'synced' && (s.isOffline === true || String(s.id || '').startsWith('off_'))))
-        );
       }
-    } catch {
-      protectedOfflineSales = localItems.filter(
-        (s) => s && (s.status === 'pending_sync' || s.status === 'quarantined' || s.status === 'pending' || (s.status !== 'synced' && (s.isOffline === true || String(s.id || '').startsWith('off_'))))
-      );
-    }
+    } catch { /* conservar initialProtectedSales */ }
 
-    const map = new Map();
-    protectedOfflineSales.forEach((s) => map.set(String(s.id), s));
-    localItems.forEach((s) => {
-      if (s?.id && !map.has(String(s.id))) {
-        map.set(String(s.id), s);
-      }
+    const merged = mergeAndSortSalesLists({
+      protectedSales: protectedOfflineSales,
+      localSales: localItems,
+      remoteSales: remoteItems,
+      remoteAuthoritative: fetchedFromPc
     });
-    remoteItems.forEach((s) => {
-      if (!map.has(String(s.id))) {
-        map.set(String(s.id), { ...s, status: s.status || 'synced', isOffline: false });
-      }
-    });
-
-    const getSortableTime = (saleObj) => {
-      const candidate = saleObj?.created_at || saleObj?.createdAt || saleObj?.timestamp || saleObj?.date;
-      const ms = candidate ? new Date(candidate).getTime() : 0;
-      return Number.isFinite(ms) ? ms : 0;
-    };
-
-    const merged = Array.from(map.values()).sort((a, b) => getSortableTime(b) - getSortableTime(a));
     setSalesHistory(merged);
 
-    // Persistir caché de ventas recientes (PC o Nube) en SQLite preservando SIEMPRE el 100% de pending_sync y quarantined
+    // 4. Persistir caché de ventas recientes normalizadas en SQLite preservando SIEMPRE el 100% de pending_sync y quarantined
     if ((fetchedFromPc || remoteItems.length > 0) && primaryDb && typeof primaryDb.replaceAllAtomic === 'function') {
       try {
         const protectedIds = new Set(protectedOfflineSales.map((s) => String(s.id)));
         const syncedRemote = remoteItems
-          .filter((s) => s?.id && !protectedIds.has(String(s.id)))
+          .map((s) => normalizeSaleRecord(s, { fallbackStatus: 'synced' }))
+          .filter((s) => s && !protectedIds.has(s.id))
           .slice(0, 120)
-          .map((s) => ({ ...s, status: s.status || 'synced', isOffline: false }));
-        if (syncedRemote.length > 0) {
-          await primaryDb.replaceAllAtomic('sales', [...protectedOfflineSales, ...syncedRemote], 'id');
+          .map((s) => ({ ...s, isOffline: false }));
+        const normalizedProtected = protectedOfflineSales
+          .map((s) => normalizeSaleRecord(s))
+          .filter(Boolean);
+        if (syncedRemote.length > 0 || normalizedProtected.length > 0) {
+          await primaryDb.replaceAllAtomic('sales', [...normalizedProtected, ...syncedRemote], 'id');
         }
       } catch { /* Caché best-effort */ }
     }
@@ -1030,7 +1062,13 @@ export function useMobileCatalogAndSync({
   });
 
   useEffect(() => {
-    if (activeModule === 'sales' || activeModule === 'cash') {
+    if (
+      activeModule === 'sales' ||
+      activeModule === 'cash' ||
+      activeModule === 'owner-dashboard' ||
+      activeModule === 'bi' ||
+      activeModule === 'reports'
+    ) {
       loadSalesHistoryRef.current?.();
     }
   }, [activeModule]);
@@ -1045,6 +1083,7 @@ export function useMobileCatalogAndSync({
     const secondaryInitTimer = setTimeout(() => {
       loadCustomersRef.current?.();
       loadPromotionsRef.current?.();
+      loadSalesHistoryRef.current?.();
       countPendingOfflineSales();
     }, 800);
 
@@ -1201,19 +1240,21 @@ export function useMobileCatalogAndSync({
         if (Array.isArray(directCustomers) && directCustomers.length > 0) {
           setCustomers(directCustomers);
         }
-        if (Array.isArray(detail.sales) && detail.sales.length > 0) {
+        const directSales = Array.isArray(detail.sales) && detail.sales.length > 0
+          ? detail.sales
+          : await primaryDb.getAll('sales').catch(() => []);
+        if (Array.isArray(directSales) && directSales.length > 0) {
           setSalesHistory((prev) => {
-            const map = new Map();
-            (Array.isArray(prev) ? prev : []).forEach((s) => {
-              if (s?.id && (s.status === 'pending_sync' || s.isOffline)) map.set(String(s.id), s);
-            });
-            detail.sales.forEach((s) => {
-              if (s?.id && !map.has(String(s.id))) map.set(String(s.id), s);
-            });
-            return Array.from(map.values()).sort((a, b) => {
-              const ta = new Date(a?.created_at || a?.createdAt || a?.date || 0).getTime() || 0;
-              const tb = new Date(b?.created_at || b?.createdAt || b?.date || 0).getTime() || 0;
-              return tb - ta;
+            const prevList = Array.isArray(prev) ? prev : [];
+            const protectedList = [
+              ...prevList.filter(isProtectedOfflineSale),
+              ...directSales.filter(isProtectedOfflineSale)
+            ];
+            return mergeAndSortSalesLists({
+              protectedSales: protectedList,
+              localSales: prevList,
+              remoteSales: directSales,
+              remoteAuthoritative: false
             });
           });
         }

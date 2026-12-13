@@ -6,6 +6,11 @@ import { getSupabaseHeaders, getSupabaseRestUrl, hasSupabaseConfig } from '../co
 import cloudAuthAndDataService from './cloudAuthAndDataService';
 import secureMobileStorage from '../utils/secureMobileStorage';
 import {
+    normalizeSaleRecord,
+    isProtectedOfflineSale,
+    mergeAndSortSalesLists
+} from '../domain/salesOffline';
+import {
     fetchBusinessSettingsCached,
     fetchTaxSettingsCached,
     fetchExchangeRateCached,
@@ -289,6 +294,33 @@ async function persistProductsWithOfflineProtection(formattedProducts = []) {
 
     await persistCollectionAtomically('products', adjustedProducts, 'id');
     return adjustedProducts;
+}
+
+async function persistRecentSalesWithOfflineProtection(remoteSales = [], logPrefix = '[Sync]') {
+    if (!Array.isArray(remoteSales) || remoteSales.length === 0) return [];
+    try {
+        const protectedOffline = typeof db.getOfflineProtectedSales === 'function'
+            ? await db.getOfflineProtectedSales().catch(() => [])
+            : (await db.getAll('sales').catch(() => [])).filter(isProtectedOfflineSale);
+
+        const normalizedRemote = remoteSales
+            .map((s) => normalizeSaleRecord(s, { fallbackStatus: 'synced' }))
+            .filter(Boolean)
+            .slice(0, 150)
+            .map((s) => ({ ...s, isOffline: false }));
+
+        const merged = mergeAndSortSalesLists({
+            protectedSales: protectedOffline,
+            localSales: [],
+            remoteSales: normalizedRemote,
+            remoteAuthoritative: true
+        });
+        await db.replaceAllAtomic('sales', merged, 'id');
+        return merged;
+    } catch (saleErr) {
+        console.warn(`${logPrefix} Aviso persistiendo ventas recientes:`, saleErr?.message || saleErr);
+        return [];
+    }
 }
 
 export const syncService = {
@@ -738,6 +770,11 @@ export const syncService = {
                     persistAdoptedSettings(data.settings, data.companyId || activeCompany, '[DeepSync]');
                 }
 
+                // Guardar historial reciente de ventas para operación 100% offline (preservando ventas pending_sync)
+                if (Array.isArray(data.sales) && data.sales.length > 0) {
+                    await persistRecentSalesWithOfflineProtection(data.sales, '[DeepSync]');
+                }
+
                 adoptionSuccess = true;
                 notify({ 
                     phase: 'bundle_done', 
@@ -881,6 +918,7 @@ export const syncService = {
             // 2. Descargar lote unificado atómico
             let adoptionSuccess = false;
             let productsList = [];
+            let adoptedSales = [];
             try {
                 const adoptionRes = await api.get(buildInitialAdoptionUrl(activeCompany), { timeout: 12000 });
                 const data = adoptionRes.data;
@@ -927,6 +965,11 @@ export const syncService = {
                     // Ajustes, Impuestos, Multimonedas y Negocio
                     if (data.settings) {
                         persistAdoptedSettings(data.settings, data.companyId || activeCompany, '[AutoSync]');
+                    }
+
+                    // Ventas recientes para historial offline inmediato
+                    if (Array.isArray(data.sales) && data.sales.length > 0) {
+                        adoptedSales = await persistRecentSalesWithOfflineProtection(data.sales, '[AutoSync]');
                     }
 
                     adoptionSuccess = true;
@@ -981,7 +1024,13 @@ export const syncService = {
             localStorage.setItem('isaac_pos_initial_sync_done', 'true');
             lastAutoSyncCompletedAt = Date.now();
 
-            window.dispatchEvent(new CustomEvent('pos-data-synced', { detail: { timestamp, count: productsList.length } }));
+            window.dispatchEvent(new CustomEvent('pos-data-synced', {
+                detail: {
+                    timestamp,
+                    count: productsList.length,
+                    ...(adoptedSales.length > 0 ? { sales: adoptedSales, salesCount: adoptedSales.length } : {})
+                }
+            }));
             console.log(`✅ [AutoSync] Sesión sincronizada con éxito: ${productsList.length} productos listos.`);
             return { success: true, count: productsList.length };
         } catch (err) {
@@ -1078,20 +1127,9 @@ export const syncService = {
                 }
 
                 if (salesRes.status === 'fulfilled' && salesRes.value?.ok && Array.isArray(salesRes.value.sales) && salesRes.value.sales.length > 0) {
-                    persistedSales = salesRes.value.sales;
-                    try {
-                        const existingSales = await db.getAll('sales').catch(() => []);
-                        const pendingOnly = (existingSales || []).filter(
-                            (s) => s && (s.status === 'pending_sync' || s.isOffline === true || String(s.id || '').startsWith('off_'))
-                        );
-                        const pendingIds = new Set(pendingOnly.map((s) => String(s.id)));
-                        const mergedSales = [
-                            ...pendingOnly,
-                            ...persistedSales.filter((s) => s?.id && !pendingIds.has(String(s.id)))
-                        ];
-                        await db.replaceAllAtomic('sales', mergedSales, 'id');
-                    } catch (salePersistErr) {
-                        console.warn('[CloudSync] Aviso persistiendo ventas cloud:', salePersistErr?.message || salePersistErr);
+                    persistedSales = await persistRecentSalesWithOfflineProtection(salesRes.value.sales, '[CloudSync]');
+                    if (persistedSales.length === 0) {
+                        persistedSales = salesRes.value.sales;
                     }
                 }
 

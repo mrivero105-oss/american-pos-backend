@@ -21,15 +21,17 @@ export default function ProductPricingDetail({
         const sorted = [...newList].sort((a, b) => (Number(a.factorConversion) || 0) - (Number(b.factorConversion) || 0));
         
         let bulkFields = {
-            bulkUnitName: 'Bulto',
+            bulkUnitName: '',
             unitsPerBulk: 1,
             bulkCost: '',
             bulkPrice: '',
+            bulkPriceBs: '',
             bulkBarcode: '',
-            midBulkUnitName: 'Media Presentación',
+            midBulkUnitName: '',
             unitsPerMidBulk: 0,
             midBulkCost: '',
             midBulkPrice: '',
+            midBulkPriceBs: '',
             midBulkBarcode: ''
         };
 

@@ -8,6 +8,7 @@ import {
   Layers, 
   Box
 } from 'lucide-react';
+import { getValidDynamicPresentations } from '../../domain/productPresentations';
 
 const triggerHaptic = (ms = 12) => {
   try {
@@ -31,24 +32,24 @@ export default function MobileBulkSelectModal({
   T = {}
 }) {
   const [selectedType, setSelectedType] = useState(() => {
-    const firstPres = Array.isArray(product?.Presentations) ? product.Presentations.find((p) => p && p.id) : null;
-    if (firstPres) {
-      return `pres_${firstPres.id}`;
+    const validPres = getValidDynamicPresentations(product);
+    if (validPres.length > 0) {
+      return `pres_${validPres[0].id}`;
     }
     if (Number(product?.unitsPerBulk) > 1) return 'bulk';
-    if (Number(product?.unitsPerMidBulk) > 0) return 'mid';
+    if (Number(product?.unitsPerMidBulk) > 1) return 'mid';
     return 'unit';
   });
   const [quantity, setQuantity] = useState(1);
 
   useEffect(() => {
     if (product) {
-      const firstPres = Array.isArray(product.Presentations) ? product.Presentations.find((p) => p && p.id) : null;
-      if (firstPres) {
-        setSelectedType(`pres_${firstPres.id}`);
+      const validPres = getValidDynamicPresentations(product);
+      if (validPres.length > 0) {
+        setSelectedType(`pres_${validPres[0].id}`);
       } else if (Number(product.unitsPerBulk) > 1) {
         setSelectedType('bulk');
-      } else if (Number(product.unitsPerMidBulk) > 0) {
+      } else if (Number(product.unitsPerMidBulk) > 1) {
         setSelectedType('mid');
       } else {
         setSelectedType('unit');
@@ -58,6 +59,8 @@ export default function MobileBulkSelectModal({
   }, [product]);
 
   if (!isOpen || !product) return null;
+
+  const validPresentations = getValidDynamicPresentations(product);
 
   const unitPriceUSD = Number(product.price || product.precio || 0);
   const unitPriceBS = Number(product.priceBs) > 0 ? Number(product.priceBs) : (unitPriceUSD * exchangeRate);
@@ -82,7 +85,7 @@ export default function MobileBulkSelectModal({
 
   const totalStockUnits = Number(product.stockQuantity ?? product.stock ?? 0);
   const maxBoxesAvailable = unitsPerBulk > 1 ? Math.floor(totalStockUnits / unitsPerBulk) : totalStockUnits;
-  const maxMidBoxesAvailable = unitsPerMid > 0 ? Math.floor(totalStockUnits / unitsPerMid) : totalStockUnits;
+  const maxMidBoxesAvailable = unitsPerMid > 1 ? Math.floor(totalStockUnits / unitsPerMid) : totalStockUnits;
 
   // Cálculos de ahorro
   const regularBulkCost = unitPriceUSD * unitsPerBulk;
@@ -103,7 +106,7 @@ export default function MobileBulkSelectModal({
   let selectedPres = null;
   if (selectedType.startsWith('pres_')) {
     const presId = selectedType.replace('pres_', '');
-    selectedPres = product.Presentations?.find(p => String(p.id) === String(presId));
+    selectedPres = validPresentations.find(p => String(p.id) === String(presId));
     if (selectedPres) {
       activePriceUSD = Number(selectedPres.price);
       activePriceBS = activePriceUSD * exchangeRate;
@@ -189,7 +192,7 @@ export default function MobileBulkSelectModal({
           </p>
 
           {/* PRESENTACIONES DINÁMICAS (Tier 4 / N Presentaciones) */}
-          {Array.isArray(product.Presentations) && product.Presentations.map((pres) => {
+          {validPresentations.map((pres) => {
             const factor = Number(pres.factorConversion) || 1;
             const pPriceUSD = Number(pres.price) || 0;
             const pPriceBS = Number(pres.priceBs) > 0 ? Number(pres.priceBs) : (pPriceUSD * exchangeRate);
@@ -293,7 +296,7 @@ export default function MobileBulkSelectModal({
           )}
 
           {/* 2. OPCIÓN: MEDIA CAJA (Si está configurada) */}
-          {unitsPerMid > 0 && (
+          {unitsPerMid > 1 && (
             <div
               onClick={() => handleSelectPresentation('mid')}
               className={`p-3.5 rounded-xl border transition-all cursor-pointer relative overflow-hidden flex items-center justify-between gap-3 ${

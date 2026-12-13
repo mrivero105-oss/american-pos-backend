@@ -3,6 +3,10 @@ import { Minus, Package, Plus } from 'lucide-react';
 import { CachedImage } from '../CachedImage';
 import { triggerHaptic } from '../../utils/haptics';
 import { isDollarOnlyCountry } from '../../utils/format';
+import {
+  getPrimaryPresentationSummary,
+  getProductPresentationsSignature
+} from '../../domain/productPresentations';
 
 /**
  * MobileProductCard — Next-Gen Tactical UI (60/120 FPS Hardware Accelerated)
@@ -56,10 +60,8 @@ function MobileProductCardComponent({
   const rawImage = product.imageUrl || product.imageUri || product.image || '';
   const hasImage = Boolean(rawImage && String(rawImage).trim());
 
-  const unitsPerBulk = Number(product.unitsPerBulk) || 1;
-  const bulkPriceUSD = Number(product.bulkPrice) || 0;
-  const unitsPerMidBulk = Number(product.unitsPerMidBulk) || 0;
-  const hasBulk = unitsPerBulk > 1 || bulkPriceUSD > 0 || unitsPerMidBulk > 0;
+  const primaryPresentation = getPrimaryPresentationSummary(product, priceUSD);
+  const hasBulk = Boolean(primaryPresentation);
 
   const hasVariants = (Array.isArray(product.Variantes) && product.Variantes.length > 0) ||
                       (Array.isArray(product.variants) && product.variants.length > 0) ||
@@ -265,7 +267,7 @@ function MobileProductCardComponent({
             )}
           </div>
 
-          {hasBulk && (
+          {hasBulk && primaryPresentation && (
             <div className="flex items-center gap-1 mt-1 flex-wrap">
               <button
                 type="button"
@@ -278,12 +280,14 @@ function MobileProductCardComponent({
                     ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
                     : 'bg-[#1a2230] hover:bg-[#232d3f] text-slate-200 border-[#2b364a]'
                 }`}
-                title={`Vender por ${product.bulkUnitName || 'Caja'}`}
+                title={`Vender por ${primaryPresentation.name}`}
               >
                 <Package size={10} className="shrink-0 text-amber-400" />
-                <span className="truncate">{product.bulkUnitName || 'Caja'} ({unitsPerBulk}u):</span>
+                <span className="truncate">
+                  {primaryPresentation.name} ({primaryPresentation.units}u){primaryPresentation.extraCount > 0 ? ` +${primaryPresentation.extraCount}` : ''}:
+                </span>
                 <span className="font-mono font-black text-emerald-400">
-                  ${(bulkPriceUSD > 0 ? bulkPriceUSD : priceUSD * unitsPerBulk).toFixed(2)}
+                  ${primaryPresentation.priceUSD.toFixed(2)}
                 </span>
               </button>
             </div>
@@ -475,7 +479,7 @@ function MobileProductCardComponent({
 
       {/* 3. Pie de Tarjeta: Presentación por Caja + Barra de Precio Dual o Stepper Táctil Activo */}
       <div className="w-full mt-auto">
-        {hasBulk && (
+        {hasBulk && primaryPresentation && (
           <button
             type="button"
             onClick={(e) => {
@@ -487,14 +491,16 @@ function MobileProductCardComponent({
                 ? 'border-[#e2e8f0] bg-slate-50 hover:bg-slate-100 text-slate-700'
                 : 'border-[#1f2735] bg-[#161d29] hover:bg-[#1d2636] text-slate-200'
             }`}
-            title={`Vender por ${product.bulkUnitName || 'Caja'}`}
+            title={`Vender por ${primaryPresentation.name}`}
           >
             <span className="flex items-center gap-1 truncate">
               <Package size={11} className="shrink-0 text-amber-400" />
-              <span className="truncate">{product.bulkUnitName || 'Caja'} ({unitsPerBulk}u)</span>
+              <span className="truncate">
+                {primaryPresentation.name} ({primaryPresentation.units}u){primaryPresentation.extraCount > 0 ? ` +${primaryPresentation.extraCount}` : ''}
+              </span>
             </span>
             <span className="font-mono font-black text-emerald-400 shrink-0">
-              ${(bulkPriceUSD > 0 ? bulkPriceUSD : priceUSD * unitsPerBulk).toFixed(2)}
+              ${primaryPresentation.priceUSD.toFixed(2)}
             </span>
           </button>
         )}
@@ -574,10 +580,7 @@ export const MobileProductCard = memo(MobileProductCardComponent, (prev, next) =
     prev.product.price === next.product.price &&
     prev.product.precio === next.product.precio &&
     prev.product.priceBs === next.product.priceBs &&
-    prev.product.unitsPerBulk === next.product.unitsPerBulk &&
-    prev.product.bulkPrice === next.product.bulkPrice &&
-    prev.product.unitsPerMidBulk === next.product.unitsPerMidBulk &&
-    prev.product.midBulkPrice === next.product.midBulkPrice &&
+    getProductPresentationsSignature(prev.product) === getProductPresentationsSignature(next.product) &&
     prev.product.name === next.product.name &&
     prev.product.nombre === next.product.nombre &&
     prev.product.imageUrl === next.product.imageUrl &&

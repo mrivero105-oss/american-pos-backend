@@ -15,10 +15,11 @@ import {
   Package,
   Clock
 } from 'lucide-react';
-import api from '../../services/api';
+import api, { isRemotePublicUrl } from '../../services/api';
 import { db as primaryDb } from '../../services/db';
 import localDb from '../../db/localDb';
 import lanSyncService from '../../services/lanSyncService';
+import cloudAuthAndDataService from '../../services/cloudAuthAndDataService';
 import MobileImageSearchModal from './MobileImageSearchModal';
 import MobileQuickProductModal from './MobileQuickProductModal';
 import { triggerHaptic } from '../../utils/haptics';
@@ -28,6 +29,12 @@ import { useFuzzySearch } from '../../hooks/useFuzzySearch';
 import VirtualProductList from '../common/VirtualProductList';
 import { useOfflineQueueCounts } from '../../hooks/useOfflineQueueCounts';
 import { getSynchronizedIsoNow, getActiveServerFingerprint } from '../../utils/mobileResilience';
+import {
+  buildPresentationFormState,
+  buildPresentationPayload,
+  getPrimaryPresentationSummary
+} from '../../domain/productPresentations';
+import { isOfflineNoNetworkMode } from '../../domain/salesOffline';
 
 const MobileBarcodeScannerModal = lazy(() => import('../MobileBarcodeScannerModal'));
 
@@ -210,15 +217,7 @@ export default function MobileInventoryView({
       taxStatus: 'gravable',
       imageUri: '',
       // Presentaciones al mayor / empaque
-      bulkUnitName: 'Caja',
-      unitsPerBulk: '',
-      bulkPrice: '',
-      bulkBarcode: '',
-      enableMidBulk: false,
-      midBulkUnitName: 'Media Caja',
-      unitsPerMidBulk: '',
-      midBulkPrice: '',
-      midBulkBarcode: ''
+      ...buildPresentationFormState(null, exchangeRate)
     });
     setIsCustomCategoryMode(false);
     setIsProductModalOpen(true);
@@ -236,11 +235,6 @@ export default function MobileInventoryView({
       ? Number(p.margin).toFixed(1).replace(/\.0$/, '')
       : (costU > 0 && priceU > 0 ? (((priceU - costU) / costU) * 100).toFixed(1).replace(/\.0$/, '') : '30');
 
-    const upb = Number(p.unitsPerBulk || 0);
-    const bp = Number(p.bulkPrice || 0);
-    const upmb = Number(p.unitsPerMidBulk || 0);
-    const mbp = Number(p.midBulkPrice || 0);
-
     setProductFormData({
       isNew: false,
       id: p.id,
@@ -256,15 +250,7 @@ export default function MobileInventoryView({
       taxStatus: p.taxStatus || 'gravable',
       imageUri: p.imageUrl || p.imageUri || p.image || '',
       // Presentaciones al mayor / empaque
-      bulkUnitName: p.bulkUnitName || 'Caja',
-      unitsPerBulk: upb > 1 ? String(upb) : '',
-      bulkPrice: bp > 0 ? String(bp) : '',
-      bulkBarcode: p.bulkBarcode || '',
-      enableMidBulk: Boolean(upmb > 1 || mbp > 0),
-      midBulkUnitName: p.midBulkUnitName || 'Media Caja',
-      unitsPerMidBulk: upmb > 1 ? String(upmb) : '',
-      midBulkPrice: mbp > 0 ? String(mbp) : '',
-      midBulkBarcode: p.midBulkBarcode || ''
+      ...buildPresentationFormState(p, exchangeRate)
     });
     setIsCustomCategoryMode(false);
     setIsProductModalOpen(true);
@@ -359,18 +345,12 @@ export default function MobileInventoryView({
     }
 
     setIsSavingProduct(true);
-    const unitsPerBulk = parseFloat(productFormData.unitsPerBulk) || 0;
-    const bulkPrice = parseFloat(productFormData.bulkPrice) || 0;
-    const bulkPriceBs = bulkPrice > 0 ? (bulkPrice * exchangeRate) : 0;
-    const bulkUnitName = productFormData.bulkUnitName?.trim() || 'Caja';
-    const bulkBarcode = productFormData.bulkBarcode?.trim() || null;
-
-    const enableMidBulk = Boolean(productFormData.enableMidBulk);
-    const unitsPerMidBulk = enableMidBulk ? (parseFloat(productFormData.unitsPerMidBulk) || 0) : 0;
-    const midBulkPrice = enableMidBulk ? (parseFloat(productFormData.midBulkPrice) || 0) : 0;
-    const midBulkPriceBs = midBulkPrice > 0 ? (midBulkPrice * exchangeRate) : 0;
-    const midBulkUnitName = enableMidBulk ? (productFormData.midBulkUnitName?.trim() || 'Media Caja') : 'Media Caja';
-    const midBulkBarcode = enableMidBulk ? (productFormData.midBulkBarcode?.trim() || null) : null;
+    const presPayload = buildPresentationPayload(productFormData, {
+      price,
+      cost: cost || 0,
+      exchangeRate,
+      includeCosts: canViewCosts
+    });
 
     const payload = {
       name,
@@ -388,33 +368,47 @@ export default function MobileInventoryView({
       taxStatus: productFormData.taxStatus,
       imageUri: productFormData.imageUri || null,
       imageUrl: productFormData.imageUri || null,
-      // Presentaciones al mayor / empaque
-      bulkUnitName,
-      unitsPerBulk: unitsPerBulk > 1 ? unitsPerBulk : 0,
-      bulkPrice: bulkPrice > 0 ? bulkPrice : 0,
-      bulkPriceBs: bulkPriceBs > 0 ? bulkPriceBs : 0,
-      bulkBarcode,
-      midBulkUnitName,
-      unitsPerMidBulk: unitsPerMidBulk > 1 ? unitsPerMidBulk : 0,
-      midBulkPrice: midBulkPrice > 0 ? midBulkPrice : 0,
-      midBulkPriceBs: midBulkPriceBs > 0 ? midBulkPriceBs : 0,
-      midBulkBarcode
+      // Presentaciones al mayor / empaque + product_presentaciones
+      ...presPayload
     };
 
     try {
+      if (isOfflineNoNetworkMode() || cloudAuthAndDataService.isCloudOnlyMode()) {
+        const fastErr = new Error('OFFLINE_FASTPATH_INVENTORY_SAVE');
+        fastErr.isOfflineFastPath = true;
+        throw fastErr;
+      }
+
+      const activeBase = String(api?.defaults?.baseURL || '');
+      const saveTimeoutMs = (activeBase && isRemotePublicUrl(activeBase)) ? 4500 : 2800;
+
       let savedProd;
       if (editingProduct) {
         // ACTUALIZAR PRODUCTO EXISTENTE
         const prodId = editingProduct.id;
-        const res = await api.put(`/products/${prodId}`, payload, { timeout: 5000 });
-        savedProd = res.data?.product || res.data || { ...editingProduct, ...payload, id: prodId };
+        const res = await api.put(`/products/${prodId}`, payload, { timeout: saveTimeoutMs });
+        const rawSaved = res.data?.product || res.data || { ...payload, id: prodId };
+        savedProd = {
+          ...editingProduct,
+          ...payload,
+          ...rawSaved,
+          id: prodId,
+          Presentations: Array.isArray(rawSaved?.Presentations) ? rawSaved.Presentations : presPayload.presentations,
+          presentations: Array.isArray(rawSaved?.Presentations) ? rawSaved.Presentations : presPayload.presentations
+        };
         
         onProductUpdated?.(savedProd);
         showToast?.(`✅ "${name}" actualizado y sincronizado en PC`);
       } else {
         // CREAR NUEVO PRODUCTO
-        const res = await api.post('/products', payload, { timeout: 5000 });
-        savedProd = res.data?.product || res.data || { ...payload, id: `p_${Date.now()}` };
+        const res = await api.post('/products', payload, { timeout: saveTimeoutMs });
+        const rawSaved = res.data?.product || res.data || { ...payload, id: `p_${Date.now()}` };
+        savedProd = {
+          ...payload,
+          ...rawSaved,
+          Presentations: Array.isArray(rawSaved?.Presentations) ? rawSaved.Presentations : presPayload.presentations,
+          presentations: Array.isArray(rawSaved?.Presentations) ? rawSaved.Presentations : presPayload.presentations
+        };
         
         onProductCreated?.(savedProd);
         showToast?.(`✅ Producto "${name}" creado exitosamente`);
@@ -447,7 +441,13 @@ export default function MobileInventoryView({
       }
       console.warn('Servidor PC inaccesible, guardando producto offline:', err);
       const fallbackId = editingProduct ? editingProduct.id : `off_prod_${Date.now()}`;
-      const fallbackProd = { ...payload, id: fallbackId };
+      const fallbackProd = {
+        ...(editingProduct || {}),
+        ...payload,
+        id: fallbackId,
+        Presentations: presPayload.presentations,
+        presentations: presPayload.presentations
+      };
 
       if (editingProduct) {
         onProductUpdated?.(fallbackProd);
@@ -460,8 +460,11 @@ export default function MobileInventoryView({
           await localDb.products.put(fallbackProd);
         }
         await primaryDb.put('products', fallbackProd);
+        const queueId = `prod_sync_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
         await primaryDb.put('syncQueue', {
-          id: `prod_sync_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          id: queueId,
+          idempotencyKey: queueId,
+          serverFingerprint: getActiveServerFingerprint() || undefined,
           tempLocalId: fallbackId,
           endpoint: editingProduct ? `/products/${fallbackId}` : '/products',
           method: editingProduct ? 'PUT' : 'POST',
@@ -1012,12 +1015,17 @@ export default function MobileInventoryView({
                             #{p.barcode}
                           </span>
                         )}
-                        {Number(p.unitsPerBulk) > 1 && Number(p.bulkPrice) > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-md bg-purple-500/15 text-purple-600 dark:text-purple-300 font-bold text-[9px] flex items-center gap-1 border border-purple-500/20">
-                            <Package size={10} />
-                            {p.bulkUnitName || 'Caja'} x{Number(p.unitsPerBulk)} (${Number(p.bulkPrice).toFixed(2)})
-                          </span>
-                        )}
+                        {(() => {
+                          const presSummary = getPrimaryPresentationSummary(p, priceUSD);
+                          if (!presSummary) return null;
+                          return (
+                            <span className="px-1.5 py-0.5 rounded-md bg-purple-500/15 text-purple-600 dark:text-purple-300 font-bold text-[9px] flex items-center gap-1 border border-purple-500/20">
+                              <Package size={10} />
+                              {presSummary.name} x{presSummary.units} (${presSummary.priceUSD.toFixed(2)})
+                              {presSummary.extraCount > 0 ? ` +${presSummary.extraCount}` : ''}
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       {/* Información de Costo y Margen de Ganancia (solo con permiso canViewCosts) */}

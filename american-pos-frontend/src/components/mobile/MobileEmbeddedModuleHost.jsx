@@ -205,7 +205,7 @@ export default function MobileEmbeddedModuleHost({
           pendingSalesCount={pendingSalesCount}
           isSyncing={isSyncingSales}
           onSyncNow={syncOfflineSalesQueue}
-          onRefresh={loadSalesHistory}
+          onRefresh={() => loadSalesHistory?.({ forceRemote: true })}
           onViewTicket={(sale) => setPrintedReceipt(sale)}
           onShareWhatsApp={(sale) => shareReceiptWhatsApp(sale)}
           onPrintTicket={(sale) => handlePrintBluetoothReceipt(sale)}

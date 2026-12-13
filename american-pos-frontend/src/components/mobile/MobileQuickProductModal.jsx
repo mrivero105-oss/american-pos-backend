@@ -57,7 +57,17 @@ export default function MobileQuickProductModal({
 
   if (!isOpen) return null;
 
-  const hasBulkConfig = Boolean(Number(productFormData.unitsPerBulk) > 1 || Number(productFormData.bulkPrice) > 0);
+  const isBulkEnabled = productFormData.enableBulk !== undefined
+    ? Boolean(productFormData.enableBulk)
+    : Number(productFormData.unitsPerBulk) > 1;
+  const extraPresentations = Array.isArray(productFormData.extraPresentations)
+    ? productFormData.extraPresentations
+    : [];
+  const hasBulkConfig = Boolean(
+    (isBulkEnabled && Number(productFormData.unitsPerBulk) > 1) ||
+    (productFormData.enableMidBulk && Number(productFormData.unitsPerMidBulk) > 1) ||
+    extraPresentations.length > 0
+  );
   const hasAdvancedConfig = Boolean(
     productFormData.isSoldByWeight || 
     productFormData.batchNumber || 
@@ -65,6 +75,61 @@ export default function MobileQuickProductModal({
     productFormData.es_controlado ||
     productFormData.principio_activo
   );
+
+  const handleToggleBulk = (checked) => {
+    triggerHaptic(12);
+    if (checked) {
+      setProductFormData((p) => ({
+        ...p,
+        enableBulk: true,
+        bulkUnitName: String(p.bulkUnitName || '').trim() ? p.bulkUnitName : 'Caja'
+      }));
+    } else {
+      setProductFormData((p) => ({
+        ...p,
+        enableBulk: false,
+        bulkUnitName: '',
+        unitsPerBulk: '',
+        bulkPrice: '',
+        bulkPriceBs: '',
+        bulkBarcode: '',
+        bulkCost: '',
+        bulkPresentationId: null
+      }));
+    }
+  };
+
+  const handleToggleMidBulk = (checked) => {
+    triggerHaptic(12);
+    if (checked) {
+      setProductFormData((p) => ({
+        ...p,
+        enableMidBulk: true,
+        midBulkUnitName: String(p.midBulkUnitName || '').trim() ? p.midBulkUnitName : 'Media Caja'
+      }));
+    } else {
+      setProductFormData((p) => ({
+        ...p,
+        enableMidBulk: false,
+        midBulkUnitName: '',
+        unitsPerMidBulk: '',
+        midBulkPrice: '',
+        midBulkPriceBs: '',
+        midBulkBarcode: '',
+        midBulkPresentationId: null
+      }));
+    }
+  };
+
+  const handleRemoveExtraPresentation = (targetId, targetIdx) => {
+    triggerHaptic(15);
+    setProductFormData((p) => ({
+      ...p,
+      extraPresentations: (Array.isArray(p.extraPresentations) ? p.extraPresentations : []).filter(
+        (item, idx) => (targetId ? String(item.id) !== String(targetId) : idx !== targetIdx)
+      )
+    }));
+  };
 
   return (
     <div
@@ -578,139 +643,181 @@ export default function MobileQuickProductModal({
           {activeTab === 'bulk' && (
             <div className="space-y-3.5">
               <div className={`p-3 rounded-xl border ${isLight ? 'bg-amber-50/50 border-amber-200/80' : 'bg-amber-950/20 border-amber-900/40'}`}>
-                <div className="flex items-center gap-2 mb-2">
-                  <Package size={15} className="text-amber-600 dark:text-amber-400" />
-                  <span className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                    Venta por Caja / Bulto / Display Completo
-                  </span>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Package size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span className="text-xs font-bold text-amber-900 dark:text-amber-200 truncate">
+                      Venta por Caja / Bulto / Display Completo
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isBulkEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleBulk(false)}
+                        aria-label="Eliminar presentación mayorista"
+                        title="Eliminar esta presentación"
+                        className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 border border-rose-500/30 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer active:scale-95 transition-transform"
+                      >
+                        <Trash2 size={12} />
+                        <span>Eliminar</span>
+                      </button>
+                    )}
+                    <label className="relative inline-flex items-center cursor-pointer" title={isBulkEnabled ? 'Desactivar empaque mayorista' : 'Activar empaque mayorista'}>
+                      <input
+                        type="checkbox"
+                        aria-label="Activar venta por caja o bulto"
+                        checked={isBulkEnabled}
+                        onChange={(e) => handleToggleBulk(e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-8 h-4 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3.5 after:transition-all dark:border-slate-600 peer-checked:bg-amber-500"></div>
+                    </label>
+                  </div>
                 </div>
                 <p className="text-[11px] text-amber-800/80 dark:text-amber-300/70 mb-3">
-                  Permite vender el empaque completo descontando automáticamente las unidades del inventario unitario.
+                  {isBulkEnabled
+                    ? 'Permite vender el empaque completo descontando automáticamente las unidades del inventario unitario.'
+                    : 'Sin presentación mayorista activa. Activa el interruptor para configurar venta por caja, bulto o display.'}
                 </p>
 
-                <div className="grid grid-cols-2 gap-2.5 mb-2.5">
-                  <div>
-                    <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Nombre empaque</label>
-                    <input 
-                      type="text" 
-                      enterKeyHint="next"
-                      value={productFormData.bulkUnitName || 'Caja'}
-                      onChange={(e) => setProductFormData(p => ({ ...p, bulkUnitName: e.target.value }))}
-                      placeholder="Ej: Caja, Bulto, Display"
-                      className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-2.5 text-base sm:text-sm font-semibold outline-none`}
-                    />
-                  </div>
-                  <div>
-                    <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidades por empaque</label>
-                    <input 
-                      type="number" 
-                      inputMode="numeric"
-                      enterKeyHint="next"
-                      step="1"
-                      min="1"
-                      value={productFormData.unitsPerBulk || ''}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const unitsNum = parseFloat(val) || 0;
-                        setProductFormData(p => {
-                          const priceNum = parseFloat(p.priceUSD) || 0;
-                          // Si no hay precio de caja o está vacío, sugerir automáticamente precio x unidades
-                          const suggestedPrice = (unitsNum > 1 && priceNum > 0 && !p.bulkPrice) 
-                            ? (unitsNum * priceNum).toFixed(2) 
-                            : p.bulkPrice;
-                          return {
-                            ...p,
-                            unitsPerBulk: val,
-                            bulkPrice: suggestedPrice,
-                            bulkPriceBs: (suggestedPrice && exchangeRate > 0) ? (parseFloat(suggestedPrice) * exchangeRate).toFixed(2) : p.bulkPriceBs
-                          };
-                        });
-                      }}
-                      placeholder="Ej: 12 ó 24"
-                      className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-2.5 text-base sm:text-sm font-bold outline-none`}
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5 mb-2.5">
-                  <div>
-                    <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Precio empaque ($)</label>
-                    <div className="relative">
-                      <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold ${T.textMuted}`}>$</span>
-                      <input 
-                        type="number" 
-                        inputMode="decimal"
-                        enterKeyHint="next"
-                        step="0.01"
-                        value={productFormData.bulkPrice || ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const num = parseFloat(val) || 0;
-                          setProductFormData(p => ({
-                            ...p,
-                            bulkPrice: val,
-                            bulkPriceBs: num > 0 ? (num * exchangeRate).toFixed(2) : ''
-                          }));
-                        }}
-                        placeholder="0.00"
-                        className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg pl-6 pr-2.5 text-base sm:text-sm font-bold outline-none`}
-                      />
+                {isBulkEnabled && (
+                  <>
+                    <div className="grid grid-cols-2 gap-2.5 mb-2.5">
+                      <div>
+                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Nombre empaque</label>
+                        <input 
+                          type="text" 
+                          enterKeyHint="next"
+                          aria-label="Nombre empaque"
+                          value={productFormData.bulkUnitName ?? ''}
+                          onChange={(e) => setProductFormData(p => ({ ...p, bulkUnitName: e.target.value }))}
+                          placeholder="Ej: Caja, Bulto, Display"
+                          className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-2.5 text-base sm:text-sm font-semibold outline-none`}
+                        />
+                      </div>
+                      <div>
+                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidades por empaque</label>
+                        <input 
+                          type="number" 
+                          inputMode="numeric"
+                          enterKeyHint="next"
+                          aria-label="Unidades por empaque"
+                          step="1"
+                          min="2"
+                          value={productFormData.unitsPerBulk ?? ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const unitsNum = parseFloat(val) || 0;
+                            setProductFormData(p => {
+                              if (unitsNum <= 1) {
+                                return {
+                                  ...p,
+                                  unitsPerBulk: val,
+                                  bulkPrice: '',
+                                  bulkPriceBs: ''
+                                };
+                              }
+                              const priceNum = parseFloat(p.priceUSD) || 0;
+                              // Si no hay precio de caja o está vacío, sugerir automáticamente precio x unidades
+                              const suggestedPrice = (unitsNum > 1 && priceNum > 0 && !p.bulkPrice) 
+                                ? (unitsNum * priceNum).toFixed(2) 
+                                : p.bulkPrice;
+                              return {
+                                ...p,
+                                unitsPerBulk: val,
+                                bulkPrice: suggestedPrice,
+                                bulkPriceBs: (suggestedPrice && exchangeRate > 0) ? (parseFloat(suggestedPrice) * exchangeRate).toFixed(2) : p.bulkPriceBs
+                              };
+                            });
+                          }}
+                          placeholder="Ej: 12 ó 24"
+                          className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-2.5 text-base sm:text-sm font-bold outline-none`}
+                        />
+                      </div>
                     </div>
-                  </div>
-                  <div>
-                    <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Precio empaque (Bs)</label>
-                    <div className="relative">
-                      <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold ${T.textMuted}`}>Bs</span>
-                      <input 
-                        type="number" 
-                        inputMode="decimal"
-                        enterKeyHint="next"
-                        step="0.1"
-                        value={productFormData.bulkPriceBs || ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const num = parseFloat(val) || 0;
-                          setProductFormData(p => ({
-                            ...p,
-                            bulkPriceBs: val,
-                            bulkPrice: (num > 0 && exchangeRate > 0) ? (num / exchangeRate).toFixed(2) : ''
-                          }));
-                        }}
-                        placeholder="0.00"
-                        className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg pl-7 pr-2.5 text-base sm:text-sm font-bold outline-none`}
-                      />
-                    </div>
-                  </div>
-                </div>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className={`text-[11px] font-semibold ${T.textSecondary}`}>Código de barras del empaque / caja</label>
-                    <span className="text-[10px] text-slate-400">Escaneable en mostrador</span>
-                  </div>
-                  <div className="relative flex items-center">
-                    <input 
-                      type="text" 
-                      enterKeyHint="next"
-                      value={productFormData.bulkBarcode || ''}
-                      onChange={(e) => setProductFormData(p => ({ ...p, bulkBarcode: e.target.value }))}
-                      placeholder="Código del fardo o caja"
-                      className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg pl-2.5 pr-8 text-base sm:text-sm font-mono font-semibold outline-none`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerHaptic(15);
-                        setScannerTarget('product_bulk_barcode');
-                        setIsScannerOpen(true);
-                      }}
-                      title="Escanear código de caja"
-                      className={`absolute right-1.5 p-1.5 rounded-md ${T.textMuted} hover:opacity-100 cursor-pointer flex items-center justify-center`}
-                    >
-                      <ScanBarcode size={15} />
-                    </button>
-                  </div>
-                </div>
+                    <div className="grid grid-cols-2 gap-2.5 mb-2.5">
+                      <div>
+                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Precio empaque ($)</label>
+                        <div className="relative">
+                          <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold ${T.textMuted}`}>$</span>
+                          <input 
+                            type="number" 
+                            inputMode="decimal"
+                            enterKeyHint="next"
+                            step="0.01"
+                            value={productFormData.bulkPrice ?? ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              const num = parseFloat(val) || 0;
+                              setProductFormData(p => ({
+                                ...p,
+                                bulkPrice: val,
+                                bulkPriceBs: num > 0 ? (num * exchangeRate).toFixed(2) : ''
+                              }));
+                            }}
+                            placeholder="0.00"
+                            className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg pl-6 pr-2.5 text-base sm:text-sm font-bold outline-none`}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Precio empaque (Bs)</label>
+                        <div className="relative">
+                          <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold ${T.textMuted}`}>Bs</span>
+                          <input 
+                            type="number" 
+                            inputMode="decimal"
+                            enterKeyHint="next"
+                            step="0.1"
+                            value={productFormData.bulkPriceBs ?? ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              const num = parseFloat(val) || 0;
+                              setProductFormData(p => ({
+                                ...p,
+                                bulkPriceBs: val,
+                                bulkPrice: (num > 0 && exchangeRate > 0) ? (num / exchangeRate).toFixed(2) : ''
+                              }));
+                            }}
+                            placeholder="0.00"
+                            className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg pl-7 pr-2.5 text-base sm:text-sm font-bold outline-none`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className={`text-[11px] font-semibold ${T.textSecondary}`}>Código de barras del empaque / caja</label>
+                        <span className="text-[10px] text-slate-400">Escaneable en mostrador</span>
+                      </div>
+                      <div className="relative flex items-center">
+                        <input 
+                          type="text" 
+                          enterKeyHint="next"
+                          value={productFormData.bulkBarcode ?? ''}
+                          onChange={(e) => setProductFormData(p => ({ ...p, bulkBarcode: e.target.value }))}
+                          placeholder="Código del fardo o caja"
+                          className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg pl-2.5 pr-8 text-base sm:text-sm font-mono font-semibold outline-none`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic(15);
+                            setScannerTarget('product_bulk_barcode');
+                            setIsScannerOpen(true);
+                          }}
+                          title="Escanear código de caja"
+                          className={`absolute right-1.5 p-1.5 rounded-md ${T.textMuted} hover:opacity-100 cursor-pointer flex items-center justify-center`}
+                        >
+                          <ScanBarcode size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Sub-bloque Media Caja */}
@@ -719,15 +826,30 @@ export default function MobileQuickProductModal({
                   <div className="flex items-center gap-1.5">
                     <span className="text-xs font-bold">Media Presentación / Media Caja</span>
                   </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input 
-                      type="checkbox" 
-                      checked={Boolean(productFormData.enableMidBulk)} 
-                      onChange={(e) => setProductFormData(p => ({ ...p, enableMidBulk: e.target.checked }))}
-                      className="sr-only peer"
-                    />
-                    <div className="w-8 h-4 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3.5 after:transition-all dark:border-slate-600 peer-checked:bg-amber-500"></div>
-                  </label>
+                  <div className="flex items-center gap-2">
+                    {Boolean(productFormData.enableMidBulk) && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleMidBulk(false)}
+                        aria-label="Eliminar media presentación"
+                        title="Eliminar media presentación"
+                        className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-400 border border-rose-500/30 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer active:scale-95 transition-transform"
+                      >
+                        <Trash2 size={12} />
+                        <span>Eliminar</span>
+                      </button>
+                    )}
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input 
+                        type="checkbox" 
+                        aria-label="Activar media presentación"
+                        checked={Boolean(productFormData.enableMidBulk)} 
+                        onChange={(e) => handleToggleMidBulk(e.target.checked)}
+                        className="sr-only peer"
+                      />
+                      <div className="w-8 h-4 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3.5 after:transition-all dark:border-slate-600 peer-checked:bg-amber-500"></div>
+                    </label>
+                  </div>
                 </div>
 
                 {productFormData.enableMidBulk && (
@@ -738,9 +860,10 @@ export default function MobileQuickProductModal({
                         <input 
                           type="text" 
                           enterKeyHint="next"
-                          value={productFormData.midBulkUnitName || 'Media Caja'}
+                          aria-label="Nombre media presentación"
+                          value={productFormData.midBulkUnitName ?? ''}
                           onChange={(e) => setProductFormData(p => ({ ...p, midBulkUnitName: e.target.value }))}
-                          placeholder="Media Caja"
+                          placeholder="Ej: Media Caja"
                           className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-2.5 text-base sm:text-sm font-semibold outline-none`}
                         />
                       </div>
@@ -751,7 +874,8 @@ export default function MobileQuickProductModal({
                           inputMode="numeric"
                           enterKeyHint="next"
                           step="1"
-                          value={productFormData.unitsPerMidBulk || ''}
+                          min="2"
+                          value={productFormData.unitsPerMidBulk ?? ''}
                           onChange={(e) => setProductFormData(p => ({ ...p, unitsPerMidBulk: e.target.value }))}
                           placeholder="Ej: 6"
                           className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-2.5 text-base sm:text-sm font-bold outline-none`}
@@ -769,7 +893,7 @@ export default function MobileQuickProductModal({
                             inputMode="decimal"
                             enterKeyHint="next"
                             step="0.01"
-                            value={productFormData.midBulkPrice || ''}
+                            value={productFormData.midBulkPrice ?? ''}
                             onChange={(e) => {
                               const val = e.target.value;
                               const num = parseFloat(val) || 0;
@@ -789,7 +913,7 @@ export default function MobileQuickProductModal({
                         <input 
                           type="text" 
                           enterKeyHint="done"
-                          value={productFormData.midBulkBarcode || ''}
+                          value={productFormData.midBulkBarcode ?? ''}
                           onChange={(e) => setProductFormData(p => ({ ...p, midBulkBarcode: e.target.value }))}
                           placeholder="Código opcional"
                           className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-2.5 text-base sm:text-sm font-mono font-semibold outline-none`}
@@ -799,6 +923,47 @@ export default function MobileQuickProductModal({
                   </div>
                 )}
               </div>
+
+              {/* Otras presentaciones dinámicas sincronizadas desde la PC */}
+              {extraPresentations.length > 0 && (
+                <div className={`p-3 rounded-xl border ${isLight ? 'bg-indigo-50/50 border-indigo-200/80' : 'bg-indigo-950/20 border-indigo-900/40'} space-y-2`}>
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <Layers size={14} className="text-indigo-500" />
+                      <span className="text-xs font-bold">Otras presentaciones ({extraPresentations.length})</span>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    {extraPresentations.map((pres, idx) => (
+                      <div
+                        key={pres.id || `extra-pres-${idx}`}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border ${
+                          isLight ? 'bg-white border-slate-200' : 'bg-slate-900/70 border-slate-800'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className={`text-xs font-bold truncate ${T.textPrimary}`}>
+                            {pres.name} <span className={`font-mono ${T.textMuted}`}>(x{pres.factorConversion}u)</span>
+                          </p>
+                          <p className="text-[10.5px] font-mono font-semibold text-emerald-500">
+                            ${Number(pres.price || 0).toFixed(2)}
+                            {pres.barcode ? ` • #${pres.barcode}` : ''}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveExtraPresentation(pres.id, idx)}
+                          aria-label={`Eliminar presentación ${pres.name}`}
+                          className="p-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 border border-rose-500/30 cursor-pointer active:scale-95 shrink-0"
+                          title={`Eliminar ${pres.name}`}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

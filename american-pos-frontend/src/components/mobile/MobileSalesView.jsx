@@ -37,6 +37,10 @@ import {
   computeGrossMarginStats,
   isCancelledSale
 } from '../../domain/paymentAccounting';
+import {
+  resolveSaleRawDate,
+  getSaleTimestampMs
+} from '../../domain/salesOffline';
 
 export default function MobileSalesView({
   sales = [],
@@ -140,8 +144,9 @@ export default function MobileSalesView({
     const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
 
     return sales.filter(s => {
-      const saleDate = new Date(s.date || s.created_at || s.timestamp || 0);
-      const isDateValid = !isNaN(saleDate.getTime());
+      const saleMs = getSaleTimestampMs(s);
+      const saleDate = new Date(saleMs);
+      const isDateValid = saleMs > 0 && !isNaN(saleDate.getTime());
 
       // 0. Filtro temporal
       if (dateFilter !== 'all' && isDateValid) {
@@ -944,14 +949,50 @@ export default function MobileSalesView({
 
       {/* 4. LISTADO VIRTUALIZADO DE VENTAS CRONOLÓGICAS PROFESIONAL */}
       {filteredSales.length === 0 ? (
-        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-xs space-y-2">
+        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-xs space-y-2.5">
           <Receipt size={38} className={T.textMuted} />
-          <p className={`font-black text-sm ${T.textPrimary}`}>No hay ventas registradas</p>
-          <p className={`text-[11px] ${T.textMuted} max-w-xs`}>
-            {searchQuery || statusFilter !== 'all' || methodFilter !== 'all' || dateFilter !== 'all'
-              ? 'No se encontraron ventas para los filtros o rango seleccionado'
-              : 'Las ventas cobradas desde esta terminal aparecerán aquí en tiempo real'}
+          <p className={`font-black text-sm ${T.textPrimary}`}>
+            {sales.length > 0 && dateFilter === 'today' && !searchQuery && statusFilter === 'all' && methodFilter === 'all'
+              ? 'No hay ventas registradas hoy'
+              : 'No hay ventas registradas'}
           </p>
+          <p className={`text-[11px] ${T.textMuted} max-w-xs`}>
+            {sales.length > 0
+              ? `Hay ${sales.length} venta${sales.length === 1 ? '' : 's'} guardada${sales.length === 1 ? '' : 's'} en tu historial local fuera del filtro actual.`
+              : (searchQuery || statusFilter !== 'all' || methodFilter !== 'all' || dateFilter !== 'all'
+                  ? 'No se encontraron ventas para los filtros o rango seleccionado'
+                  : 'Las ventas cobradas desde esta terminal aparecerán aquí en tiempo real')}
+          </p>
+          {sales.length > 0 && (
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setDateFilter('all');
+                  setStatusFilter('all');
+                  setMethodFilter('all');
+                  setSearchQuery('');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs cursor-pointer active:scale-95 transition-transform shadow-sm"
+              >
+                Ver todo el historial ({sales.length})
+              </button>
+              {statusCounts.offline > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateFilter('all');
+                    setStatusFilter('offline');
+                    setMethodFilter('all');
+                    setSearchQuery('');
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs cursor-pointer active:scale-95 transition-transform shadow-sm"
+                >
+                  Ver Offline ({statusCounts.offline})
+                </button>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <VirtualMobileList
@@ -969,7 +1010,7 @@ export default function MobileSalesView({
             const saleTotalUSD = Number(sale.totalUSD || sale.total || 0);
             const saleRate = Number(sale.exchangeRate || exchangeRate) || exchangeRate;
             const saleTotalBS = Number(sale.totalBS || (saleTotalUSD * saleRate));
-            const dateStr = sale.date || sale.created_at || 'Hoy';
+            const dateStr = resolveSaleRawDate(sale) || 'Hoy';
 
             const rawMethod = (sale.method || sale.paymentMethod || '').toLowerCase();
             const isCredit = Boolean(
@@ -1171,7 +1212,7 @@ export default function MobileSalesView({
                     </span>
                   </div>
                   <p className={`text-[10px] ${T.textMuted} font-semibold truncate`}>
-                    {formatDateLabel(selectedSaleDetail.date || selectedSaleDetail.created_at)}
+                    {formatDateLabel(resolveSaleRawDate(selectedSaleDetail))}
                   </p>
                 </div>
               </div>

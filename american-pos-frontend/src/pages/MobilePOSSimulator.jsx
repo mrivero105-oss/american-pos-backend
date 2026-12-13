@@ -371,6 +371,9 @@ export default function MobilePOSSimulator() {
     setIsCustomerSelectModalOpen: modalSetters.setIsCustomerSelectModalOpen,
     whatsAppModalData,
     setWhatsAppModalData: modalSetters.setWhatsAppModalData,
+    isOnline: syncDomain.isOnline,
+    socketConnected: syncDomain.socketConnected,
+    serverHealth: syncDomain.serverHealth,
     showToast
   });
 
