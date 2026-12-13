@@ -49,7 +49,10 @@ function MobileProductCardComponent({
     ? Boolean(isDollarCountryProp)
     : isDollarOnlyCountry(typeof localStorage !== 'undefined' ? localStorage.getItem('pos_country') : '');
   const priceUSD = Number(product.price || product.precio || 0);
-  const priceBS = Number(product.priceBs) > 0 ? Number(product.priceBs) : (priceUSD * (exchangeRate || 1));
+  const safeRate = Number(exchangeRate) > 0 ? Number(exchangeRate) : 0;
+  const priceBS = (product.fixedPriceBs === true && Number(product.priceBs) > 0)
+    ? Number(product.priceBs)
+    : (safeRate > 0 ? (priceUSD * safeRate) : (Number(product.priceBs) > 0 ? Number(product.priceBs) : priceUSD));
   const committedInCart = Number(cartQuantity || 0);
   const isSelected = committedInCart > 0;
   const normalizedCategory = String(product.category || product.categoria || '').trim().toLowerCase();

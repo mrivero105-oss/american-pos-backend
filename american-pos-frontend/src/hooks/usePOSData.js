@@ -17,6 +17,10 @@ export const getProductStock = (p) => {
     return Number(p.stockQuantity ?? p.stock ?? p.stock_total ?? 0);
 };
 
+const esProductCollator = typeof Intl !== 'undefined'
+    ? new Intl.Collator('es', { sensitivity: 'base', numeric: true })
+    : null;
+
 // Helper to ensure deterministic sorting: Products with stock first, out-of-stock last (A-Z in each group)
 export const sortProductsAlphabetically = (items) => {
     if (!Array.isArray(items)) return [];
@@ -49,14 +53,20 @@ export const sortProductsAlphabetically = (items) => {
 
         const nameA = String(a?.name || a?.nombre || '').trim();
         const nameB = String(b?.name || b?.nombre || '').trim();
-        return nameA.localeCompare(nameB, 'es', { sensitivity: 'base', numeric: true });
+        return esProductCollator ? esProductCollator.compare(nameA, nameB) : nameA.localeCompare(nameB, 'es', { sensitivity: 'base', numeric: true });
     });
 };
 
 let l1SessionPersistTimer = null;
+const MAX_L1_SESSION_PRODUCTS = 2500;
 const scheduleL1ProductsSessionWrite = (productsList) => {
     if (typeof sessionStorage === 'undefined' || !Array.isArray(productsList)) return;
     if (l1SessionPersistTimer) clearTimeout(l1SessionPersistTimer);
+    // Para catálogos grandes (>2,500 SKUs), IndexedDB ya actúa como caché asíncrona sin bloquear el hilo principal
+    if (productsList.length > MAX_L1_SESSION_PRODUCTS) {
+        try { sessionStorage.removeItem('pos_products_l1'); } catch { /* ignore */ }
+        return;
+    }
     l1SessionPersistTimer = setTimeout(() => {
         l1SessionPersistTimer = null;
         const writeTask = () => {

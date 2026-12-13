@@ -11,6 +11,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   NODE_VERSION: '24'
 
@@ -189,6 +192,19 @@ jobs:
             tests/test_zero_cost_hardening.test.mjs \
             tests/test_presentations_and_offline_sales.test.mjs \
             tests/test_audit_p0_remediation.test.mjs \
+            tests/test_audit_p1_remediation.test.mjs \
+            tests/test_cloud_ownership_lock.test.mjs \
+            tests/test_credit_overdue_unlock.test.mjs \
+            tests/test_i18n_regions.test.mjs \
+            tests/test_invoice_precision_engine.test.mjs \
+            tests/test_mobile_wave1_p0.test.mjs \
+            tests/test_perf_db_and_media_cache.test.mjs \
+            tests/test_perf_server_and_ai.test.mjs \
+            tests/test_phase3_db_performance.test.mjs \
+            tests/test_postgres_launcher.test.mjs \
+            tests/test_safe_http_image.test.mjs \
+            tests/test_startup_optimizations.test.mjs \
+            tests/test_whatsapp_login_adapter.test.mjs \
             tests/test_hardening_10_of_10.test.mjs \
             tests/test_phase3_modern_stack.test.mjs
 

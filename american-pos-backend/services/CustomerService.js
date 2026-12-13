@@ -212,30 +212,37 @@ class CustomerService {
             isActive,
             loyaltyPoints
         } = updateData;
+        const roleLower = String(reqUser?.role || '').toLowerCase();
+        const isPrivilegedCustomerEditor = ['superadmin', 'admin', 'owner', 'supervisor'].includes(roleLower)
+            || Boolean(reqUser?.permissions?.canManageCustomers || reqUser?.permissions?.canManageCredit);
+
         const sanitizedUpdate = {};
         if (name !== undefined) sanitizedUpdate.name = name;
         if (idDocument !== undefined) sanitizedUpdate.idDocument = idDocument;
         if (email !== undefined) sanitizedUpdate.email = email;
         if (phone !== undefined) sanitizedUpdate.phone = phone;
         if (address !== undefined) sanitizedUpdate.address = address;
-        if (creditLimit !== undefined) sanitizedUpdate.creditLimit = Number(creditLimit);
-        if (creditLimitDays !== undefined) sanitizedUpdate.creditLimitDays = Math.max(0, parseInt(creditLimitDays, 10) || 0);
-        if (isCreditBlocked !== undefined) {
-            sanitizedUpdate.isCreditBlocked = Boolean(isCreditBlocked);
-            if (sanitizedUpdate.isCreditBlocked) {
-                sanitizedUpdate.allowOverdueCredit = false;
-            }
-        }
-        if (allowOverdueCredit !== undefined && !sanitizedUpdate.isCreditBlocked) {
-            sanitizedUpdate.allowOverdueCredit = Boolean(allowOverdueCredit);
-            if (sanitizedUpdate.allowOverdueCredit) {
-                sanitizedUpdate.isCreditBlocked = false;
-            }
-        }
         if (notes !== undefined) sanitizedUpdate.notes = notes;
-        if (isVIP !== undefined) sanitizedUpdate.isVIP = Boolean(isVIP);
-        if (isActive !== undefined) sanitizedUpdate.isActive = Boolean(isActive);
-        if (loyaltyPoints !== undefined) sanitizedUpdate.loyaltyPoints = Number(loyaltyPoints);
+        // Campos sensibles de crédito, fidelización y estado: restringidos a roles privilegiados (anti mass-assignment)
+        if (isPrivilegedCustomerEditor) {
+            if (creditLimit !== undefined) sanitizedUpdate.creditLimit = Number(creditLimit);
+            if (creditLimitDays !== undefined) sanitizedUpdate.creditLimitDays = Math.max(0, parseInt(creditLimitDays, 10) || 0);
+            if (isCreditBlocked !== undefined) {
+                sanitizedUpdate.isCreditBlocked = Boolean(isCreditBlocked);
+                if (sanitizedUpdate.isCreditBlocked) {
+                    sanitizedUpdate.allowOverdueCredit = false;
+                }
+            }
+            if (allowOverdueCredit !== undefined && !sanitizedUpdate.isCreditBlocked) {
+                sanitizedUpdate.allowOverdueCredit = Boolean(allowOverdueCredit);
+                if (sanitizedUpdate.allowOverdueCredit) {
+                    sanitizedUpdate.isCreditBlocked = false;
+                }
+            }
+            if (isVIP !== undefined) sanitizedUpdate.isVIP = Boolean(isVIP);
+            if (isActive !== undefined) sanitizedUpdate.isActive = Boolean(isActive);
+            if (loyaltyPoints !== undefined) sanitizedUpdate.loyaltyPoints = Number(loyaltyPoints);
+        }
 
         const [updated] = await Customer.update(sanitizedUpdate, { where: { id, companyId } });
 
@@ -416,6 +423,27 @@ class CustomerService {
                     reason: `Abono de cliente: ${customer.name} (${physicalMovementCurrency === 'VES' ? `${physicalMovementAmount} Bs` : (physicalMovementCurrency === 'USDT' ? `${physicalMovementAmount} USDT` : `${physicalMovementAmount}`)})` + (paymentData.reference ? ` [Ref: ${paymentData.reference}]` : ''),
                     timestamp: new Date().toISOString()
                 }, { transaction: t });
+            }
+
+            // Contabilidad NIIF automática: Débito Caja/Bancos vs Crédito CxC Clientes
+            try {
+                const AccountingEngineService = require('./AccountingEngineService');
+                if (typeof AccountingEngineService.generateCustomerPaymentEntry === 'function') {
+                    await AccountingEngineService.generateCustomerPaymentEntry({
+                        id: historyEntry.id,
+                        customerId,
+                        customerName: customer.name,
+                        amountUsd: amountInUsd,
+                        method: isBinanceMethod ? 'binance_usdt' : (method || (physicalMovementCurrency === 'VES' ? 'cash_bs' : 'cash')),
+                        exchangeRate: rate,
+                        date: new Date().toISOString().split('T')[0],
+                        userId: String(userId),
+                        reference: paymentData.reference || ''
+                    }, companyId, t);
+                }
+            } catch (accErr) {
+                console.warn('[CustomerService] Error generando asiento contable de abono CxC:', accErr.message);
+                throw accErr;
             }
 
             await this._logAudit(reqUser, 'CUSTOMER_PAYMENT', `Abono registrado para ${customer.name}: $${amountInUsd} USD (${physicalMovementAmount} ${physicalMovementCurrency})`, customerId, { oldBalance }, { newBalance }, t);

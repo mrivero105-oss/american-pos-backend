@@ -858,6 +858,16 @@ export default function MobileCashView({
         printerCfg = JSON.parse(localStorage.getItem('pos_printer_config') || '{}');
       } catch (caughtErr) { console.warn('[MobileCashView] Error parseando JSON local:', caughtErr?.message || caughtErr); }
 
+      if (printerCfg.type === 'usb' && window.Capacitor?.isNativePlatform?.()) {
+        await mobilePrinterService.printUsb(escposData, {
+          deviceName: printerCfg.usbDeviceName || '',
+          vendorId: Number(printerCfg.usbVendorId) || 0,
+          productId: Number(printerCfg.usbProductId) || 0
+        });
+        showToast('🖨️ Reporte impreso por impresora térmica USB-OTG');
+        return;
+      }
+
       if (printerCfg.type === 'network' && printerCfg.ip) {
         await mobilePrinterService.printNetwork(printerCfg.ip, printerCfg.port || 9100, escposData);
         showToast('🖨️ Reporte impreso por Red Wi-Fi/LAN');
@@ -869,15 +879,18 @@ export default function MobileCashView({
           printerCfg.address ||
           localStorage.getItem('pos_mobile_bt_printer') ||
           localStorage.getItem('pos_mobile_bt_printer_last') || '';
+        const rawTransport = String(printerCfg.btTransport || localStorage.getItem('pos_mobile_bt_transport') || 'auto').toLowerCase();
+        const transport = rawTransport === 'ble' ? 'ble' : (rawTransport === 'classic' ? 'classic' : 'auto');
         if (!btAddress) {
-          showToast('⚠️ Configura primero tu impresora térmica Bluetooth o de red en Ajustes → Impresora.');
+          showToast('⚠️ Configura primero tu impresora térmica Bluetooth, USB-OTG o de red en Ajustes → Impresora.');
           return;
         }
         await window.Capacitor.Plugins.PosNativeHardware.printBluetooth({
           address: btAddress,
-          data: base64
+          data: base64,
+          transport
         });
-        showToast('🖨️ Reporte impreso en impresora térmica Bluetooth');
+        showToast(`🖨️ Reporte impreso en impresora térmica (${transport === 'ble' ? 'BLE' : 'Bluetooth'})`);
         return;
       }
 

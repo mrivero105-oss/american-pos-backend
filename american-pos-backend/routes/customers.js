@@ -13,6 +13,7 @@ const {
     bulkImportCustomersSchema
 } = require('../schemas/customerSchema');
 const validate = require('../middleware/validate');
+const { idempotencyMiddleware } = require('../middleware/idempotency');
 const { isAdmin, requirePermission } = require('../middleware/auth');
 
 const emitCustomersChanged = (req, payload = {}) => {
@@ -353,7 +354,7 @@ router.get('/:id/credit-history', async (req, res) => {
 });
 
 // POST /:id/payment - Register a payment (Abono)
-router.post('/:id/payment', requirePermission(['canManageReceivables', 'canManageCustomers']), validate(registerCustomerPaymentSchema), async (req, res) => {
+router.post('/:id/payment', requirePermission(['canManageReceivables', 'canManageCustomers']), idempotencyMiddleware, validate(registerCustomerPaymentSchema), async (req, res) => {
     try {
         const result = await customerService.registerPayment(req.user, req.params.id, req.body);
         emitCustomersChanged(req, { action: 'payment', customerId: req.params.id });

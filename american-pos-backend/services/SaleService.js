@@ -580,13 +580,19 @@ class SaleService {
                 verifiedPromoDiscount = 0;
             }
 
-            const unverifiedPromoExcess = precision.subtract(promoDiscountValue, verifiedPromoDiscount);
+            const unverifiedPromoExcess = Math.max(0, precision.subtract(promoDiscountValue, verifiedPromoDiscount));
             if (unverifiedPromoExcess > 0.05 && !canApplyDiscounts) {
                 needsDiscountApproval = true;
                 if (!saleData.supervisorApprovalId) {
                     throw new Error(
                         `AUTH_REQUIRED: Descuento promocional ($${promoDiscountValue.toFixed(2)}) excede las promociones activas verificadas ($${verifiedPromoDiscount.toFixed(2)}). Se requiere autorización de supervisor.`
                     );
+                }
+            }
+            if (unverifiedPromoExcess > 0.05 && precision.add(discountValue, unverifiedPromoExcess) > (serverCalculatedSubtotal * 0.10) && reqUser.role !== 'superadmin') {
+                needsDiscountApproval = true;
+                if (!saleData.supervisorApprovalId) {
+                    throw new Error('AUTH_REQUIRED: El descuento total no verificado (manual + promocional) supera el 10% y requiere la aprobación de un supervisor.');
                 }
             }
         }
@@ -617,6 +623,14 @@ class SaleService {
             }
             if (supervisorApprovalRecord.expiresAt && new Date(supervisorApprovalRecord.expiresAt) < new Date()) {
                 throw new Error('AUTH_REQUIRED: La aprobación de supervisor ha expirado.');
+            }
+            if (
+                supervisorApprovalRecord.performedBy &&
+                reqUser?.id &&
+                String(supervisorApprovalRecord.performedBy) !== String(reqUser.id) &&
+                String(supervisorApprovalRecord.approvedBy || '') !== String(reqUser.id)
+            ) {
+                throw new Error('AUTH_REQUIRED: Esta aprobación de supervisor fue emitida para otro operador.');
             }
             const allowedSaleApprovalActions = new Set([
                 ...PRICE_OVERRIDE_ACTIONS,

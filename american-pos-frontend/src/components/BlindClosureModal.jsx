@@ -72,6 +72,8 @@ export default function BlindClosureModal(props) {
         usd: { '1': 0, '5': 0, '10': 0, '20': 0, '50': 0, '100': 0, '0.50': 0, '0.25': 0, '0.10': 0, '0.05': 0, '0.01': 0 },
         looseCoins: 0,
         ves: 0,
+        eur: 0,
+        usdt: 0,
         zelle: 0,
         card: 0,
         mobile: 0
@@ -134,6 +136,7 @@ export default function BlindClosureModal(props) {
             const supervisorId = activeApproval?.approvedBy || activeApproval?.supervisorId || (isUserAdminOrSupervisor ? user?.id : null);
             const supervisorName = activeApproval?.metadata?.approverName || activeApproval?.supervisorName || activeApproval?.name || (isUserAdminOrSupervisor ? (user?.name || user?.username) : null);
 
+            const blindCloseKey = `cash_blind_${String(currentShift.id || 'shift').replace(/[^a-zA-Z0-9_-]/g, '')}`;
             const { data } = await api.post('/cash/close-blind', {
                 shiftId: currentShift.id,
                 declaration: closureData,
@@ -143,6 +146,8 @@ export default function BlindClosureModal(props) {
                 supervisorId: supervisorId,
                 supervisorName: supervisorName,
                 overrideBySupervisor: !!activeApproval || isUserAdminOrSupervisor
+            }, {
+                headers: { 'Idempotency-Key': blindCloseKey }
             });
             setResult(data);
             setStep(5);
@@ -328,6 +333,18 @@ export default function BlindClosureModal(props) {
                                 <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">{isSingleCurrencyMode(businessSettings) ? 'Total Transferencia / Zelle ($)' : 'Total Zelle ($)'}</label>
                                 <input type="number" inputMode="decimal" min="0" step="any" value={closureData.zelle || ''} onChange={(e) => setClosureData({...closureData, zelle: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-4 py-3 font-black text-xl text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
                             </div>
+                            {!isSingleCurrencyMode(businessSettings) && (
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div className="space-y-1">
+                                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Efectivo EUR (€)</label>
+                                        <input type="number" inputMode="decimal" min="0" step="any" value={closureData.eur || ''} onChange={(e) => setClosureData({...closureData, eur: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-3 py-3 font-black text-lg text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
+                                    </div>
+                                    <div className="space-y-1">
+                                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-2">Binance USDT</label>
+                                        <input type="number" inputMode="decimal" min="0" step="any" value={closureData.usdt || ''} onChange={(e) => setClosureData({...closureData, usdt: Number(e.target.value)})} className="w-full bg-slate-50 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 rounded-xl px-3 py-3 font-black text-lg text-center outline-none focus:border-primary-500 text-slate-800 dark:text-white" placeholder="0.00" />
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
                         <div className="flex gap-4 mt-6">
@@ -412,6 +429,12 @@ export default function BlindClosureModal(props) {
                             )}
                             {isSingleCurrencyMode(businessSettings) && (
                                 <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-2"><span>Tarjeta / Débito</span> <span className="font-black">${closureData.card}</span></div>
+                            )}
+                            {!isSingleCurrencyMode(businessSettings) && Number(closureData.eur || 0) > 0 && (
+                                <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-2"><span>Efectivo EUR</span> <span className="font-black">€ {closureData.eur}</span></div>
+                            )}
+                            {!isSingleCurrencyMode(businessSettings) && Number(closureData.usdt || 0) > 0 && (
+                                <div className="flex justify-between border-b border-slate-200 dark:border-slate-700 pb-2"><span>Binance USDT</span> <span className="font-black">{closureData.usdt} USDT</span></div>
                             )}
                             <div className="flex justify-between"><span>{isSingleCurrencyMode(businessSettings) ? 'Transferencia / Zelle' : 'Zelle'}</span> <span className="font-black">${closureData.zelle}</span></div>
                         </div>

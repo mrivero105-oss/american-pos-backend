@@ -8,6 +8,16 @@ const precision = require('../utils/precision');
 
 
 class SupplierService {
+    _pickSupplierFields(raw = {}) {
+        const allowed = ['name', 'rif', 'contact', 'phone', 'email', 'address', 'notes', 'isActive'];
+        const out = {};
+        if (!raw || typeof raw !== 'object') return out;
+        for (const key of allowed) {
+            if (raw[key] !== undefined) out[key] = raw[key];
+        }
+        return out;
+    }
+
     /**
      * Get all suppliers.
      */
@@ -50,19 +60,20 @@ class SupplierService {
             logoUri = `supplier_logos/${logoFile.filename}`;
         }
 
-        // Handle stringified JSON from FormData if needed
-        let finalData = { ...supplierData };
+        // Handle stringified JSON from FormData if needed (whitelist estricta anti mass-assignment)
+        let parsedSource = { ...supplierData };
         if (supplierData.data) {
             try {
-                finalData = JSON.parse(supplierData.data);
+                parsedSource = JSON.parse(supplierData.data);
             } catch (e) {}
         }
+        const finalData = this._pickSupplierFields(parsedSource);
 
         const newSupplier = await Supplier.create({
+            ...finalData,
             id: generateRobustId(),
             userId,
             companyId,
-            ...finalData,
             logoUri
         });
 
@@ -91,12 +102,13 @@ class SupplierService {
 
         const oldValues = supplier.toJSON();
         
-        let finalUpdate = { ...updateData };
+        let parsedUpdate = { ...updateData };
         if (updateData.data) {
             try {
-                finalUpdate = JSON.parse(updateData.data);
+                parsedUpdate = JSON.parse(updateData.data);
             } catch (e) {}
         }
+        const finalUpdate = this._pickSupplierFields(parsedUpdate);
 
         if (logoFile) {
             finalUpdate.logoUri = `supplier_logos/${logoFile.filename}`;

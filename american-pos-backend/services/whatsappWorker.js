@@ -2,6 +2,9 @@ const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
 const qrcode = require('qrcode');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const { BASE_PATH } = require('../config/paths');
+const { fetchSafeImageBuffer } = require('../utils/safeHttpImage');
 const {
     cleanLockFiles,
     pruneChromeBloatCache,
@@ -31,7 +34,54 @@ class WhatsappWorkerRuntime {
         this._loginWatchTimer = null;
         this.pendingBursts = new Map();
         this.recentMessages = new Map(); // msgRefId -> { msg, createdAt }
+        this.senderRateWindows = new Map(); // senderChat -> timestamps[]
         this._seq = 0;
+    }
+
+    _isSenderRateLimited(senderChat) {
+        const key = String(senderChat || '').trim();
+        if (!key) return false;
+        const now = Date.now();
+        const windowMs = 60 * 1000;
+        const maxMsgs = Math.max(4, parseInt(process.env.WHATSAPP_SENDER_RATE_LIMIT || '12', 10) || 12);
+        if (this.senderRateWindows.size > 500) {
+            for (const [k, list] of this.senderRateWindows.entries()) {
+                if (!Array.isArray(list) || list.length === 0 || (now - list[list.length - 1]) > windowMs) {
+                    this.senderRateWindows.delete(k);
+                }
+            }
+        }
+        const prev = (this.senderRateWindows.get(key) || []).filter((ts) => (now - ts) < windowMs);
+        if (prev.length >= maxMsgs) {
+            this.senderRateWindows.set(key, prev);
+            return true;
+        }
+        prev.push(now);
+        this.senderRateWindows.set(key, prev);
+        return false;
+    }
+
+    _resolveSafeLocalMediaPath(rawMediaPath) {
+        if (!rawMediaPath || typeof rawMediaPath !== 'string') return null;
+        try {
+            const resolved = path.resolve(rawMediaPath);
+            const allowedRoots = [
+                path.resolve(BASE_PATH, 'product_images'),
+                path.resolve(BASE_PATH, 'uploads'),
+                path.resolve(BASE_PATH, 'supplier_logos'),
+                path.resolve(__dirname, '..', 'product_images'),
+                path.resolve(__dirname, '..', 'uploads'),
+                path.resolve(__dirname, '..', 'supplier_logos'),
+                path.resolve(os.tmpdir())
+            ];
+            const isAllowed = allowedRoots.some((root) => resolved === root || resolved.startsWith(root + path.sep));
+            if (!isAllowed || !fs.existsSync(resolved)) return null;
+            const stat = fs.statSync(resolved);
+            if (!stat.isFile() || stat.size > 12 * 1024 * 1024) return null;
+            return resolved;
+        } catch (_) {
+            return null;
+        }
     }
 
     _sendIpc(payload) {
@@ -560,6 +610,10 @@ class WhatsappWorkerRuntime {
         });
 
         const forwardConsolidatedToParent = async (senderChat, msg, combinedBodyText) => {
+            if (this._isSenderRateLimited(senderChat)) {
+                console.warn(`[WHATSAPP-WORKER] Rate limit por remitente excedido para ${senderChat}; mensaje ignorado para proteger cuota IA.`);
+                return;
+            }
             let audioMedia = null;
             let imageMedia = null;
             if (msg && msg.hasMedia) {
@@ -704,17 +758,23 @@ class WhatsappWorkerRuntime {
             } catch (b64Err) {
                 console.warn('[WHATSAPP-WORKER] Error preparando imagen base64:', b64Err.message);
             }
-        } else if (mediaPath && fs.existsSync(mediaPath)) {
-            try {
-                mediaToSend = MessageMedia.fromFilePath(mediaPath);
-            } catch (mediaErr) {
-                console.warn('[WHATSAPP-WORKER] Error cargando imagen local:', mediaErr.message);
+        } else if (mediaPath) {
+            const safeLocalPath = this._resolveSafeLocalMediaPath(mediaPath);
+            if (safeLocalPath) {
+                try {
+                    mediaToSend = MessageMedia.fromFilePath(safeLocalPath);
+                } catch (mediaErr) {
+                    console.warn('[WHATSAPP-WORKER] Error cargando imagen local:', mediaErr.message);
+                }
+            } else {
+                console.warn('[WHATSAPP-WORKER] Ruta mediaPath rechazada por seguridad (fuera de directorios permitidos).');
             }
         } else if (mediaUrl) {
             try {
-                mediaToSend = await MessageMedia.fromUrl(mediaUrl, { unsafeMime: true });
+                const downloaded = await fetchSafeImageBuffer(mediaUrl, { maxBytes: 8 * 1024 * 1024, timeoutMs: 10000 });
+                mediaToSend = new MessageMedia(downloaded.mime, downloaded.buffer.toString('base64'), `imagen${downloaded.ext}`);
             } catch (mediaErr) {
-                console.warn('[WHATSAPP-WORKER] Error descargando imagen remota:', mediaErr.message);
+                console.warn('[WHATSAPP-WORKER] Error descargando imagen remota segura:', mediaErr.message);
             }
         }
 

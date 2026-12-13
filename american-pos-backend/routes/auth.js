@@ -580,6 +580,13 @@ router.get('/me', (req, res, next) => {
         if (!isSessionValid(dbSession, tokenSession)) {
             return res.json({ authenticated: false, user: null });
         }
+        if (req.user.mid) {
+            const licenseUtils = require('../utils/licenseUtils');
+            const currentMid = await licenseUtils.getMachineId();
+            if (currentMid && String(req.user.mid) !== String(currentMid)) {
+                return res.json({ authenticated: false, user: null });
+            }
+        }
 
         const {
             password: _,

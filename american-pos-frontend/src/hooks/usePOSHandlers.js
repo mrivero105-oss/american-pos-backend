@@ -176,7 +176,10 @@ export const usePOSHandlers = ({
                     } catch (err) {
                         console.warn('[usePOSHandlers] Error marcando ID impreso:', err?.message);
                     }
-                    const response = await api.post('/sales', payload, { timeout: timeoutMs });
+                    const response = await api.post('/sales', payload, {
+                        timeout: timeoutMs,
+                        headers: { 'Idempotency-Key': `sale_desk_${String(deterministicId).replace(/[^a-zA-Z0-9_-]/g, '')}` }
+                    });
                     const resolvedTicketNum = Number(response.data?.dailyTicketNumber || response.data?.taxInfo?.dailyTicketNumber || optimisticTicketNumber);
                     completedSale = {
                         ...response.data,

@@ -29,6 +29,10 @@ import androidx.camera.core.Preview;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.view.PreviewView;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.mlkit.vision.barcode.BarcodeScanner;
 import com.google.mlkit.vision.barcode.BarcodeScanning;
@@ -103,10 +107,34 @@ public class NativeVisionScannerActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         try {
+            WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } catch (Exception ignored) {}
 
         setContentView(R.layout.activity_native_vision_scanner);
+
+        View rootView = findViewById(R.id.scanner_root);
+        View topBar = findViewById(R.id.scanner_top_bar);
+        View bottomBar = findViewById(R.id.scanner_bottom_bar);
+        if (rootView != null && topBar != null && bottomBar != null) {
+            final int topPadL = topBar.getPaddingLeft();
+            final int topPadT = topBar.getPaddingTop();
+            final int topPadR = topBar.getPaddingRight();
+            final int topPadB = topBar.getPaddingBottom();
+            final int botPadL = bottomBar.getPaddingLeft();
+            final int botPadT = bottomBar.getPaddingTop();
+            final int botPadR = bottomBar.getPaddingRight();
+            final int botPadB = bottomBar.getPaddingBottom();
+            ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                topBar.setPadding(topPadL + bars.left, topPadT + bars.top, topPadR + bars.right, topPadB);
+                bottomBar.setPadding(botPadL + bars.left, botPadT, botPadR + bars.right, botPadB + bars.bottom);
+                return windowInsets;
+            });
+            ViewCompat.requestApplyInsets(rootView);
+        }
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override

@@ -751,6 +751,43 @@ export default function POS() {
 
     const lastScanRef = useRef({ code: '', time: 0 });
 
+    // Índice O(1) de códigos de barras/SKU/presentaciones/variantes para escaneo instantáneo (15,000+ SKUs)
+    const barcodeIndexMap = useMemo(() => {
+        const map = new Map();
+        const normCode = (val) => String(val || '').split('').filter(c => { const cc = c.charCodeAt(0); return cc >= 32 && cc !== 127; }).join('').trim().toLowerCase();
+        const registerCode = (rawCode, entry) => {
+            const c = normCode(rawCode);
+            if (!c) return;
+            if (!map.has(c)) map.set(c, entry);
+            if (/^\d+$/.test(c)) {
+                const stripped = c.replace(/^0+/, '') || '0';
+                if (stripped.length >= 4 && stripped !== c && !map.has(stripped)) {
+                    map.set(stripped, entry);
+                }
+            }
+        };
+        for (const p of (allProducts || [])) {
+            if (!p) continue;
+            if (Array.isArray(p.Presentations)) {
+                for (const pres of p.Presentations) {
+                    if (pres?.barcode) registerCode(pres.barcode, { product: p, matchedPres: pres });
+                }
+            }
+            registerCode(p.barcode, { product: p, matchedPres: null });
+            registerCode(p.codigo_barras, { product: p, matchedPres: null });
+            registerCode(p.sku, { product: p, matchedPres: null });
+            registerCode(p.bulkBarcode, { product: p, matchedPres: null });
+            registerCode(p.midBulkBarcode, { product: p, matchedPres: null });
+            if (Array.isArray(p.Variantes)) {
+                for (const v of p.Variantes) {
+                    if (v?.sku_variante) registerCode(v.sku_variante, { product: p, matchedPres: null });
+                    if (v?.barcode) registerCode(v.barcode, { product: p, matchedPres: null });
+                }
+            }
+        }
+        return map;
+    }, [allProducts]);
+
     // PARCHE CRÍTICO: Integración del Hardware Scanner de Alta Velocidad
     const cleanScannerInput = (s) => String(s || '').split('').filter(c => { const code = c.charCodeAt(0); return code >= 32 && code !== 127; }).join('').trim();
     const handleBarcodeScan = useCallback((barcode, scanOptions = {}) => {
@@ -859,31 +896,13 @@ export default function POS() {
 
         let matchedPres = null;
 
-        // Fase 1: Búsqueda por coincidencia exacta de código
-        let product = allProducts.find(p => {
-            if (Array.isArray(p.Presentations)) {
-                const foundPres = p.Presentations.find(pres => isExactCodeMatch(pres.barcode));
-                if (foundPres) {
-                    matchedPres = foundPres;
-                    return true;
-                }
-            }
-            if (
-                isExactCodeMatch(p.barcode) ||
-                isExactCodeMatch(p.codigo_barras) ||
-                isExactCodeMatch(p.sku) ||
-                isExactCodeMatch(p.bulkBarcode) ||
-                isExactCodeMatch(p.midBulkBarcode)
-            ) {
-                return true;
-            }
-            if (Array.isArray(p.Variantes)) {
-                if (p.Variantes.some(v => isExactCodeMatch(v.sku_variante) || isExactCodeMatch(v.barcode))) {
-                    return true;
-                }
-            }
-            return false;
-        });
+        // Fase 1: Búsqueda O(1) por coincidencia exacta de código en índice precomputado
+        const exactHit = barcodeIndexMap.get(targetNorm)
+            || (/^\d+$/.test(targetNorm) && targetNoZeros.length >= 4 ? barcodeIndexMap.get(targetNoZeros) : null);
+        let product = exactHit?.product || null;
+        if (exactHit?.matchedPres) {
+            matchedPres = exactHit.matchedPres;
+        }
 
         // Fase 2: Búsqueda por sufijo (solo si no hubo coincidencia exacta y tiene >= 4 caracteres)
         if (!product && targetNorm.length >= 4) {
@@ -1015,7 +1034,7 @@ export default function POS() {
         });
 
         return true;
-    }, [allProducts, handleAddToCart, setSearchTerm, hasStationRestriction, isProductAllowedInStation, hasCategoryRestriction, allowedCategories, showNotification, isAdmin, heldSales, handleRestoreHeldSale]);
+    }, [allProducts, barcodeIndexMap, handleAddToCart, setSearchTerm, hasStationRestriction, isProductAllowedInStation, hasCategoryRestriction, allowedCategories, showNotification, isAdmin, heldSales, handleRestoreHeldSale]);
 
     useScanner(handleBarcodeScan, {
         timeout: 150,
@@ -1509,31 +1528,35 @@ export default function POS() {
                 </div>
             )}
 
-            {/* Modals Collection */}
-            <ActionDialog 
-                isOpen={actionDialog.isOpen} type={actionDialog.type} data={actionDialog.data}
-                onClose={() => setActionDialog({ isOpen: false, type: '', data: null })}
-                onSubmit={handleActionSubmit} exchangeRate={exchangeRate} currencyMode={currencyMode}
-            />
+            {/* Modals Collection (montaje condicional: evita re-renderizar 3,500+ líneas ocultas en cada tecla/escaneo) */}
+            {actionDialog.isOpen && (
+                <ActionDialog 
+                    isOpen={actionDialog.isOpen} type={actionDialog.type} data={actionDialog.data}
+                    onClose={() => setActionDialog({ isOpen: false, type: '', data: null })}
+                    onSubmit={handleActionSubmit} exchangeRate={exchangeRate} currencyMode={currencyMode}
+                />
+            )}
 
-            <CheckoutModal 
-                isOpen={isCheckoutOpen} onClose={() => setIsCheckoutOpen(false)}
-                onConfirm={(data) => handleProcessSale({
-                    ...data,
-                    promoDiscount: data.promoDiscount !== undefined ? data.promoDiscount : (calcPromoSavings || totalPromoSavings || 0),
-                    appliedPromotions: data.appliedPromotions || appliedPromotions || []
-                }, { setIsReceiptOpen, setLastSale, setIsCheckoutOpen })}
-                cartItems={localCart || cart}
-                basePromoDiscount={calcPromoSavings || totalPromoSavings || 0}
-                baseAppliedPromotions={appliedPromotions || []}
-                total={total} subtotal={subtotal} taxableBase={taxableBase} exemptBase={exemptBase}
-                taxAmount={ivaAmount} ivaRate={taxSettings.ivaRate} igtfRate={taxSettings.igtfRate}
-                igtfEnabled={taxSettings.igtfEnabled} discountAmount={discountAmount}
-                discountPercent={discountActive} exchangeRate={exchangeRate}
-                currencyMode={currencyMode} processing={processing}
-                initialCustomerId={selectedCustomer} customerName={activeCustomer?.name} registerId={registerId} registerDisplayName={registerDisplayName}
-                businessSettings={businessSettings}
-            />
+            {isCheckoutOpen && (
+                <CheckoutModal 
+                    isOpen={isCheckoutOpen} onClose={() => setIsCheckoutOpen(false)}
+                    onConfirm={(data) => handleProcessSale({
+                        ...data,
+                        promoDiscount: data.promoDiscount !== undefined ? data.promoDiscount : (calcPromoSavings || totalPromoSavings || 0),
+                        appliedPromotions: data.appliedPromotions || appliedPromotions || []
+                    }, { setIsReceiptOpen, setLastSale, setIsCheckoutOpen })}
+                    cartItems={localCart || cart}
+                    basePromoDiscount={calcPromoSavings || totalPromoSavings || 0}
+                    baseAppliedPromotions={appliedPromotions || []}
+                    total={total} subtotal={subtotal} taxableBase={taxableBase} exemptBase={exemptBase}
+                    taxAmount={ivaAmount} ivaRate={taxSettings.ivaRate} igtfRate={taxSettings.igtfRate}
+                    igtfEnabled={taxSettings.igtfEnabled} discountAmount={discountAmount}
+                    discountPercent={discountActive} exchangeRate={exchangeRate}
+                    currencyMode={currencyMode} processing={processing}
+                    initialCustomerId={selectedCustomer} customerName={activeCustomer?.name} registerId={registerId} registerDisplayName={registerDisplayName}
+                    businessSettings={businessSettings}
+                />
+            )}
 
             {isReceiptOpen && (
                 <Suspense fallback={null}>

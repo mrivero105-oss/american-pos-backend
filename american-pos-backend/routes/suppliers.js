@@ -12,6 +12,7 @@ const { Supplier } = require('../database/models');
 const { Op } = require('sequelize');
 const { requirePermission } = require('../middleware/auth');
 const validate = require('../middleware/validate');
+const { idempotencyMiddleware } = require('../middleware/idempotency');
 const {
     createSupplierSchema,
     updateSupplierSchema,
@@ -838,7 +839,7 @@ router.get('/:id/credit-history', async (req, res) => {
 });
 
 // POST /:id/payment - Register payment to supplier
-router.post('/:id/payment', validate(supplierPaymentSchema), async (req, res) => {
+router.post('/:id/payment', idempotencyMiddleware, validate(supplierPaymentSchema), async (req, res) => {
     try {
         const user = req.user || { id: 'admin', companyId: 'default' };
         const payment = await supplierService.registerPayment(user, req.params.id, req.body);

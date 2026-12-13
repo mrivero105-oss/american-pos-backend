@@ -6,8 +6,11 @@
 !include "LogicLib.nsh"
 
 !macro customInit
+  ; En actualizaciones silenciosas (/S) o instalaciones automatizadas, omitir el diálogo interactivo preservando la configuración actual
+  IfSilent config_done 0
+
   ; Preguntar al usuario el rol de este equipo en Windows 10/11
-  MessageBox MB_YESNO|MB_ICONQUESTION "Instalador de Isaac POS Modern (Windows 10 / 11)$\r$\n$\r$\nSeleccione el modo de operación para este equipo:$\r$\n$\r$\n• [SÍ] SERVIDOR PRINCIPAL (Base de Datos PostgreSQL 16):$\r$\n  Recomendado para la computadora principal de su negocio. Configura el motor PostgreSQL 16 local y habilita el servidor de red para otras cajas y móviles.$\r$\n$\r$\n• [NO] CAJA TERMINAL (Cliente en Red Local):$\r$\n  Para conectar esta terminal a un Servidor Principal en su red local sin requerir base de datos local.$\r$\n$\r$\n¿Desea configurar esta computadora como SERVIDOR PRINCIPAL con PostgreSQL?" IDNO config_client
+  MessageBox MB_YESNO|MB_ICONQUESTION "Instalador de Isaac POS Modern (Windows 10 / 11)$\r$\n$\r$\nSeleccione el modo de operación para este equipo:$\r$\n$\r$\n• [SÍ] SERVIDOR PRINCIPAL (Base de Datos PostgreSQL 16):$\r$\n  Recomendado para la computadora principal de su negocio. Configura el motor PostgreSQL 16 local y habilita el servidor de red para otras cajas y móviles.$\r$\n$\r$\n• [NO] CAJA TERMINAL (Cliente en Red Local):$\r$\n  Para conectar esta terminal a un Servidor Principal en su red local sin requerir base de datos local.$\r$\n$\r$\n¿Desea configurar esta computadora como SERVIDOR PRINCIPAL con PostgreSQL?" /SD IDYES IDNO config_client
 
   ; Opción 1: Servidor Principal (PostgreSQL 16 Local)
   CreateDirectory "$APPDATA\isaac-pos"

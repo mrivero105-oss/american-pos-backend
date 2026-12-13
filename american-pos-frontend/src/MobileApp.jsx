@@ -131,7 +131,7 @@ export default function MobileApp() {
     const handleSqliteDecryptError = (ev) => {
       const storeName = ev?.detail?.storeName || 'local';
       const count = Number(ev?.detail?.decryptErrors || 1);
-      recordDiagnosticEvent('storage', 'error', `Error de descifrado SQLite en ${storeName} (${count} registro(s))`, ev?.detail);
+      recordDiagnosticEvent('error', 'storage', `Error de descifrado SQLite en ${storeName} (${count} registro(s))`, ev?.detail);
       toast.error(`⚠️ ${count} registro(s) local(es) en "${storeName}" no pudieron descifrarse. Revisa Centro de Sync.`, {
         id: `sqlite-decrypt-${storeName}`,
         duration: 6000
@@ -139,7 +139,7 @@ export default function MobileApp() {
     };
     const handleSqliteEncryptError = (ev) => {
       const storeName = ev?.detail?.storeName || 'local';
-      recordDiagnosticEvent('storage', 'error', `Keystore Android no disponible al cifrar ${storeName}`, ev?.detail);
+      recordDiagnosticEvent('error', 'storage', `Keystore Android no disponible al cifrar ${storeName}`, ev?.detail);
       toast.error('🔒 Error de cifrado local (AndroidKeyStore). Bloquea/desbloquea tu teléfono e intenta de nuevo.', {
         id: 'sqlite-encrypt-error',
         duration: 7000

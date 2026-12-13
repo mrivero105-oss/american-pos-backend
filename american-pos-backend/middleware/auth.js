@@ -670,7 +670,10 @@ const requirePermission = (permissionInput) => {
                         [Op.or]: [{ expiresAt: null }, { expiresAt: { [Op.gte]: now } }]
                     }
                 });
-                if (approval && requiredKeys.some(k => isApprovalActionAllowed(k, approval.actionType))) {
+                const isBoundToCaller = !approval?.performedBy
+                    || String(approval.performedBy) === String(req.user.id)
+                    || String(approval.approvedBy || '') === String(req.user.id);
+                if (approval && isBoundToCaller && requiredKeys.some(k => isApprovalActionAllowed(k, approval.actionType))) {
                     const [consumedCount] = await SupervisorApproval.update(
                         { used: true, usedAt: now },
                         {

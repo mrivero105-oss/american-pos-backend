@@ -1171,6 +1171,16 @@ export default function CheckoutModal({
                 timestamp: Date.now()
             });
         }
+        return () => {
+            if (isOpen) {
+                broadcastPaymentSelection({
+                    isCheckoutOpen: false,
+                    activeMethod: null,
+                    qrModalMethod: null,
+                    timestamp: Date.now()
+                });
+            }
+        };
     }, [isOpen, broadcastPaymentSelection]);
 
     const [isLocalSubmitting, setIsLocalSubmitting] = useState(false);

@@ -573,7 +573,7 @@ class SyncManager {
         const isNetworkOrServerDown = !itemErr.response || itemErr.code === 'ECONNABORTED' || status >= 500 || status === 408 || status === 429;
         if (isNetworkOrServerDown) {
           console.warn(`[SyncManager] Interrumpiendo lote de syncQueue por indisponibilidad (${status || itemErr.code || 'NET'}):`, itemErr.message);
-          recordDiagnosticEvent('sync', 'warn', `Lote syncQueue pausado por red/servidor (${status || itemErr.code || 'NET'})`, {
+          recordDiagnosticEvent('warn', 'sync', `Lote syncQueue pausado por red/servidor (${status || itemErr.code || 'NET'})`, {
             endpoint: item.endpoint,
             error: itemErr.message
           });
@@ -614,7 +614,7 @@ class SyncManager {
             title: `Conflicto en ${item.endpoint || 'operación'}`,
             message: conflictDetail.error || 'Registro duplicado o en conflicto'
           });
-          recordDiagnosticEvent('sync', 'warn', `Conflicto 409 en ${item.endpoint}`, conflictDetail);
+          recordDiagnosticEvent('warn', 'sync', `Conflicto 409 en ${item.endpoint}`, conflictDetail);
           window.dispatchEvent(new CustomEvent('sync-queue-conflict', { detail: conflictDetail }));
           await primaryDb.delete('syncQueue', item.id);
         } else if (status === 403) {
@@ -634,7 +634,7 @@ class SyncManager {
               title: `Permiso denegado (403) en ${item.endpoint || 'cola'}`,
               message: errDetail
             });
-            recordDiagnosticEvent('sync', 'error', `Operación rechazada permanentemente (403) en ${item.endpoint}`, {
+            recordDiagnosticEvent('error', 'sync', `Operación rechazada permanentemente (403) en ${item.endpoint}`, {
               itemId: item.id,
               error: errDetail
             });
@@ -661,7 +661,7 @@ class SyncManager {
               title: `Error permanente (${status}) en ${item.endpoint || 'cola'}`,
               message: errDetail || 'La operación fue rechazada por el servidor'
             });
-            recordDiagnosticEvent('sync', 'error', `Operación rechazada permanentemente (${status}) en ${item.endpoint}`, {
+            recordDiagnosticEvent('error', 'sync', `Operación rechazada permanentemente (${status}) en ${item.endpoint}`, {
               itemId: item.id,
               error: errDetail
             });
@@ -844,7 +844,7 @@ class SyncManager {
 
             if (isImmediateQuarantine || nextRetries >= 3) {
               console.warn(`[OutboxDaemon] Venta ${errItem.id} desviada a cuarentena local (${nextRetries} intento(s)): ${errItem.error}`);
-              recordDiagnosticEvent('sync', 'error', `Venta ${errItem.id} desviada a cuarentena`, {
+              recordDiagnosticEvent('error', 'sync', `Venta ${errItem.id} desviada a cuarentena`, {
                 saleId: errItem.id,
                 reason: errItem.error
               });

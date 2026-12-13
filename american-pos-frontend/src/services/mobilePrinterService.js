@@ -625,9 +625,12 @@ class MobilePrinterService {
                         localStorage.setItem('pos_mobile_bt_printer_last', targetMac);
                         return true;
                     }
+                    throw new Error(result?.error || result?.message || 'Error de transmisión con impresora térmica Bluetooth');
                 }
             } catch (nativeErr) {
-                console.warn('[NativePrinter] Native socket printing failed, falling back to Web BT/RawBT:', nativeErr);
+                console.warn('[NativePrinter] Native socket printing failed:', nativeErr);
+                // Propagar el error real cuando hay transporte nativo activo para habilitar los reintentos del spooler
+                throw nativeErr;
             }
         }
 

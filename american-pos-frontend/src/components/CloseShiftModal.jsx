@@ -310,7 +310,7 @@ export default function CloseShiftModal(props) {
         let filtered = list;
         if (singleCurrency) {
             filtered = list.filter(m => {
-                const isV = isVesPayment(m, true);
+                const isV = isVesPayment(m, false);
                 const hasActivity = Number(currentShift?.expectedBreakdown?.[m.id]) > 0 || Number(currentShift?.initialBreakdown?.[m.id]) > 0;
                 return !isV || hasActivity;
             });
@@ -625,7 +625,10 @@ export default function CloseShiftModal(props) {
                 overrideBySupervisor: !!activeApproval || isUserAdminOrSupervisor
             };
 
-            const { data } = await api.post('/cash/close', payload);
+            const closeIdempotencyKey = `cash_close_${String(currentShift.id || currentShift.registerId || '1').replace(/[^a-zA-Z0-9_-]/g, '')}`;
+            const { data } = await api.post('/cash/close', payload, {
+                headers: { 'Idempotency-Key': closeIdempotencyKey }
+            });
 
             const enrichedClosedShift = {
                 ...currentShift,

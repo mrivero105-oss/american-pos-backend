@@ -217,6 +217,19 @@ class ExpenseService {
                     }
                 }
 
+                // Reversar asiento contable anterior y emitir el actualizado si cambió monto, moneda, categoría o método
+                if (
+                    normalizedUpdate.amount !== undefined ||
+                    normalizedUpdate.nativeAmount !== undefined ||
+                    normalizedUpdate.currency !== undefined ||
+                    normalizedUpdate.category !== undefined ||
+                    normalizedUpdate.paymentMethod !== undefined ||
+                    normalizedUpdate.description !== undefined
+                ) {
+                    await AccountingEngineService.reverseEntriesByReference('EXPENSE', id, companyId, 'Actualización de gasto', reqUser?.id, t);
+                    await AccountingEngineService.generateExpenseEntry(updatedExpense, companyId, t);
+                }
+
                 return updatedExpense;
             }
             return null;
@@ -248,6 +261,9 @@ class ExpenseService {
                 } catch (e) {
                     console.warn('[ExpenseService] Error al eliminar CashMovement asociado:', e.message);
                 }
+
+                // Reversar asiento contable NIIF asociado al gasto eliminado
+                await AccountingEngineService.reverseEntriesByReference('EXPENSE', id, companyId, 'Eliminación de gasto', reqUser?.id, t);
 
                 await this._logAudit(reqUser, 'EXPENSE_DELETE', `Eliminado gasto: ${expense.description}`, id, expense, null, t);
                 return true;

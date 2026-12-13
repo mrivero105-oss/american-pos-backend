@@ -939,17 +939,43 @@ ${catalogPreview}`;
             if (!prod || !prod.imageUri) return;
             const rawUri = String(prod.imageUri).trim();
             if (rawUri.startsWith('http://') || rawUri.startsWith('https://')) {
-                mediaUrl = rawUri;
+                try {
+                    const parsed = new URL(rawUri);
+                    const host = String(parsed.hostname || '').toLowerCase();
+                    const { isPrivateOrReservedIp } = require('../utils/safeHttpImage');
+                    if (
+                        (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+                        host &&
+                        host !== 'localhost' &&
+                        !host.endsWith('.local') &&
+                        !host.endsWith('.internal') &&
+                        !isPrivateOrReservedIp(host)
+                    ) {
+                        mediaUrl = rawUri;
+                    }
+                } catch (_) { /* URL inválida bloqueada */ }
             } else {
+                const isInsideRoot = (rootDir, targetPath) => {
+                    const resolvedRoot = path.resolve(rootDir);
+                    const resolvedTarget = path.resolve(targetPath);
+                    return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(resolvedRoot + path.sep);
+                };
                 const cleanPath = rawUri.replace(/^\//, '').replace(/^product_images[\\/]/, '');
-                const candidate1 = path.join(BASE_PATH, 'product_images', cleanPath);
-                const candidate2 = path.join(__dirname, '..', 'product_images', cleanPath);
-                const candidate3 = path.join(BASE_PATH, rawUri);
-                const candidate4 = path.join(__dirname, '..', rawUri);
-                if (fs.existsSync(candidate1)) mediaPath = candidate1;
-                else if (fs.existsSync(candidate2)) mediaPath = candidate2;
-                else if (fs.existsSync(candidate3)) mediaPath = candidate3;
-                else if (fs.existsSync(candidate4)) mediaPath = candidate4;
+                if (cleanPath.includes('..') || path.isAbsolute(cleanPath)) return;
+                const allowedRoots = [
+                    path.join(BASE_PATH, 'product_images'),
+                    path.join(__dirname, '..', 'product_images')
+                ];
+                const candidates = [
+                    { root: allowedRoots[0], file: path.join(allowedRoots[0], cleanPath) },
+                    { root: allowedRoots[1], file: path.join(allowedRoots[1], cleanPath) }
+                ];
+                for (const c of candidates) {
+                    if (isInsideRoot(c.root, c.file) && fs.existsSync(c.file)) {
+                        mediaPath = path.resolve(c.file);
+                        break;
+                    }
+                }
             }
         };
 

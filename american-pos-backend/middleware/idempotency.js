@@ -83,7 +83,7 @@ function idempotencyMiddleware(req, res, next) {
             }
 
             const existingRows = await sequelize.query(
-                `SELECT "statusCode", "responseBody" FROM "IdempotencyKeys" WHERE "companyId" = :companyId AND "idempotencyKey" = :key LIMIT 1`,
+                `SELECT "method", "path", "statusCode", "responseBody" FROM "IdempotencyKeys" WHERE "companyId" = :companyId AND "idempotencyKey" = :key LIMIT 1`,
                 {
                     replacements: { companyId, key },
                     type: sequelize.QueryTypes.SELECT
@@ -92,6 +92,14 @@ function idempotencyMiddleware(req, res, next) {
 
             if (existingRows && existingRows.length > 0) {
                 const row = existingRows[0];
+                const storedMethod = String(row.method || '').toUpperCase();
+                const storedPath = String(row.path || '');
+                if ((storedMethod && storedMethod !== method) || (storedPath && storedPath !== reqPath)) {
+                    return res.status(409).json({
+                        error: 'idempotency_key_conflict',
+                        message: 'La clave de idempotencia ya fue utilizada en otra operación distinta.'
+                    });
+                }
                 let body = row.responseBody;
                 if (typeof body === 'string') {
                     try { body = JSON.parse(body); } catch { /* texto plano */ }

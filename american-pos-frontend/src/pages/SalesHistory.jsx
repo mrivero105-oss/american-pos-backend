@@ -535,12 +535,17 @@ export default function SalesHistory() {
         };
     }, [filteredSales, translateMethod]);
 
-    const renderFormatMoney = (val, forcedCurrency = null) => formatMoney(val, forcedCurrency, settings);
+    const renderFormatMoney = (val, forcedCurrency = null, historicalRate = null) => {
+        const effectiveSettings = (Number(historicalRate) > 0 && settings)
+            ? { ...settings, exchangeRate: Number(historicalRate) }
+            : settings;
+        return formatMoney(val, forcedCurrency, effectiveSettings);
+    };
 
-    // Dual Currency renderer: primary currency + reference
-    const renderDualCurrency = (amount, isCancelled = false) => {
+    // Dual Currency renderer: usa la tasa histórica de la venta (sale.exchangeRate) cuando existe
+    const renderDualCurrency = (amount, isCancelled = false, historicalRate = null) => {
         const isUsd = isUsdOnlyMode(settings);
-        const primary = renderFormatMoney(amount);
+        const primary = renderFormatMoney(amount, null, historicalRate);
         
         if (isUsd) {
             return (
@@ -897,7 +902,7 @@ export default function SalesHistory() {
 
                                                 {/* 6. TOTAL VENTA */}
                                                 <td className="px-4 py-3 text-right">
-                                                    {renderDualCurrency(sale.total, isCancelled)}
+                                                    {renderDualCurrency(sale.total, isCancelled, sale.exchangeRate)}
                                                 </td>
 
                                                 {/* 7. ACCIONES AGRUPADAS */}
@@ -991,7 +996,7 @@ export default function SalesHistory() {
                                                 </div>
                                             </div>
                                             <div className="shrink-0 text-right">
-                                                {renderDualCurrency(sale.total, isCancelled)}
+                                                {renderDualCurrency(sale.total, isCancelled, sale.exchangeRate)}
                                                 <p className="text-[9px] font-bold text-slate-400 uppercase tracking-tight mt-1">
                                                     {formatDateLocal(sale.date).split(',')[0]}
                                                 </p>

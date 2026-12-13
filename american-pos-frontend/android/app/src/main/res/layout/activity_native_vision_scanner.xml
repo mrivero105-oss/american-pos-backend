@@ -4,8 +4,7 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/scanner_root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:fitsSystemWindows="true">
+    android:layout_height="match_parent">
 
     <androidx.camera.view.PreviewView
         android:id="@+id/scanner_preview"
@@ -33,6 +32,7 @@
 
     <!-- Barra superior -->
     <LinearLayout
+        android:id="@+id/scanner_top_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
@@ -106,6 +106,7 @@
 
     <!-- Panel inferior con último código y acciones táctiles -->
     <LinearLayout
+        android:id="@+id/scanner_bottom_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"

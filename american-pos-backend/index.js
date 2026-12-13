@@ -1395,9 +1395,21 @@ const startServer = (ports, userDataPath = null) => {
 
                         for (const plain of products) {
                             const pid = String(plain.id);
-                            plain.BranchStocks = bsMap.get(pid) || [];
+                            plain.BranchStocks = (bsMap.get(pid) || []).map((bs) => ({ ...bs, quantity: Number(bs.quantity) || 0 }));
                             plain.Variantes = varMap.get(pid) || [];
-                            plain.Presentations = presMap.get(pid) || [];
+                            plain.Presentations = (presMap.get(pid) || []).map((pr) => ({
+                                ...pr,
+                                factorConversion: Number(pr.factorConversion) || 1,
+                                price: Number(pr.price) || 0,
+                                ...(pr.cost !== undefined && pr.cost !== null ? { cost: Number(pr.cost) || 0 } : {})
+                            }));
+                            // Normalizar columnas DECIMAL(20,6) devueltas como string por PG16 cuando raw: true
+                            for (const numField of ['price', 'priceBs', 'minStock', 'unitsPerBulk', 'bulkPrice', 'bulkPriceBs', 'unitsPerMidBulk', 'midBulkPrice', 'midBulkPriceBs', 'cost', 'bulkCost', 'midBulkCost', 'stockUnits']) {
+                                if (plain[numField] !== undefined && plain[numField] !== null && plain[numField] !== '') {
+                                    const parsedNum = Number(plain[numField]);
+                                    if (Number.isFinite(parsedNum)) plain[numField] = parsedNum;
+                                }
+                            }
 
                             if (plain.BranchStocks.length > 0) {
                                 if (scopedBranchId) {
@@ -2008,11 +2020,17 @@ const startServer = (ports, userDataPath = null) => {
                 for (const sObj of servers) {
                     if (sObj && sObj.server) {
                         try {
-                            if (typeof sObj.server.closeAllConnections === 'function') {
-                                sObj.server.closeAllConnections();
+                            if (typeof sObj.server.closeIdleConnections === 'function') {
+                                sObj.server.closeIdleConnections();
                             }
                             if (sObj.server.listening) {
-                                await new Promise((resSrv) => sObj.server.close(() => resSrv()));
+                                await Promise.race([
+                                    new Promise((resSrv) => sObj.server.close(() => resSrv())),
+                                    new Promise((resTimeout) => setTimeout(resTimeout, 2500))
+                                ]);
+                            }
+                            if (typeof sObj.server.closeAllConnections === 'function') {
+                                sObj.server.closeAllConnections();
                             }
                         } catch (err) {
                             console.warn('[Server Shutdown] Error cerrando HTTP server:', err.message);

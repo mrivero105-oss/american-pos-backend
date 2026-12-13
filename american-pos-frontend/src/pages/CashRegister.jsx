@@ -25,7 +25,7 @@ import {
     Monitor
 } from 'lucide-react';
 import api from '../services/api';
-import { formatUSD, formatBs, fetchGlobalSettings, isSingleCurrencyMode, isVesOnlyMode } from '../utils/format';
+import { formatUSD, formatBs, fetchGlobalSettings, isSingleCurrencyMode } from '../utils/format';
 import { toast } from 'react-hot-toast';
 import { useAuth } from '../hooks/AuthContext';
 import { usePos } from '../hooks/PosContext';
@@ -872,8 +872,10 @@ export default function CashRegister() {
                                      }
                                  }
 
-                                 if (isSingle && isVesOnlyMode(pm)) return null;
-                                 const isVes = pm.currency === 'VES' || pm.defaultCurrency === 'VES';
+                                 const isVesMethod = pm.currency === 'VES' || pm.defaultCurrency === 'VES' ||
+                                     ['cash_bs', 'efectivo_bs', 'pago_movil', 'pagomovil', 'biopago', 'transfer_bs'].includes(canon);
+                                 if (isSingle && isVesMethod && valNative === 0) return null;
+                                 const isVes = isVesMethod && !isSingle;
                                  if (valNative === 0 && !pm.id.includes('cash')) return null;
 
                                  const getMethodIcon = (id) => {

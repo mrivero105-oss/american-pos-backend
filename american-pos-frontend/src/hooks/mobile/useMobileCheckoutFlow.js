@@ -1066,7 +1066,10 @@ export function useMobileCheckoutFlow({
 
       const activeBase = String(api?.defaults?.baseURL || '');
       const checkoutTimeoutMs = (activeBase && isRemotePublicUrl(activeBase)) ? 4500 : 2800;
-      const res = await api.post('/sales', salePayload, { timeout: checkoutTimeoutMs });
+      const res = await api.post('/sales', salePayload, {
+        timeout: checkoutTimeoutMs,
+        headers: { 'Idempotency-Key': `sale_mob_${String(persistentTransactionId).replace(/[^a-zA-Z0-9_-]/g, '')}` }
+      });
       const createdSale = res.data?.sale || res.data || {};
       const invoiceNum = createdSale.invoiceNumber || (effectiveDocType === 'nota_entrega' ? `NE-${Math.floor(100000 + Math.random() * 900000)}` : `FAC-${Math.floor(100000 + Math.random() * 900000)}`);
 

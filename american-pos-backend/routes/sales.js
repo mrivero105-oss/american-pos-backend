@@ -7,6 +7,7 @@ const { Op } = require('sequelize');
 const { sequelize } = require('../database/connection');
 const cacheService = require('../utils/cacheService');
 const validate = require('../middleware/validate');
+const { idempotencyMiddleware } = require('../middleware/idempotency');
 const {
     saleSchema,
     publicSyncSalesSchema,
@@ -867,7 +868,7 @@ router.post('/:id/email', validate(emailSaleReceiptSchema), async (req, res) => 
 /**
  * POST / - Register a new sale
  */
-router.post('/', validate(saleSchema), async (req, res) => {
+router.post('/', idempotencyMiddleware, validate(saleSchema), async (req, res) => {
     try {
         const sale = await SaleService.processSale(req.user, req.body);
         let safeSale;

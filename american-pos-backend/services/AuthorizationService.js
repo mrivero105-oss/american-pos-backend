@@ -160,7 +160,10 @@ class AuthorizationService {
             }
         }
 
-        // 4. Registrar la aprobación
+        // 4. Registrar la aprobación con expiración obligatoria (default 15 min, máx 60 min)
+        const rawTtlMs = parseInt(process.env.SUPERVISOR_APPROVAL_TTL_MS || String(15 * 60 * 1000), 10);
+        const safeTtlMs = Number.isFinite(rawTtlMs) && rawTtlMs >= 30000 ? Math.min(rawTtlMs, 60 * 60 * 1000) : (15 * 60 * 1000);
+        const approvalNow = new Date();
         const approval = await SupervisorApproval.create({
             id: generateRobustId(),
             actionType,
@@ -174,7 +177,8 @@ class AuthorizationService {
                 performerName: reqUser.name || reqUser.username,
                 approverName: supervisor.name || supervisor.username
             },
-            timestamp: new Date()
+            timestamp: approvalNow,
+            expiresAt: new Date(approvalNow.getTime() + safeTtlMs)
         });
 
         console.log(`[AUTH] Acción ${actionType} autorizada por ${supervisor.username} para ${reqUser.username}`);

@@ -615,11 +615,23 @@ class AccountingEngineService {
                 for (const pm of pms) {
                     const mKey = String(pm.method || '').toLowerCase();
                     const cur = String(pm.currency || (mKey.includes('ves') || mKey.includes('bs') ? 'VES' : 'USD')).toUpperCase();
-                    const rawAmt = precision.parseNumericInput(pm.amount);
-                    const convUsd = precision.parseNumericInput(pm.convertedAmountUsd);
-                    const eqUsd = convUsd > 0
-                        ? convUsd
-                        : ((cur === 'VES' || cur === 'BS') && rate > 0 ? precision.divide(rawAmt, rate) : rawAmt);
+                    const hasApplied = pm.appliedAmount !== undefined && pm.appliedAmount !== null && Number(pm.appliedAmount) >= 0;
+                    const rawAmt = hasApplied
+                        ? precision.parseNumericInput(pm.appliedAmount)
+                        : precision.parseNumericInput(pm.amount);
+                    const convUsd = !hasApplied ? precision.parseNumericInput(pm.convertedAmountUsd) : 0;
+                    let eqUsd = 0;
+                    if (convUsd > 0) {
+                        eqUsd = convUsd;
+                    } else if ((cur === 'VES' || cur === 'BS') && rate > 0) {
+                        eqUsd = precision.divide(rawAmt, rate);
+                    } else if (cur === 'EUR' && Number(pm.eurRate) > 0 && rate > 0) {
+                        eqUsd = precision.divide(precision.multiply(rawAmt, Number(pm.eurRate)), rate);
+                    } else if (cur === 'USDT' && Number(pm.cryptoRate) > 0 && rate > 0) {
+                        eqUsd = precision.divide(precision.multiply(rawAmt, Number(pm.cryptoRate)), rate);
+                    } else {
+                        eqUsd = rawAmt;
+                    }
 
                     if (mKey === 'fiado' || mKey === 'credit' || mKey === 'credit_usd') {
                         creditUsd = precision.add(creditUsd, eqUsd);
@@ -628,6 +640,15 @@ class AccountingEngineService {
                     } else {
                         cashUsd = precision.add(cashUsd, eqUsd);
                     }
+                }
+
+                // Si el cliente entregó billetes por encima del total (vuelto), el vuelto se descuenta de Caja (Efectivo),
+                // jamás de Bancos/Transferencias ni de Crédito.
+                const rawSumBeforeChange = precision.add([cashUsd, bankUsd, creditUsd]);
+                if (rawSumBeforeChange > total + 0.0001 && cashUsd > 0) {
+                    const excessChangeUsd = precision.subtract(rawSumBeforeChange, total);
+                    const deductFromCash = Math.min(cashUsd, excessChangeUsd);
+                    cashUsd = Math.max(0, round2(precision.subtract(cashUsd, deductFromCash)));
                 }
 
                 const hadCredit = creditUsd > 0;
@@ -841,6 +862,127 @@ class AccountingEngineService {
             console.error('[Accounting] Error al generar asiento de gasto:', err.message);
             throw err;
         }
+    }
+
+    /**
+     * Generador automático de Asiento Contable por Abono / Cobro de Cuentas por Cobrar (CxC)
+     * Débito: 1.1.1.01.001 (Caja) o 1.1.1.02.001 (Bancos)
+     * Crédito: 1.1.2.01.001 (Cuentas por Cobrar Clientes)
+     */
+    static async generateCustomerPaymentEntry(paymentInfo, companyId = 'default', transaction = null) {
+        try {
+            const round2 = (n) => precision.round(n || 0, 2);
+            const amountUsd = round2(paymentInfo?.amountUsd ?? paymentInfo?.amount ?? 0);
+            if (amountUsd <= 0) return null;
+
+            const rateRaw = precision.parseNumericInput(paymentInfo?.exchangeRate);
+            const rate = rateRaw > 0 ? rateRaw : 1;
+            const isBank = this._isBankMethod(paymentInfo?.method || '');
+
+            let accCaja = await this.findAccountByCode('1.1.1.01.001', companyId, transaction);
+            let accBanco = await this.findAccountByCode('1.1.1.02.001', companyId, transaction);
+            let accCxC = await this.findAccountByCode('1.1.2.01.001', companyId, transaction);
+
+            if (!accCaja || !accBanco || !accCxC) {
+                await this.seedDefaultChartOfAccounts(companyId, transaction);
+                accCaja = accCaja || await this.findAccountByCode('1.1.1.01.001', companyId, transaction);
+                accBanco = accBanco || await this.findAccountByCode('1.1.1.02.001', companyId, transaction);
+                accCxC = accCxC || await this.findAccountByCode('1.1.2.01.001', companyId, transaction);
+            }
+
+            const accReceiving = isBank ? (accBanco || accCaja) : accCaja;
+            if (!accReceiving || !accCxC) {
+                throw new Error('Cuentas contables de Caja/Bancos o CxC (1.1.2.01.001) no encontradas para abono de cliente.');
+            }
+
+            const customerLabel = paymentInfo?.customerName || paymentInfo?.customerId || 'Cliente';
+            const refSuffix = paymentInfo?.reference ? ` [Ref: ${paymentInfo.reference}]` : '';
+            const lines = [
+                {
+                    accountId: accReceiving.id,
+                    description: `Cobro CxC ${customerLabel} (${isBank ? 'Bancos/Digital' : 'Efectivo'})${refSuffix}`,
+                    debit: amountUsd,
+                    credit: 0
+                },
+                {
+                    accountId: accCxC.id,
+                    description: `Abono CxC ${customerLabel}${refSuffix}`,
+                    debit: 0,
+                    credit: amountUsd
+                }
+            ];
+
+            return await this.createEntry({
+                companyId,
+                entryDate: paymentInfo?.date ? String(paymentInfo.date).split('T')[0] : new Date().toISOString().split('T')[0],
+                description: `Cobro de cliente ${customerLabel}${refSuffix}`,
+                entryType: 'AUTOMATIC',
+                currency: 'USD',
+                exchangeRate: rate,
+                referenceType: 'CUSTOMER_PAYMENT',
+                referenceId: paymentInfo?.id || null,
+                userId: paymentInfo?.userId || null,
+                lines,
+                transaction
+            });
+        } catch (err) {
+            console.error('[Accounting] Error al generar asiento de abono CxC:', err.message);
+            throw err;
+        }
+    }
+
+    /**
+     * Reversa contablemente (contra-asiento NIIF en espejo + marca VOIDED) todos los asientos POSTED
+     * asociados a un documento origen (ej. edición o eliminación de un Gasto).
+     */
+    static async reverseEntriesByReference(referenceType, referenceId, companyId = 'default', reason = '', userId = null, transaction = null) {
+        if (!referenceType || !referenceId) return [];
+        const txOpt = transaction ? { transaction } : {};
+        const originalEntries = await JournalEntry.findAll({
+            where: {
+                companyId,
+                referenceType: String(referenceType),
+                referenceId: String(referenceId),
+                status: 'POSTED'
+            },
+            include: [{ model: JournalEntryLine, as: 'lines' }],
+            ...txOpt
+        });
+
+        if (!Array.isArray(originalEntries) || originalEntries.length === 0) return [];
+
+        const reversals = [];
+        for (const orig of originalEntries) {
+            const origLines = Array.isArray(orig.lines) && orig.lines.length > 0
+                ? orig.lines
+                : await JournalEntryLine.findAll({ where: { journalEntryId: orig.id }, ...txOpt });
+            if (!origLines || origLines.length === 0) continue;
+
+            const mirroredLines = origLines.map((l) => ({
+                accountId: l.accountId,
+                description: `Reverso: ${l.description || orig.description || ''}`,
+                debit: precision.round(precision.parseNumericInput(l.credit), 2),
+                credit: precision.round(precision.parseNumericInput(l.debit), 2)
+            }));
+
+            const rev = await this.createEntry({
+                companyId,
+                entryDate: new Date().toISOString().split('T')[0],
+                description: `Reverso ${orig.entryNumber || orig.id}${reason ? ` (${reason})` : ''}`,
+                entryType: 'REVERSAL',
+                currency: orig.currency || 'USD',
+                exchangeRate: precision.parseNumericInput(orig.exchangeRate) > 0 ? precision.parseNumericInput(orig.exchangeRate) : 1,
+                referenceType: `${referenceType}_REVERSAL`,
+                referenceId: String(referenceId),
+                userId: userId || orig.userId || null,
+                lines: mirroredLines,
+                transaction
+            });
+
+            await orig.update({ status: 'VOIDED' }, txOpt);
+            reversals.push(rev);
+        }
+        return reversals;
     }
 
     /**

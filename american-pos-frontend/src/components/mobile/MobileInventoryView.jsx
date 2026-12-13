@@ -216,6 +216,13 @@ export default function MobileInventoryView({
       minStock: '2',
       taxStatus: 'gravable',
       imageUri: '',
+      // Pestaña Avanzado (balanza, trazabilidad y farmacia)
+      stockUnit: 'und',
+      isSoldByWeight: false,
+      batchNumber: '',
+      expirationDate: '',
+      principio_activo: '',
+      es_controlado: false,
       // Presentaciones al mayor / empaque
       ...buildPresentationFormState(null, exchangeRate)
     });
@@ -249,6 +256,13 @@ export default function MobileInventoryView({
       minStock: String(p.minStock ?? 2),
       taxStatus: p.taxStatus || 'gravable',
       imageUri: p.imageUrl || p.imageUri || p.image || '',
+      // Pestaña Avanzado (balanza, trazabilidad y farmacia)
+      stockUnit: p.stockUnit || p.unit || 'und',
+      isSoldByWeight: Boolean(p.isSoldByWeight || p.isWeighable || p.stockUnit === 'kg' || p.stockUnit === 'gr'),
+      batchNumber: p.batchNumber || p.lote || '',
+      expirationDate: p.expirationDate ? String(p.expirationDate).split('T')[0] : '',
+      principio_activo: p.principio_activo || p.activeIngredient || '',
+      es_controlado: Boolean(p.es_controlado || p.isControlled),
       // Presentaciones al mayor / empaque
       ...buildPresentationFormState(p, exchangeRate)
     });
@@ -368,6 +382,13 @@ export default function MobileInventoryView({
       taxStatus: productFormData.taxStatus,
       imageUri: productFormData.imageUri || null,
       imageUrl: productFormData.imageUri || null,
+      // Pestaña Avanzado (balanza, trazabilidad y farmacia)
+      stockUnit: productFormData.stockUnit || 'und',
+      isSoldByWeight: Boolean(productFormData.isSoldByWeight),
+      batchNumber: String(productFormData.batchNumber || '').trim() || null,
+      expirationDate: String(productFormData.expirationDate || '').trim() || null,
+      principio_activo: String(productFormData.principio_activo || '').trim() || null,
+      es_controlado: Boolean(productFormData.es_controlado),
       // Presentaciones al mayor / empaque + product_presentaciones
       ...presPayload
     };
