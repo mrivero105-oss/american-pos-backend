@@ -56,7 +56,13 @@ class SyncManager {
     this.retryDelay = 5000;
     this.maxRetryDelay = 60000;
     this.consecutiveFailures = 0;
+    this._nextAllowedSyncAt = 0;
     this._autoSyncRefCount = 0;
+  }
+
+  /** Alias compatible para invocaciones externas (ej. Settings) */
+  syncPendingSales() {
+    return this.executeBatchSync();
   }
 
   canAttemptNetworkSync() {
@@ -94,9 +100,11 @@ class SyncManager {
     const jitter = Math.floor(Math.random() * 1000);
     const nextDelay = expDelay + jitter;
     this.consecutiveFailures += 1;
+    this._nextAllowedSyncAt = Date.now() + nextDelay;
 
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
+      this._nextAllowedSyncAt = 0;
       this.executeBatchSync();
     }, nextDelay);
   }
@@ -177,32 +185,23 @@ class SyncManager {
 
         for (const oldId of tempIdsToPurge) {
           await db.customers.delete(oldId).catch((e) => console.warn('[SyncManager] Error eliminando cliente temporal local:', oldId, e?.message || e));
-          await primaryDb.delete('customers', oldId).catch((e) => console.warn('[SyncManager] Error eliminando cliente temporal primaryDb:', oldId, e?.message || e));
         }
 
         const syncedRecord = { ...serverCustomer, status: 'synced', syncedAt: new Date().toISOString() };
         await db.customers.put(syncedRecord).catch((e) => console.warn('[SyncManager] Error guardando cliente reconciliado:', e?.message || e));
-        await primaryDb.put('customers', syncedRecord).catch((e) => console.warn('[SyncManager] Error guardando cliente primaryDb:', e?.message || e));
       }
     } catch (_recErr) {
       console.warn('[SyncManager] Error purgando ID temporal de cliente:', _recErr?.message || _recErr);
     }
 
-    // Actualizar ventas pendientes que referenciaban el ID temporal del cliente
+    // Actualizar ventas pendientes que referenciaban el ID temporal del cliente (1 sola escritura vía localDb -> unifiedDb)
     if (tempIdsToPurge.size > 0) {
       try {
         if (db && db.sales) {
           const pendingSales = await db.sales.where('status').equals('pending_sync').toArray();
           for (const sale of pendingSales) {
             if (sale.customerId && tempIdsToPurge.has(String(sale.customerId))) {
-              await db.sales.update(sale.id, { customerId: realId });
-              const pSale = await primaryDb.getById('sales', sale.id).catch((e) => {
-                console.warn('[SyncManager] Error leyendo venta pendiente para actualizar cliente:', sale.id, e?.message || e);
-                return null;
-              });
-              if (pSale) {
-                await primaryDb.put('sales', { ...pSale, customerId: realId }).catch((e) => console.warn('[SyncManager] Error actualizando venta primaryDb:', sale.id, e?.message || e));
-              }
+              await db.sales.update(sale.id, { customerId: realId }).catch((e) => console.warn('[SyncManager] Error actualizando venta local:', sale.id, e?.message || e));
             }
           }
         }
@@ -242,17 +241,15 @@ class SyncManager {
 
         for (const oldId of tempIdsToPurge) {
           await db.products.delete(oldId).catch((e) => console.warn('[SyncManager] Error eliminando producto temporal local:', oldId, e?.message || e));
-          await primaryDb.delete('products', oldId).catch((e) => console.warn('[SyncManager] Error eliminando producto temporal primaryDb:', oldId, e?.message || e));
         }
 
         await db.products.put(serverProduct).catch((e) => console.warn('[SyncManager] Error guardando producto reconciliado:', e?.message || e));
-        await primaryDb.put('products', serverProduct).catch((e) => console.warn('[SyncManager] Error guardando producto primaryDb:', e?.message || e));
       }
     } catch (_recProdErr) {
       console.warn('[SyncManager] Error purgando ID temporal de producto:', _recProdErr?.message || _recProdErr);
     }
 
-    // Actualizar ítems en ventas pendientes que referenciaban el producto temporal
+    // Actualizar ítems en ventas pendientes que referenciaban el producto temporal (1 sola escritura vía localDb -> unifiedDb)
     if (tempIdsToPurge.size > 0) {
       try {
         if (db && db.sales) {
@@ -269,11 +266,7 @@ class SyncManager {
               return it;
             });
             if (touched) {
-              await db.sales.update(sale.id, { items: updatedItems });
-              const pSale = await primaryDb.getById('sales', sale.id).catch(() => null);
-              if (pSale) {
-                await primaryDb.put('sales', { ...pSale, items: updatedItems }).catch(() => {});
-              }
+              await db.sales.update(sale.id, { items: updatedItems }).catch(() => {});
             }
           }
         }
@@ -300,6 +293,8 @@ class SyncManager {
     window.addEventListener('server-discovered', this.handleSyncTrigger);
 
     this.syncInterval = setInterval(() => {
+      // Respetar el backoff exponencial activo para no martillar cada 20s cuando el servidor está caído
+      if (this._nextAllowedSyncAt && Date.now() < this._nextAllowedSyncAt) return;
       if (this.canAttemptNetworkSync()) {
         this.executeBatchSync();
       }
@@ -327,6 +322,7 @@ class SyncManager {
 
   handleOnlineEvent = () => {
     this.consecutiveFailures = 0;
+    this._nextAllowedSyncAt = 0;
     this.clearRetryTimer();
     setTimeout(() => this.executeBatchSync(), 600);
   };
@@ -334,6 +330,7 @@ class SyncManager {
   handleSyncTrigger = () => {
     console.log('[SyncManager] ⚡ Disparador de sincronización LAN recibido');
     this.consecutiveFailures = 0;
+    this._nextAllowedSyncAt = 0;
     this.clearRetryTimer();
     setTimeout(() => this.executeBatchSync(), 350);
   };
@@ -687,40 +684,22 @@ class SyncManager {
         }
       }
 
-      // FASE 3 DAG: Puente de ventas offline desde primaryDb a Dexie localDb y envío de Ventas
+      // FASE 3 DAG: Normalizar ventas con estado legado 'pending' a 'pending_sync' (db y primaryDb comparten el mismo motor unificado)
       try {
-        let pendingPrimary = [];
-        try {
-          const byPendingSync = await primaryDb.getByIndex('sales', 'status', 'pending_sync');
-          const byPending = await primaryDb.getByIndex('sales', 'status', 'pending');
-          pendingPrimary = [
-            ...(Array.isArray(byPendingSync) ? byPendingSync : []),
-            ...(Array.isArray(byPending) ? byPending : [])
-          ];
-        } catch {
-          const allSales = await primaryDb.getAll('sales');
-          if (Array.isArray(allSales)) {
-            pendingPrimary = allSales.filter(s => s.status === 'pending_sync' || s.status === 'pending' || s.isOffline);
-          }
-        }
-
-        const activeCompanyId = String(
-          localStorage.getItem('companyId') || secureMobileStorage.getUserProfile?.()?.companyId || ''
-        ).trim();
-
-        if (pendingPrimary.length > 0 && db.sales) {
-          for (const ps of pendingPrimary) {
-            if (activeCompanyId && ps?.companyId && String(ps.companyId) !== activeCompanyId) {
-              continue;
-            }
-            const existsInDexie = await db.sales.get(ps.id);
-            if (!existsInDexie) {
-              await db.sales.put({ ...ps, status: 'pending_sync' });
-            }
+        const legacyPending = await primaryDb.getByIndex('sales', 'status', 'pending').catch(() => []);
+        if (Array.isArray(legacyPending) && legacyPending.length > 0) {
+          const activeCompanyId = String(
+            localStorage.getItem('companyId') || secureMobileStorage.getUserProfile?.()?.companyId || ''
+          ).trim();
+          const toNormalize = legacyPending
+            .filter((ps) => !(activeCompanyId && ps?.companyId && String(ps.companyId) !== activeCompanyId))
+            .map((ps) => ({ ...ps, status: 'pending_sync' }));
+          if (toNormalize.length > 0) {
+            await primaryDb.putAll('sales', toNormalize);
           }
         }
       } catch (e) {
-        console.warn('[SyncManager] Error migrando ventas pendientes desde primaryDb:', e?.message || e);
+        console.warn('[SyncManager] Error normalizando ventas legadas pendientes:', e?.message || e);
       }
 
       const activeSyncCompanyId = String(

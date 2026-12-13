@@ -6,6 +6,127 @@ import { syncService } from '../services/syncService';
 import { checkServerHealth } from '../services/api';
 import { useAuth } from '../hooks/AuthContext';
 
+const sharedCloudPollState = {
+    listeners: new Set(),
+    intervalId: null,
+    queueTimerId: null,
+    inFlight: null,
+    lastData: {
+        stats: { PENDING: 0, SYNCED: 0, RETRYING: 0, FAILED: 0 },
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true
+    },
+    lastIsOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    canReadCloudStats: false,
+    boundDom: false
+};
+
+function notifyCloudPollListeners(isRefreshingFlag = null) {
+    for (const fn of sharedCloudPollState.listeners) {
+        try {
+            fn({
+                syncData: sharedCloudPollState.lastData,
+                isOnline: sharedCloudPollState.lastIsOnline,
+                isRefreshing: isRefreshingFlag
+            });
+        } catch { /* ignore subscriber error */ }
+    }
+}
+
+async function runSharedCloudPoll(canReadStats) {
+    if (sharedCloudPollState.inFlight) return sharedCloudPollState.inFlight;
+    sharedCloudPollState.canReadCloudStats = canReadStats;
+    notifyCloudPollListeners(true);
+    sharedCloudPollState.inFlight = (async () => {
+        try {
+            if (!canReadStats) {
+                const isOfflineFlag = localStorage.getItem('isaac_pos_is_offline_mode') === 'true';
+                if (isOfflineFlag) {
+                    sharedCloudPollState.lastData = { stats: { PENDING: 0, SYNCED: 0, RETRYING: 0, FAILED: 0 }, isOnline: false, cloudConfigured: false };
+                    sharedCloudPollState.lastIsOnline = false;
+                    return;
+                }
+                const healthy = await checkServerHealth();
+                sharedCloudPollState.lastData = { stats: { PENDING: 0, SYNCED: 0, RETRYING: 0, FAILED: 0 }, isOnline: Boolean(healthy), cloudConfigured: false };
+                sharedCloudPollState.lastIsOnline = Boolean(healthy);
+                return;
+            }
+            const data = await syncService.getCloudSyncStats();
+            if (data && data.stats) {
+                sharedCloudPollState.lastData = data;
+                if (typeof data.isOnline === 'boolean') {
+                    sharedCloudPollState.lastIsOnline = data.isOnline;
+                }
+            }
+        } catch (_error) {
+            sharedCloudPollState.lastIsOnline = false;
+        } finally {
+            sharedCloudPollState.inFlight = null;
+            notifyCloudPollListeners(false);
+        }
+    })();
+    return sharedCloudPollState.inFlight;
+}
+
+const handleSharedOnline = () => {
+    sharedCloudPollState.lastIsOnline = true;
+    notifyCloudPollListeners(null);
+    runSharedCloudPoll(sharedCloudPollState.canReadCloudStats);
+};
+
+const handleSharedOffline = () => {
+    sharedCloudPollState.lastIsOnline = false;
+    notifyCloudPollListeners(null);
+};
+
+const handleSharedQueueUpdated = () => {
+    if (sharedCloudPollState.queueTimerId) clearTimeout(sharedCloudPollState.queueTimerId);
+    sharedCloudPollState.queueTimerId = setTimeout(() => {
+        sharedCloudPollState.queueTimerId = null;
+        if (document.visibilityState === 'visible') {
+            runSharedCloudPoll(sharedCloudPollState.canReadCloudStats);
+        }
+    }, 1500);
+};
+
+function attachSharedCloudPolling(listener, canReadStats) {
+    sharedCloudPollState.canReadCloudStats = Boolean(sharedCloudPollState.canReadCloudStats || canReadStats);
+    sharedCloudPollState.listeners.add(listener);
+    if (!sharedCloudPollState.boundDom && typeof window !== 'undefined') {
+        window.addEventListener('online', handleSharedOnline);
+        window.addEventListener('offline', handleSharedOffline);
+        window.addEventListener('sync-queue-updated', handleSharedQueueUpdated);
+        sharedCloudPollState.boundDom = true;
+    }
+    if (!sharedCloudPollState.intervalId) {
+        runSharedCloudPoll(sharedCloudPollState.canReadCloudStats);
+        sharedCloudPollState.intervalId = setInterval(() => {
+            if (document.visibilityState === 'visible') {
+                runSharedCloudPoll(sharedCloudPollState.canReadCloudStats);
+            }
+        }, 90000);
+    }
+    return () => {
+        sharedCloudPollState.listeners.delete(listener);
+        if (sharedCloudPollState.listeners.size === 0) {
+            if (sharedCloudPollState.intervalId) {
+                clearInterval(sharedCloudPollState.intervalId);
+                sharedCloudPollState.intervalId = null;
+            }
+            if (sharedCloudPollState.queueTimerId) {
+                clearTimeout(sharedCloudPollState.queueTimerId);
+                sharedCloudPollState.queueTimerId = null;
+            }
+            if (sharedCloudPollState.boundDom && typeof window !== 'undefined') {
+                window.removeEventListener('online', handleSharedOnline);
+                window.removeEventListener('offline', handleSharedOffline);
+                window.removeEventListener('sync-queue-updated', handleSharedQueueUpdated);
+                sharedCloudPollState.boundDom = false;
+            }
+            sharedCloudPollState.canReadCloudStats = false;
+        }
+    };
+}
+
 export default function CloudSyncIndicator({ compact = false }) {
     const { user } = useAuth();
     const canReadCloudStats = Boolean(
@@ -14,83 +135,34 @@ export default function CloudSyncIndicator({ compact = false }) {
             user.permissions?.canManageSettings === true
         )
     );
-    const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
-    const [syncData, setSyncData] = useState({
-        stats: { PENDING: 0, SYNCED: 0, RETRYING: 0, FAILED: 0 },
-        isOnline: true
-    });
+    const [isOnline, setIsOnline] = useState(() => sharedCloudPollState.lastIsOnline);
+    const [syncData, setSyncData] = useState(() => sharedCloudPollState.lastData);
     const [isHovered, setIsHovered] = useState(false);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isRefreshing, setIsRefreshing] = useState(false);
 
     const fetchStats = useCallback(async () => {
-        try {
-            setIsRefreshing(true);
-            if (!canReadCloudStats) {
-                const isOfflineFlag = localStorage.getItem('isaac_pos_is_offline_mode') === 'true';
-                if (isOfflineFlag) {
-                    setSyncData({ stats: { PENDING: 0, SYNCED: 0, RETRYING: 0, FAILED: 0 }, isOnline: false, cloudConfigured: false });
-                    setIsOnline(false);
-                    return;
-                }
-                const healthy = await checkServerHealth();
-                setSyncData({ stats: { PENDING: 0, SYNCED: 0, RETRYING: 0, FAILED: 0 }, isOnline: Boolean(healthy), cloudConfigured: false });
-                setIsOnline(Boolean(healthy));
-                return;
-            }
-            const data = await syncService.getCloudSyncStats();
-            if (data && data.stats) {
-                setSyncData(data);
-                if (typeof data.isOnline === 'boolean') {
-                    setIsOnline(data.isOnline);
-                }
-            }
-        } catch (_error) {
-            // Offline fallback
-            setIsOnline(false);
-        } finally {
-            setTimeout(() => setIsRefreshing(false), 800);
-        }
+        await runSharedCloudPoll(canReadCloudStats);
     }, [canReadCloudStats]);
 
-    // Instant Online / Offline reactive listeners
+    // Suscripción compartida: aunque existan 2 instancias responsive montadas, solo corre 1 timer de 90s y 1 GET
     useEffect(() => {
-        const handleOnline = () => {
-            setIsOnline(true);
-            fetchStats();
-        };
-        const handleOffline = () => {
-            setIsOnline(false);
-        };
-
-        let queueRefreshTimer = null;
-        const handleQueueUpdated = () => {
-            if (queueRefreshTimer) clearTimeout(queueRefreshTimer);
-            queueRefreshTimer = setTimeout(() => {
-                queueRefreshTimer = null;
-                if (document.visibilityState === 'visible') fetchStats();
-            }, 1500);
-        };
-
-        window.addEventListener('online', handleOnline);
-        window.addEventListener('offline', handleOffline);
-        window.addEventListener('sync-queue-updated', handleQueueUpdated);
-
-        fetchStats();
-        const interval = setInterval(() => {
-            if (document.visibilityState === 'visible') {
-                fetchStats();
+        let refreshOffTimer = null;
+        const unsubscribe = attachSharedCloudPolling(({ syncData: nextData, isOnline: nextOnline, isRefreshing: refreshing }) => {
+            setSyncData(nextData);
+            setIsOnline(nextOnline);
+            if (refreshing === true) {
+                if (refreshOffTimer) clearTimeout(refreshOffTimer);
+                setIsRefreshing(true);
+            } else if (refreshing === false) {
+                refreshOffTimer = setTimeout(() => setIsRefreshing(false), 600);
             }
-        }, 90000); // Polling cada 90s en reposo + refresco reactivo en eventos online/sync-queue-updated
-
+        }, canReadCloudStats);
         return () => {
-            if (queueRefreshTimer) clearTimeout(queueRefreshTimer);
-            window.removeEventListener('online', handleOnline);
-            window.removeEventListener('offline', handleOffline);
-            window.removeEventListener('sync-queue-updated', handleQueueUpdated);
-            clearInterval(interval);
+            if (refreshOffTimer) clearTimeout(refreshOffTimer);
+            unsubscribe();
         };
-    }, [fetchStats]);
+    }, [canReadCloudStats]);
 
     const handleForceSync = async () => {
         if (navigator.vibrate) try { navigator.vibrate(25); } catch { /* Vibración háptica opcional no soportada */ }

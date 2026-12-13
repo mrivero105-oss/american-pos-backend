@@ -98,15 +98,27 @@ export default function Reports() {
     useEffect(() => {
         if (!socket) return;
 
+        let refreshTimer = null;
+        let lastFetchedAt = 0;
+        const THROTTLE_MS = 3000;
+
         const handleUpdate = () => {
-            console.log('⚡ BI Update received via Socket');
-            fetchReport(true);
+            if (document.visibilityState !== 'visible') return;
+            const elapsed = Date.now() - lastFetchedAt;
+            if (refreshTimer) return;
+            const delay = elapsed >= THROTTLE_MS ? 400 : (THROTTLE_MS - elapsed);
+            refreshTimer = setTimeout(() => {
+                refreshTimer = null;
+                lastFetchedAt = Date.now();
+                fetchReport(true);
+            }, delay);
         };
 
         socket.on('sale_completed', handleUpdate);
         socket.on('inventory_changed', handleUpdate);
 
         return () => {
+            if (refreshTimer) clearTimeout(refreshTimer);
             socket.off('sale_completed', handleUpdate);
             socket.off('inventory_changed', handleUpdate);
         };

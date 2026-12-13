@@ -53,6 +53,27 @@ export const sortProductsAlphabetically = (items) => {
     });
 };
 
+let l1SessionPersistTimer = null;
+const scheduleL1ProductsSessionWrite = (productsList) => {
+    if (typeof sessionStorage === 'undefined' || !Array.isArray(productsList)) return;
+    if (l1SessionPersistTimer) clearTimeout(l1SessionPersistTimer);
+    l1SessionPersistTimer = setTimeout(() => {
+        l1SessionPersistTimer = null;
+        const writeTask = () => {
+            try {
+                sessionStorage.setItem('pos_products_l1', JSON.stringify(productsList));
+            } catch (err) {
+                console.warn('[usePOSData] No se pudo escribir caché L1 (pos_products_l1):', err?.message);
+            }
+        };
+        if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+            window.requestIdleCallback(writeTask, { timeout: 2500 });
+        } else {
+            writeTask();
+        }
+    }, 1500);
+};
+
 // In-Memory L1 Cache for zero-ms instantaneous Frame-1 product render
 let cachedProductsL1 = null;
 try {
@@ -139,11 +160,7 @@ export const usePOSData = (socket, fetchExchangeRate, location, setCart, setSele
                     cachedProductsL1 = sortedLocal;
                     setAllProducts(sortedLocal);
                     setLoading(false); // Unblock UI early
-                    try {
-                        sessionStorage.setItem('pos_products_l1', JSON.stringify(sortedLocal));
-                    } catch (err) {
-                        console.warn('[usePOSData] No se pudo escribir caché L1 (pos_products_l1):', err?.message);
-                    }
+                    scheduleL1ProductsSessionWrite(sortedLocal);
                 } else if (isDisconnectedOrCleared()) {
                     setAllProducts([]);
                     setLoading(false);
@@ -210,11 +227,7 @@ export const usePOSData = (socket, fetchExchangeRate, location, setCart, setSele
                 const sortedMerged = sortProductsAlphabetically(Array.from(mergedMap.values()));
                 cachedProductsL1 = sortedMerged;
                 setAllProducts(sortedMerged);
-                try {
-                    sessionStorage.setItem('pos_products_l1', JSON.stringify(sortedMerged));
-                } catch (err) {
-                    console.warn('[usePOSData] No se pudo actualizar caché L1 delta:', err?.message);
-                }
+                scheduleL1ProductsSessionWrite(sortedMerged);
 
                 if (changedProducts.length > 0) {
                     await db.putAll('products', changedProducts);
@@ -243,11 +256,7 @@ export const usePOSData = (socket, fetchExchangeRate, location, setCart, setSele
                     const sortedServer = sortProductsAlphabetically(serverProducts);
                     cachedProductsL1 = sortedServer;
                     setAllProducts(sortedServer);
-                    try {
-                        sessionStorage.setItem('pos_products_l1', JSON.stringify(sortedServer));
-                    } catch (err) {
-                        console.warn('[usePOSData] No se pudo actualizar caché L1:', err?.message);
-                    }
+                    scheduleL1ProductsSessionWrite(sortedServer);
                     // MASTER SYNC: Persist everything to IndexedDB in a single atomic transaction
                     await db.replaceAllAtomic('products', sortedServer);
                     db.put('metadata', { key: 'last_product_sync', value: nextServerTime });
@@ -510,7 +519,8 @@ export const usePOSData = (socket, fetchExchangeRate, location, setCart, setSele
              });
         };
         const handleSettingsUpdate = (data) => {
-             if (data.type === 'rate') {
+             // PosProvider ya aplica la tasa directamente desde el payload del socket; solo forzar HTTP si el evento vino sin tasa
+             if (data?.type === 'rate' && !(Number(data?.rate) > 0)) {
                  fetchExchangeRate(true);
              }
         };
@@ -535,7 +545,8 @@ export const usePOSData = (socket, fetchExchangeRate, location, setCart, setSele
             const itemMap = new Map();
             items.forEach(it => {
                 const id = String(it.productId || it.producto_id || it.id || '').trim();
-                const qty = Number(it.quantity || it.qty || 0);
+                const mult = Math.max(1, Number(it.factorConversion || it.unitsMultiplier || 1));
+                const qty = Number(it.quantity || it.qty || 0) * mult;
                 if (id && qty > 0) {
                     itemMap.set(id, (itemMap.get(id) || 0) + qty);
                 }

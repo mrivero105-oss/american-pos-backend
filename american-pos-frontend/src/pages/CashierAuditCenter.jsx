@@ -117,9 +117,25 @@ export default function CashierAuditCenter() {
         return () => clearInterval(interval);
     }, [fetchDashboard, fetchCashiersList]);
 
-    // Socket.IO Real-Time Listener
+    // Socket.IO Real-Time Listener (feed inmediato + refetch dashboard con throttle 3s para evitar tormentas HTTP)
     useEffect(() => {
         if (!socket) return;
+
+        let dashboardRefreshTimer = null;
+        let lastDashFetchAt = 0;
+        const DASH_THROTTLE_MS = 3000;
+
+        const scheduleDashboardRefresh = () => {
+            if (document.visibilityState !== 'visible') return;
+            if (dashboardRefreshTimer) return;
+            const elapsed = Date.now() - lastDashFetchAt;
+            const delay = elapsed >= DASH_THROTTLE_MS ? 400 : (DASH_THROTTLE_MS - elapsed);
+            dashboardRefreshTimer = setTimeout(() => {
+                dashboardRefreshTimer = null;
+                lastDashFetchAt = Date.now();
+                fetchDashboard(true);
+            }, delay);
+        };
 
         const handleRealTimeActivity = (activity) => {
             console.log('[Live Audit Event Received]:', activity);
@@ -157,12 +173,13 @@ export default function CashierAuditCenter() {
                 toast.error(`Cierre forzado ejecutado en ${activity.registerName || 'Caja'}`);
             }
 
-            // Actualizar dashboard silenciosamente
-            fetchDashboard(true);
+            // Actualizar dashboard silenciosamente con throttle
+            scheduleDashboardRefresh();
         };
 
         socket.on('cash_register_activity', handleRealTimeActivity);
         return () => {
+            if (dashboardRefreshTimer) clearTimeout(dashboardRefreshTimer);
             socket.off('cash_register_activity', handleRealTimeActivity);
         };
     }, [socket, fetchDashboard]);

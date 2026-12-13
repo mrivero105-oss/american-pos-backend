@@ -131,7 +131,10 @@ async function initializeDatabaseSecurity(sequelizeInstance) {
                 END IF;
 
                 IF TG_OP = 'INSERT' THEN
-                    v_new_json := to_jsonb(NEW);
+                    v_new_json := to_jsonb(NEW) - 'embedding';
+                    IF COALESCE(v_new_json->>'imageUri', '') LIKE 'data:image%' AND length(v_new_json->>'imageUri') > 256 THEN
+                        v_new_json := jsonb_set(v_new_json, '{imageUri}', '"[BASE64_OMITTED]"'::jsonb);
+                    END IF;
                     v_action := TG_TABLE_NAME || '_CREATED';
                     v_entity_id := COALESCE(v_new_json->>'id', 'N/A');
                     v_company_id := COALESCE(v_new_json->>'companyId', 'default');
@@ -157,8 +160,14 @@ async function initializeDatabaseSecurity(sequelizeInstance) {
                     RETURN NEW;
 
                 ELSIF TG_OP = 'UPDATE' THEN
-                    v_old_json := to_jsonb(OLD);
-                    v_new_json := to_jsonb(NEW);
+                    v_old_json := to_jsonb(OLD) - 'embedding';
+                    v_new_json := to_jsonb(NEW) - 'embedding';
+                    IF COALESCE(v_old_json->>'imageUri', '') LIKE 'data:image%' AND length(v_old_json->>'imageUri') > 256 THEN
+                        v_old_json := jsonb_set(v_old_json, '{imageUri}', '"[BASE64_OMITTED]"'::jsonb);
+                    END IF;
+                    IF COALESCE(v_new_json->>'imageUri', '') LIKE 'data:image%' AND length(v_new_json->>'imageUri') > 256 THEN
+                        v_new_json := jsonb_set(v_new_json, '{imageUri}', '"[BASE64_OMITTED]"'::jsonb);
+                    END IF;
 
                     -- Extraer exclusivamente los campos que tuvieron mutación real
                     SELECT jsonb_object_agg(key, value) INTO v_old_diff
@@ -201,7 +210,10 @@ async function initializeDatabaseSecurity(sequelizeInstance) {
                     RETURN NEW;
 
                 ELSIF TG_OP = 'DELETE' THEN
-                    v_old_json := to_jsonb(OLD);
+                    v_old_json := to_jsonb(OLD) - 'embedding';
+                    IF COALESCE(v_old_json->>'imageUri', '') LIKE 'data:image%' AND length(v_old_json->>'imageUri') > 256 THEN
+                        v_old_json := jsonb_set(v_old_json, '{imageUri}', '"[BASE64_OMITTED]"'::jsonb);
+                    END IF;
                     v_action := TG_TABLE_NAME || '_DELETED';
                     v_entity_id := COALESCE(v_old_json->>'id', 'N/A');
                     v_company_id := COALESCE(v_old_json->>'companyId', 'default');

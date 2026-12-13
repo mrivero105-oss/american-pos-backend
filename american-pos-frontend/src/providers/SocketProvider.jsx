@@ -13,18 +13,33 @@ export const SocketProvider = ({ children }) => {
     const [isConnected, setIsConnected] = useState(false);
     const [serverRevision, setServerRevision] = useState(0);
     const refreshUserRef = useRef(refreshUser);
+    const activeConnectionSigRef = useRef('');
+    const socketRef = useRef(null);
     refreshUserRef.current = refreshUser;
     const userId = user?.id;
     const companyId = user?.companyId;
 
+    // Anunciar síncronamente durante render que SocketProvider gobierna el socket único
+    // para evitar la carrera child-to-parent donde lanSyncService.init() abre un segundo socket transitorio.
+    if (userId && companyId && typeof lanSyncService?.setExternalSocketManaged === 'function') {
+        lanSyncService.setExternalSocketManaged(true);
+    }
+
     useEffect(() => {
+        let revTimer = null;
         const handleServerUrlChanged = () => {
-            setServerRevision((prev) => prev + 1);
+            // Coalesce api-base-url-changed + server-discovered emitidos en el mismo tick (evita doble reconexión)
+            if (revTimer) clearTimeout(revTimer);
+            revTimer = setTimeout(() => {
+                revTimer = null;
+                setServerRevision((prev) => prev + 1);
+            }, 150);
         };
         window.addEventListener('server-discovered', handleServerUrlChanged);
         window.addEventListener('api-base-url-changed', handleServerUrlChanged);
         window.addEventListener('auth-token-updated', handleServerUrlChanged);
         return () => {
+            if (revTimer) clearTimeout(revTimer);
             window.removeEventListener('server-discovered', handleServerUrlChanged);
             window.removeEventListener('api-base-url-changed', handleServerUrlChanged);
             window.removeEventListener('auth-token-updated', handleServerUrlChanged);
@@ -78,10 +93,37 @@ export const SocketProvider = ({ children }) => {
             !authToken;
         // Sin JWT válido del servidor PC (o en operación 4G nube pura), no abrir Socket.IO infinito (ahorro de batería y cero 401 en bucle)
         if (!authToken || isCloudOnlyWithoutPcToken) {
+            if (typeof lanSyncService?.setExternalSocketManaged === 'function') {
+                lanSyncService.setExternalSocketManaged(false);
+            }
+            if (socketRef.current) {
+                lanSyncService.detachExternalSocket(socketRef.current);
+                socketRef.current.disconnect();
+                socketRef.current = null;
+            }
+            activeConnectionSigRef.current = '';
             setSocket(null);
             setIsConnected(false);
             return;
         }
+
+        const nextSig = `${userId}|${companyId}|${socketUrl}|${authToken}`;
+        if (activeConnectionSigRef.current === nextSig && socketRef.current) {
+            // Misma URL y mismo token tras evento redundante: conservar conexión activa sin reconectar
+            if (!socketRef.current.connected && !socketRef.current.active) {
+                socketRef.current.connect();
+            }
+            return;
+        }
+
+        // Cerrar conexión anterior únicamente si cambió URL, token o sesión
+        if (socketRef.current) {
+            lanSyncService.detachExternalSocket(socketRef.current);
+            socketRef.current.disconnect();
+            socketRef.current = null;
+        }
+        activeConnectionSigRef.current = nextSig;
+
         const newSocket = io(socketUrl, {
             auth: { token: authToken },
             reconnection: true,
@@ -172,35 +214,63 @@ export const SocketProvider = ({ children }) => {
             setIsConnected(false);
         });
 
+        socketRef.current = newSocket;
+        setSocket(newSocket);
+    }, [userId, companyId, serverRevision]);
+
+    // Reconexión reactiva ligada siempre a socketRef.current (no se pierde ni duplica al cambiar serverRevision)
+    useEffect(() => {
         const handleVisibilityChange = () => {
-            if (document.visibilityState === 'visible' && newSocket && !newSocket.connected) {
-                newSocket.connect();
+            const cur = socketRef.current;
+            if (document.visibilityState === 'visible' && cur && !cur.connected) {
+                cur.connect();
             }
         };
-
         const handleOnline = () => {
-            if (newSocket && !newSocket.connected) {
-                newSocket.connect();
+            const cur = socketRef.current;
+            if (cur && !cur.connected) {
+                cur.connect();
             }
         };
-
         document.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('online', handleOnline);
-
-        setSocket(newSocket);
-
         return () => {
             document.removeEventListener('visibilitychange', handleVisibilityChange);
             window.removeEventListener('online', handleOnline);
-            newSocket.off('force_logout', handleForcedDisconnect);
-            newSocket.off('session_revoked', handleForcedDisconnect);
-            newSocket.off('cloud_config_updated', handleCloudConfigUpdated);
-            lanSyncService.detachExternalSocket(newSocket);
-            newSocket.disconnect();
+        };
+    }, []);
+
+    // Cleanup garantizado al cerrar sesión o desmontar SocketProvider
+    useEffect(() => {
+        if (!userId || !companyId) {
+            if (socketRef.current) {
+                lanSyncService.detachExternalSocket(socketRef.current);
+                socketRef.current.disconnect();
+                socketRef.current = null;
+            }
+            activeConnectionSigRef.current = '';
             setSocket(null);
             setIsConnected(false);
+            if (typeof lanSyncService?.setExternalSocketManaged === 'function') {
+                lanSyncService.setExternalSocketManaged(false);
+            }
+        }
+        return () => {};
+    }, [userId, companyId]);
+
+    useEffect(() => {
+        return () => {
+            if (socketRef.current) {
+                lanSyncService.detachExternalSocket(socketRef.current);
+                socketRef.current.disconnect();
+                socketRef.current = null;
+            }
+            activeConnectionSigRef.current = '';
+            if (typeof lanSyncService?.setExternalSocketManaged === 'function') {
+                lanSyncService.setExternalSocketManaged(false);
+            }
         };
-    }, [userId, companyId, serverRevision]);
+    }, []);
 
     const contextValue = useMemo(() => ({ socket, isConnected }), [socket, isConnected]);
 

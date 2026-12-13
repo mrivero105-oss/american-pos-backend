@@ -131,12 +131,37 @@ const upload = multer({
 router.get('/public-list', async (req, res) => {
     try {
         const companyId = resolveRequestCompanyId(req);
+        const { since } = req.query || {};
+        const serverTime = new Date().toISOString();
+        const whereClause = { isActive: true, companyId };
+        if (since) {
+            const parsedSince = new Date(String(since));
+            if (!Number.isNaN(parsedSince.getTime())) {
+                const { Op } = require('sequelize');
+                const deltaRows = await Supplier.findAll({
+                    where: { companyId, updatedAt: { [Op.gte]: parsedSince } },
+                    attributes: [
+                        'id', 'name', 'rif', 'phone', 'email', 'address',
+                        'creditBalance', ['contact', 'contactPerson'], 'logoUri', 'isActive', 'updatedAt'
+                    ],
+                    raw: true
+                });
+                const active = [];
+                const deletedIds = [];
+                for (const s of (deltaRows || [])) {
+                    if (s.isActive === false) deletedIds.push(String(s.id));
+                    else active.push(s);
+                }
+                return res.json({ delta: true, serverTime, suppliers: active, deletedIds });
+            }
+        }
         const suppliers = await Supplier.findAll({
-            where: { isActive: true, companyId },
+            where: whereClause,
             attributes: [
                 'id', 'name', 'rif', 'phone', 'email', 'address', 
                 'creditBalance', ['contact', 'contactPerson'], 'logoUri'
-            ]
+            ],
+            raw: true
         });
         res.json(suppliers || []);
     } catch (error) {

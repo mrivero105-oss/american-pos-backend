@@ -201,6 +201,9 @@ async function bulkPriceAdjustment(productService, reqUser, params) {
 
     let updatedCount = 0;
     await sequelize.transaction(async (t) => {
+        if (typeof sequelize.getDialect === 'function' && sequelize.getDialect() === 'postgres' && t && t.connection) {
+            await sequelize.query("SET LOCAL app.bypass_audit_trigger = 'true';", { transaction: t }).catch(() => {});
+        }
         const products = await Product.findAll({
             where: whereClause,
             order: [['id', 'ASC']],

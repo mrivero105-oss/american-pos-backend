@@ -22,10 +22,19 @@ router.get('/stats', requirePermission('canManageSettings'), async (req, res) =>
             let rows = [];
             if (companyId) {
                 try {
+                    const isDefaultTenant = companyId === '2' || companyId === 'default';
                     const [tenantRows] = await sequelize.query(`
                         SELECT status, COUNT(*)::int AS cnt
                         FROM sync_outbox
-                        WHERE payload->>'companyId' = :companyId
+                        WHERE company_id = :companyId
+                           OR (
+                               company_id IS NULL
+                               AND (
+                                   payload->>'company_id' = :companyId
+                                   OR payload->>'companyId' = :companyId
+                                   ${isDefaultTenant ? "OR (payload->>'company_id' IS NULL AND payload->>'companyId' IS NULL)" : ''}
+                               )
+                           )
                         GROUP BY status;
                     `, { replacements: { companyId } });
                     rows = tenantRows;

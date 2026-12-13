@@ -54,23 +54,41 @@ exports.syncOfflineSales = async (req, res) => {
     const syncedIds = [];
     const errors = [];
     const allSyncedItems = [];
+    let lastProcessedSale = null;
+    const defaultCompanyId = String(process.env.DEFAULT_COMPANY_ID || '2');
     const reqUser = {
         ...req.user,
-        companyId: String(req.user?.companyId || 'default'),
+        companyId: String(req.user?.companyId || defaultCompanyId),
         id: String(req.user?.id || 'system')
     };
 
-    for (const localSale of sales) {
+    // Pre-cargar IDs existentes en 1 sola consulta en lote (evita N SELECT findOne secuenciales)
+    const normalizedBatch = sales.map((localSale) => ({ localSale, normalized: normalizeOfflineSalePayload(localSale) }));
+    const candidateIds = normalizedBatch.map((b) => b.normalized.id).filter(Boolean);
+    const existingSaleIds = new Set();
+    if (candidateIds.length > 0) {
         try {
-            const normalized = normalizeOfflineSalePayload(localSale);
+            const { Op } = require('sequelize');
+            const existingRows = await Sale.findAll({
+                where: { id: { [Op.in]: candidateIds }, companyId: reqUser.companyId },
+                attributes: ['id'],
+                raw: true
+            });
+            for (const row of (existingRows || [])) {
+                if (row?.id) existingSaleIds.add(String(row.id));
+            }
+        } catch (_) {
+            // Fallback por elemento si falla el pre-chequeo
+        }
+    }
+
+    for (const { localSale, normalized } of normalizedBatch) {
+        try {
             if (!normalized.id) {
                 throw new Error('La venta offline debe incluir un identificador único (id).');
             }
 
-            const existing = await Sale.findOne({
-                where: { id: normalized.id, companyId: reqUser.companyId }
-            });
-            if (existing) {
+            if (existingSaleIds.has(String(normalized.id))) {
                 syncedIds.push(localSale.id);
                 continue;
             }
@@ -84,6 +102,8 @@ exports.syncOfflineSales = async (req, res) => {
             });
 
             syncedIds.push(localSale.id);
+            existingSaleIds.add(String(normalized.id));
+            if (processed) lastProcessedSale = processed;
             if (Array.isArray(normalized.items)) {
                 for (const it of normalized.items) {
                     const rawId = String(it.productId || it.id || '').trim();
@@ -97,18 +117,26 @@ exports.syncOfflineSales = async (req, res) => {
                     });
                 }
             }
-
-            const io = req.app?.get('io');
-            if (io && processed) {
-                io.to(reqUser.companyId).emit('sale_completed', processed);
-            }
         } catch (itemErr) {
             console.error(`Error procesando venta offline ID ${localSale?.id}:`, itemErr.message);
             errors.push({ id: localSale?.id, error: itemErr.message });
         }
     }
 
+    // Consolidar 1 emisión Socket.IO y 1 broadcast LAN por lote completo
     try {
+        const io = req.app?.get('io');
+        if (io && lastProcessedSale) {
+            io.to(reqUser.companyId).emit('sale_completed', {
+                ...(lastProcessedSale?.toJSON ? lastProcessedSale.toJSON() : lastProcessedSale),
+                batchSyncedCount: syncedIds.length
+            });
+            io.to(reqUser.companyId).emit('inventory_changed', {
+                source: 'offline_sales_batch',
+                count: syncedIds.length,
+                timestamp: Date.now()
+            });
+        }
         if (allSyncedItems.length > 0) {
             const sourceTerminalId = sales.find(s => s?.terminalId)?.terminalId || req.headers['x-terminal-id'] || null;
             const batchEventId = syncedIds.length > 0

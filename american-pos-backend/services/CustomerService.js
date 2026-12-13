@@ -14,12 +14,43 @@ class CustomerService {
         if (!companyId || companyId === 'default' || companyId === 'admin') {
             companyId = '2';
         }
-        const { search, filter = 'active', page = 1, limit = 0 } = queryParams;
+        const { search, filter = 'active', page = 1, limit = 0, since } = queryParams;
+        const serverTime = new Date().toISOString();
 
         const companyCondition = (companyId === '2' || companyId === 'default')
             ? { [Op.or]: [{ companyId: '2' }, { companyId: 'default' }, { companyId: null }] }
             : { companyId };
         const whereClause = { ...companyCondition };
+
+        // Fast-path Delta Sync (?since=<ISO>): transfiere únicamente clientes modificados desde la última sincronización
+        if (since && !search) {
+            const parsedSince = new Date(String(since));
+            if (!Number.isNaN(parsedSince.getTime())) {
+                const deltaRows = await Customer.findAll({
+                    where: { ...companyCondition, updatedAt: { [Op.gte]: parsedSince } },
+                    order: [['updatedAt', 'DESC']],
+                    raw: true
+                });
+                const activeDelta = [];
+                const deletedIds = [];
+                for (const row of (deltaRows || [])) {
+                    if (row.isActive === false) {
+                        deletedIds.push(String(row.id));
+                    } else {
+                        activeDelta.push(row);
+                    }
+                }
+                return {
+                    delta: true,
+                    serverTime,
+                    customers: activeDelta,
+                    deletedIds,
+                    total: activeDelta.length,
+                    page: 1,
+                    totalPages: 1
+                };
+            }
+        }
 
         if (filter === 'active') {
             whereClause.isActive = { [Op.ne]: false };

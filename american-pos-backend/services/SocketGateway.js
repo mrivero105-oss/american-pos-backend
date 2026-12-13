@@ -3,6 +3,28 @@ const { verifyJwtResilient, safeSecretEqual, verifyDisplayPairingToken, verifySo
 const { isSupervisorOrAboveRole, isCompanyAdminRole } = require('../constants/roles');
 const LANClusterService = require('./LANClusterService');
 
+const TRACKED_REALTIME_EVENTS = new Set([
+    'inventory_changed',
+    'customers_changed',
+    'promotions_updated',
+    'expenses_changed',
+    'cash_updated'
+]);
+
+let _pgRealtimeRef = null;
+function markRealtimeEchoSuppression(room, event, args) {
+    if (!TRACKED_REALTIME_EVENTS.has(event)) return;
+    if (args && args[0] && args[0].source === 'pg_notify') return;
+    try {
+        if (!_pgRealtimeRef) {
+            _pgRealtimeRef = require('./PostgresRealtimeService');
+        }
+        if (_pgRealtimeRef && typeof _pgRealtimeRef.markAppEventEmitted === 'function') {
+            _pgRealtimeRef.markAppEventEmitted(room, event);
+        }
+    } catch (_) { /* ignore */ }
+}
+
 /**
  * Crea un concentrador Socket.IO virtual que replica emisiones a todas las instancias/puertos activos.
  * @param {Array} ioInstances Lista mutable de instancias Socket.IO activas.
@@ -11,6 +33,7 @@ function createVirtualIoHub(ioInstances) {
     return {
         to: (room) => ({
             emit: (event, ...args) => {
+                markRealtimeEchoSuppression(room, event, args);
                 ioInstances.forEach((instance) => {
                     instance.to(room).emit(event, ...args);
                 });
@@ -18,12 +41,14 @@ function createVirtualIoHub(ioInstances) {
         }),
         in: (room) => ({
             emit: (event, ...args) => {
+                markRealtimeEchoSuppression(room, event, args);
                 ioInstances.forEach((instance) => {
                     instance.in(room).emit(event, ...args);
                 });
             }
         }),
         emit: (event, ...args) => {
+            markRealtimeEchoSuppression(null, event, args);
             ioInstances.forEach((instance) => {
                 instance.emit(event, ...args);
             });
@@ -140,7 +165,8 @@ function setupSocketEvents(io, { logger = console } = {}) {
     });
 
     io.on('connection', (socket) => {
-        let userCompanyId = String(socket.companyId || 'default');
+        const defaultCompanyId = String(process.env.DEFAULT_COMPANY_ID || '2');
+        let userCompanyId = String(socket.companyId || defaultCompanyId);
         const isAuthenticatedClient = Boolean(socket.user || socket.isSyncNode);
 
         if (isAuthenticatedClient) {

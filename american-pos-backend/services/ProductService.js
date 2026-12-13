@@ -126,8 +126,12 @@ class ProductService {
         return p;
     }
 
-    invalidateCatalogCache() {
-        cacheService.delPrefix('catalog_full_');
+    invalidateCatalogCache(companyId = null) {
+        if (companyId) {
+            cacheService.delPrefix(`catalog_full_${String(companyId)}_`);
+        } else {
+            cacheService.delPrefix('catalog_full_');
+        }
         cacheService.delPrefix('low_stock_');
         cacheService.delPrefix('ai_catalog_');
     }
@@ -475,17 +479,20 @@ class ProductService {
         if (catalogCacheKey) {
             const cachedRaw = cacheService.get(catalogCacheKey);
             if (Array.isArray(cachedRaw)) {
-                const cloned = cachedRaw.map(p => {
-                    const copy = { ...p };
-                    if (Array.isArray(p.Presentations)) {
-                        copy.Presentations = p.Presentations.map(pr => ({ ...pr }));
-                    }
-                    this.sanitizeProductForUser(copy, allowCosts);
-                    return copy;
-                });
+                // Fast-path sin clonación profunda O(N) cuando el rol puede ver costos (admin/supervisor)
+                const resolvedList = allowCosts
+                    ? cachedRaw
+                    : cachedRaw.map(p => {
+                        const copy = { ...p };
+                        if (Array.isArray(p.Presentations)) {
+                            copy.Presentations = p.Presentations.map(pr => ({ ...pr }));
+                        }
+                        this.sanitizeProductForUser(copy, false);
+                        return copy;
+                    });
                 return isDeltaRequested
-                    ? { delta: false, fullSyncRequired: true, serverTime, products: cloned, deletedIds: [], total: cloned.length, page: 1, totalPages: 1 }
-                    : { products: cloned, total: cloned.length, page: 1, totalPages: 1 };
+                    ? { delta: false, fullSyncRequired: true, serverTime, products: resolvedList, deletedIds: [], total: resolvedList.length, page: 1, totalPages: 1 }
+                    : { products: resolvedList, total: resolvedList.length, page: 1, totalPages: 1 };
             }
         }
 
@@ -666,6 +673,9 @@ class ProductService {
             const activeBranchId = await ProductStockService.resolveActiveBranch(reqUser, t);
 
             if (productData) {
+                if (typeof productData.imageUri === 'string' && productData.imageUri.startsWith('data:image/')) {
+                    productData.imageUri = productMediaService.externalizeBase64ProductImage(productData.imageUri, productId);
+                }
                 if (typeof productData.barcode === 'string') productData.barcode = productData.barcode.trim() || null;
                 if (typeof productData.bulkBarcode === 'string') productData.bulkBarcode = productData.bulkBarcode.trim() || null;
                 if (typeof productData.midBulkBarcode === 'string') productData.midBulkBarcode = productData.midBulkBarcode.trim() || null;
@@ -718,7 +728,7 @@ class ProductService {
             }
 
             await t.commit();
-            this.invalidateCatalogCache();
+            this.invalidateCatalogCache(companyId);
             const plainProduct = newProduct.get({ plain: true });
             await this._logAudit(reqUser, 'CREATE_PRODUCT', `Creado producto: ${plainProduct.name}`, productId, null, plainProduct);
             return plainProduct;
@@ -793,6 +803,9 @@ class ProductService {
             }
 
             if (updateData) {
+                if (typeof updateData.imageUri === 'string' && updateData.imageUri.startsWith('data:image/')) {
+                    updateData.imageUri = productMediaService.externalizeBase64ProductImage(updateData.imageUri, productId);
+                }
                 if (typeof updateData.barcode === 'string') updateData.barcode = updateData.barcode.trim() || null;
                 if (typeof updateData.bulkBarcode === 'string') updateData.bulkBarcode = updateData.bulkBarcode.trim() || null;
                 if (typeof updateData.midBulkBarcode === 'string') updateData.midBulkBarcode = updateData.midBulkBarcode.trim() || null;
@@ -820,7 +833,7 @@ class ProductService {
             }
             
             await t.commit();
-            this.invalidateCatalogCache();
+            this.invalidateCatalogCache(companyId);
             return updatedProduct.get({ plain: true });
 
         } catch (error) {

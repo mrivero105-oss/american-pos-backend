@@ -97,7 +97,7 @@ export function useMobileCartAndScanner({
         }
         if (isUnlimitedStockProduct(item.product)) return item;
         const cleanId = getCleanProductId(item.product.productId || item.product.id);
-        const latest = products.find((p) => String(p.id) === cleanId);
+        const latest = productsMap.get(cleanId);
         if (!latest) return item;
         const baseStock = Math.max(0, Number(latest.stockQuantity ?? latest.stock ?? 0));
         const mult = getProductUnitsMultiplier(item.product);
@@ -138,7 +138,7 @@ export function useMobileCartAndScanner({
     } else if (repricedNames.length > 0) {
       showToast?.(`ℹ️ Precio actualizado desde catálogo: ${repricedNames.slice(0, 2).join(', ')}`);
     }
-  }, [products, isUnlimitedStockProduct, setCart, showToast]);
+  }, [products, productsMap, isUnlimitedStockProduct, setCart, showToast]);
 
   const addToCart = useCallback((product, forcedQty = 1) => {
     const hasVariants = (Array.isArray(product.Variantes) && product.Variantes.length > 0) ||

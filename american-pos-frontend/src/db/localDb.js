@@ -75,9 +75,19 @@ async function txPut(storeName, item) {
 async function txPutAll(storeName, items = []) {
     return runSerializedWrite(async () => {
         if (activeUndoLog && Array.isArray(items) && items.length > 0) {
-            for (const item of items) {
-                const key = extractKey(storeName, item);
-                await recordSingleDelta(storeName, key);
+            if (items.length > 50) {
+                // Evitar N lecturas getById secuenciales en cargas masivas (ej. 5.000 variantes): 1 snapshot único
+                const prevAll = await unifiedDb.getAll(storeName).catch(() => []);
+                activeUndoLog.push({
+                    type: 'clear',
+                    storeName,
+                    prevItems: cloneValue(Array.isArray(prevAll) ? prevAll : [])
+                });
+            } else {
+                for (const item of items) {
+                    const key = extractKey(storeName, item);
+                    await recordSingleDelta(storeName, key);
+                }
             }
         }
         return await unifiedDb.putAll(storeName, items);
@@ -163,14 +173,25 @@ const createWhereClause = (storeName, fieldName) => {
     });
 
     return {
-        equals: (val) => buildCollection(() => {
+        equals: (val) => buildCollection(async () => {
+            if (fieldName === 'id') {
+                const found = await unifiedDb.getById(storeName, val);
+                return found ? [found] : [];
+            }
             if (fieldName === 'status') {
                 return unifiedDb.getByIndex(storeName, 'status', val);
             }
             return matchItems((item) => item?.[fieldName] === val || String(item?.[fieldName]) === String(val));
         }),
         anyOf: (vals = []) => {
-            const set = new Set((Array.isArray(vals) ? vals : [vals]).map(v => String(v)));
+            const arrVals = Array.isArray(vals) ? vals : [vals];
+            if (fieldName === 'id' && arrVals.length <= 200) {
+                return buildCollection(async () => {
+                    const results = await Promise.all(arrVals.map((id) => unifiedDb.getById(storeName, id).catch(() => null)));
+                    return results.filter(Boolean);
+                });
+            }
+            const set = new Set(arrVals.map(v => String(v)));
             return buildCollection(() => matchItems((item) => set.has(String(item?.[fieldName]))));
         },
         startsWithIgnoreCase: (prefix = '') => {

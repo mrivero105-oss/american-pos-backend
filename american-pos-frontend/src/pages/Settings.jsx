@@ -363,9 +363,9 @@ export default function Settings() {
     const handleManualSync = async () => {
         try {
             setSyncingOffline(true);
-            const result = await syncManager.syncPendingSales();
-            if (result.status === 'complete') {
-                if (result.synced > 0) toast.success(`Sincronización completa: ${result.synced} ventas subidas`);
+            const result = await syncManager.executeBatchSync();
+            if (result && (result.status === 'complete' || result.synced > 0 || result.errors > 0 || result.status === 'idle')) {
+                if (result.synced > 0) toast.success(`Sincronización completa: ${result.synced} ventas/operaciones subidas`);
                 else if (result.errors > 0) toast.error(`Error al sincronizar: ${result.errors} fallidos`);
                 else toast('No hay ventas pendientes');
             }

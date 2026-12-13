@@ -729,6 +729,9 @@ router.post('/import/excel', requirePermission('canCreateProducts'), validate(im
                 }
             }
 
+            if (typeof sequelize.getDialect === 'function' && sequelize.getDialect() === 'postgres') {
+                await sequelize.query("SET LOCAL app.bypass_audit_trigger = 'true';", { transaction: t }).catch(() => {});
+            }
             if (productsToUpsert.length > 0) {
                 await Product.bulkCreate(productsToUpsert, {
                     updateOnDuplicate: ['name', 'category', 'cost', 'price', 'stockUnit', 'minStock', 'barcode', 'status'],
@@ -737,12 +740,51 @@ router.post('/import/excel', requirePermission('canCreateProducts'), validate(im
             }
 
             if (branchStocksToUpsert.length > 0) {
+                // Vectorizado: 1 carga en lote + bulkCreate + UPDATE masivo en PostgreSQL (evita N×2 queries en bucle)
+                const bsProductIds = [...new Set(branchStocksToUpsert.map((bs) => String(bs.productId)).filter(Boolean))];
+                const existingBsRows = await BranchStock.findAll({
+                    where: { productId: { [Op.in]: bsProductIds }, branchId: activeBranchId },
+                    attributes: ['id', 'productId', 'branchId'],
+                    transaction: t,
+                    raw: true
+                });
+                const existingBsSet = new Set((existingBsRows || []).map((r) => String(r.productId)));
+                const toCreateBs = [];
+                const toUpdateBs = [];
                 for (const bs of branchStocksToUpsert) {
-                    const existing = await BranchStock.findOne({ where: { productId: bs.productId, branchId: bs.branchId }, transaction: t });
-                    if (existing) {
-                        await existing.update({ quantity: bs.quantity }, { transaction: t });
+                    if (existingBsSet.has(String(bs.productId))) {
+                        toUpdateBs.push(bs);
                     } else {
-                        await BranchStock.create(bs, { transaction: t });
+                        toCreateBs.push(bs);
+                        existingBsSet.add(String(bs.productId));
+                    }
+                }
+                if (toCreateBs.length > 0) {
+                    await BranchStock.bulkCreate(toCreateBs, { transaction: t });
+                }
+                if (toUpdateBs.length > 0) {
+                    if (typeof sequelize.getDialect === 'function' && sequelize.getDialect() === 'postgres') {
+                        const CHUNK = 500;
+                        for (let i = 0; i < toUpdateBs.length; i += CHUNK) {
+                            const slice = toUpdateBs.slice(i, i + CHUNK);
+                            const valuesSql = slice
+                                .map((bs) => `(${sequelize.escape(String(bs.productId))}, ${sequelize.escape(String(bs.branchId))}, ${Number(bs.quantity) || 0})`)
+                                .join(', ');
+                            await sequelize.query(
+                                `UPDATE "BranchStocks" AS b
+                                 SET "quantity" = v.qty::numeric, "updatedAt" = NOW()
+                                 FROM (VALUES ${valuesSql}) AS v(pid, bid, qty)
+                                 WHERE b."productId" = v.pid AND b."branchId" = v.bid`,
+                                { transaction: t }
+                            );
+                        }
+                    } else {
+                        for (const bs of toUpdateBs) {
+                            await BranchStock.update(
+                                { quantity: bs.quantity },
+                                { where: { productId: bs.productId, branchId: bs.branchId }, transaction: t }
+                            );
+                        }
                     }
                 }
             }

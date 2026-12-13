@@ -352,10 +352,15 @@ const startServer = (ports, userDataPath = null) => {
             const telemetryCollector = require('./utils/telemetryCollector');
             app.use(telemetryCollector.middleware());
 
-            // Basic Request Logger (redacta parámetros sensibles en query string)
+            // Basic Request Logger (redacta parámetros sensibles y omite estáticos/pings de alta frecuencia para reducir I/O)
+            const QUIET_LOG_PREFIXES = ['/product_images/', '/uploads/', '/supplier_logos/', '/display_ads/', '/assets/', '/fonts/', '/hello', '/time', '/api/time'];
             app.use((req, res, next) => {
-                const sanitizedUrl = String(req.url || '').replace(/([?&](?:token|sync_key|key|secret|password|pin)=)[^&]+/gi, '$1[REDACTED]');
-                logger.info(`[${req.method}] ${sanitizedUrl}`);
+                const rawUrl = String(req.url || '');
+                const shouldSkip = req.method === 'GET' && QUIET_LOG_PREFIXES.some((p) => rawUrl.startsWith(p));
+                if (!shouldSkip) {
+                    const sanitizedUrl = rawUrl.replace(/([?&](?:token|sync_key|key|secret|password|pin)=)[^&]+/gi, '$1[REDACTED]');
+                    logger.info(`[${req.method}] ${sanitizedUrl}`);
+                }
                 next();
             });
 
@@ -1068,15 +1073,18 @@ const startServer = (ports, userDataPath = null) => {
                 return 'default';
             };
 
-            // WiFi Sync Route for Mobile Terminal (Requiere JWT obligatorio para proteger ventas y proveedores)
+            // WiFi Sync Route for Mobile Terminal (Requiere JWT obligatorio; soporta ?since=<ISO> delta y consultas paralelas)
             app.get(['/api/sync/pull', '/sync/pull'], waitForDb, verifyToken, verifyLicense, async (req, res) => {
                 try {
                     const { Product, Sale, Customer, Supplier } = require('./database/models');
+                    const { Op } = require('sequelize');
                     const { SETTINGS_FILE } = require('./config/paths');
-                    const { readJson } = require('./utils/helpers');
+                    const { readJsonAsync, getUserSettings } = require('./utils/helpers');
+                    const cacheService = require('./utils/cacheService');
                     const { isSupervisorOrAboveRole } = require('./constants/roles');
                     const ProductService = require('./services/ProductService');
                     
+                    const serverTime = new Date().toISOString();
                     const userRole = String(req.user?.role || '').toLowerCase();
                     const allowExplicitCompany = userRole === 'superadmin';
                     const requestedCompanyId = allowExplicitCompany
@@ -1088,48 +1096,62 @@ const startServer = (ports, userDataPath = null) => {
                     const canViewAllSales = isSupervisor || req.user?.permissions?.canViewSalesHistory === true;
                     const canViewSuppliers = isSupervisor || req.user?.permissions?.canManageSuppliers === true || req.user?.permissions?.canManagePurchases === true || req.user?.permissions?.canManageInventory === true;
                     const productAttributes = canViewCosts
-                        ? ['id', 'name', 'price', 'cost', 'stockQuantity', 'stock', 'category', 'barcode', 'imageUri', 'minStock', 'priceBs']
-                        : ['id', 'name', 'price', 'stockQuantity', 'stock', 'category', 'barcode', 'imageUri', 'minStock', 'priceBs'];
+                        ? ['id', 'name', 'price', 'cost', 'stockQuantity', 'stock', 'category', 'barcode', 'imageUri', 'minStock', 'priceBs', 'updatedAt']
+                        : ['id', 'name', 'price', 'stockQuantity', 'stock', 'category', 'barcode', 'imageUri', 'minStock', 'priceBs', 'updatedAt'];
 
-                    const products = await Product.findAll({
-                        where: { status: 'active', companyId },
-                        attributes: productAttributes,
-                        raw: true
-                    });
+                    const parsedSince = req.query.since ? new Date(String(req.query.since)) : null;
+                    const isValidDelta = Boolean(parsedSince && !Number.isNaN(parsedSince.getTime()));
+                    const sinceCond = isValidDelta ? { updatedAt: { [Op.gte]: parsedSince } } : {};
 
-                    const salesWhere = { companyId };
+                    const salesWhere = { companyId, ...sinceCond };
                     if (!canViewAllSales && req.user?.id) {
                         salesWhere.userId = req.user.id;
                     }
-                    const sales = await Sale.findAll({
-                        where: salesWhere,
-                        order: [['createdAt', 'DESC']],
-                        limit: 500,
-                        raw: true
-                    });
 
-                    const customers = await Customer.findAll({
-                        where: { isActive: true, companyId },
-                        raw: true
-                    });
+                    const loadSettingsCached = async () => {
+                        let cached = cacheService.get('all_settings');
+                        if (!cached) {
+                            cached = await readJsonAsync(SETTINGS_FILE).catch(() => ({}));
+                            cacheService.set('all_settings', cached || {}, 3600);
+                        }
+                        return cached || {};
+                    };
 
-                    const suppliers = canViewSuppliers
-                        ? await Supplier.findAll({
-                            where: { isActive: true, companyId },
+                    const [products, sales, customers, suppliers, settingsData] = await Promise.all([
+                        Product.findAll({
+                            where: { status: 'active', companyId, ...sinceCond },
+                            attributes: productAttributes,
                             raw: true
-                        })
-                        : [];
+                        }),
+                        Sale.findAll({
+                            where: salesWhere,
+                            order: [['createdAt', 'DESC']],
+                            limit: 500,
+                            raw: true
+                        }),
+                        Customer.findAll({
+                            where: { isActive: true, companyId, ...sinceCond },
+                            raw: true
+                        }),
+                        canViewSuppliers
+                            ? Supplier.findAll({
+                                where: { isActive: true, companyId, ...sinceCond },
+                                raw: true
+                            })
+                            : Promise.resolve([]),
+                        loadSettingsCached()
+                    ]);
 
                     let exchangeRate = 1.0;
                     try {
-                        const { getUserSettings } = require('./utils/helpers');
-                        const settingsData = readJson(SETTINGS_FILE);
                         const userSettings = getUserSettings(settingsData, companyId);
                         exchangeRate = Number(userSettings.exchangeRate || userSettings.rate || (settingsData && settingsData.exchangeRate) || 1.0);
                     } catch (e) {}
 
                     res.json({
                         success: true,
+                        delta: isValidDelta,
+                        serverTime,
                         pc_name: os.hostname(),
                         db_path: 'postgresql://americanpos',
                         products,
@@ -1137,7 +1159,7 @@ const startServer = (ports, userDataPath = null) => {
                         customers,
                         suppliers,
                         exchangeRate,
-                        timestamp: new Date().toISOString()
+                        timestamp: serverTime
                     });
                 } catch (err) {
                     res.status(500).json({ error: err.message });
@@ -1211,77 +1233,131 @@ const startServer = (ports, userDataPath = null) => {
                         ? [...baseProductAttributes, 'cost', 'bulkCost', 'midBulkCost']
                         : baseProductAttributes;
 
-                    const rawProducts = await Product.findAll({
-                        where: { status: 'active', companyId },
-                        attributes: productAttributes,
-                        include: [
-                            { model: BranchStock, as: 'BranchStocks', attributes: ['quantity', 'branchId'] },
-                            { model: VarianteProducto, as: 'Variantes' },
-                            { model: ProductPresentation, as: 'Presentations' }
-                        ]
-                    });
-
-                    const products = (rawProducts || []).map(p => {
-                        const plain = p.get({ plain: true });
-                        if (plain.BranchStocks && plain.BranchStocks.length > 0) {
-                            if (scopedBranchId) {
-                                const branchRow = plain.BranchStocks.find(s => String(s.branchId) === scopedBranchId);
-                                const branchVal = Number(branchRow ? branchRow.quantity : 0);
-                                plain.stockQuantity = branchVal;
-                                plain.stock = branchVal;
-                            } else {
-                                const total = plain.BranchStocks.reduce((sum, s) => sum + (Number(s.quantity) || 0), 0);
-                                plain.stockQuantity = total;
-                                plain.stock = total;
-                            }
-                        } else {
-                            const val = Number(plain.stockQuantity || plain.stock || 0);
-                            plain.stockQuantity = val;
-                            plain.stock = val;
-                        }
-                        if (String(plain.category || '').trim().toLowerCase() === 'servicios') {
-                            plain.isService = true;
-                            plain.isSoldByWeight = false;
-                            plain.isFractional = false;
-                            plain.stockUnit = 'un';
-                            plain.allowNegative = true;
-                            plain.stockQuantity = 0;
-                            plain.stock = 0;
-                            plain.minStock = 0;
-                        }
-                        return plain;
-                    });
-
-                    const customers = await Customer.findAll({
-                        where: { isActive: true, companyId },
-                        raw: true
-                    });
-
                     const { isSupervisorOrAboveRole } = require('./constants/roles');
+                    const { readJsonAsync } = require('./utils/helpers');
+                    const cacheService = require('./utils/cacheService');
                     const canViewSuppliers = isSupervisorOrAboveRole(userRole) ||
                         req.user?.permissions?.canManageSuppliers === true ||
                         req.user?.permissions?.canManagePurchases === true ||
                         req.user?.permissions?.canManageInventory === true;
-                    const suppliers = canViewSuppliers
-                        ? await Supplier.findAll({
+
+                    const loadSettingsCached = async () => {
+                        let cached = cacheService.get('all_settings');
+                        if (!cached) {
+                            cached = await readJsonAsync(SETTINGS_FILE).catch(() => ({}));
+                            cacheService.set('all_settings', cached || {}, 3600);
+                        }
+                        return cached || {};
+                    };
+
+                    // Fast-Path Sin Producto Cartesiano ORM: consultas planas (raw: true) en paralelo + ensamblado O(N)
+                    const [rawProducts, customers, suppliers, cashiers, rawSettings] = await Promise.all([
+                        Product.findAll({
+                            where: { status: 'active', companyId },
+                            attributes: productAttributes,
+                            order: [['name', 'ASC']],
+                            raw: true
+                        }),
+                        Customer.findAll({
                             where: { isActive: true, companyId },
                             raw: true
-                        })
-                        : [];
+                        }),
+                        canViewSuppliers
+                            ? Supplier.findAll({
+                                where: { isActive: true, companyId },
+                                raw: true
+                            })
+                            : Promise.resolve([]),
+                        User.findAll({
+                            where: {
+                                status: 'active',
+                                companyId,
+                                role: { [Op.ne]: 'superadmin' }
+                            },
+                            attributes: ['id', 'username', 'name', 'role', 'avatarColor', 'companyId', 'defaultCurrency'],
+                            raw: true
+                        }),
+                        loadSettingsCached()
+                    ]);
 
-                    const cashiers = await User.findAll({
-                        where: {
-                            status: 'active',
-                            companyId,
-                            role: { [Op.ne]: 'superadmin' }
-                        },
-                        attributes: ['id', 'username', 'name', 'role', 'avatarColor', 'companyId', 'defaultCurrency'],
-                        raw: true
-                    });
+                    const products = Array.isArray(rawProducts) ? rawProducts : [];
+                    if (products.length > 0) {
+                        const productIds = products.map(p => p.id).filter(Boolean);
+                        const [bsRaw, varRaw, presRaw] = await Promise.all([
+                            BranchStock.findAll({
+                                where: { productId: { [Op.in]: productIds } },
+                                attributes: ['productId', 'quantity', 'branchId'],
+                                raw: true
+                            }).catch(() => []),
+                            VarianteProducto.findAll({
+                                where: { producto_id: { [Op.in]: productIds } },
+                                raw: true
+                            }).catch(() => []),
+                            ProductPresentation.findAll({
+                                where: { productId: { [Op.in]: productIds } },
+                                raw: true
+                            }).catch(() => [])
+                        ]);
+
+                        const bsMap = new Map();
+                        for (const bs of (bsRaw || [])) {
+                            const k = String(bs.productId);
+                            let arr = bsMap.get(k);
+                            if (!arr) { arr = []; bsMap.set(k, arr); }
+                            arr.push({ quantity: bs.quantity, branchId: bs.branchId });
+                        }
+                        const varMap = new Map();
+                        for (const v of (varRaw || [])) {
+                            const k = String(v.producto_id);
+                            let arr = varMap.get(k);
+                            if (!arr) { arr = []; varMap.set(k, arr); }
+                            arr.push(v);
+                        }
+                        const presMap = new Map();
+                        for (const pr of (presRaw || [])) {
+                            const k = String(pr.productId);
+                            let arr = presMap.get(k);
+                            if (!arr) { arr = []; presMap.set(k, arr); }
+                            arr.push(pr);
+                        }
+
+                        for (const plain of products) {
+                            const pid = String(plain.id);
+                            plain.BranchStocks = bsMap.get(pid) || [];
+                            plain.Variantes = varMap.get(pid) || [];
+                            plain.Presentations = presMap.get(pid) || [];
+
+                            if (plain.BranchStocks.length > 0) {
+                                if (scopedBranchId) {
+                                    const branchRow = plain.BranchStocks.find(s => String(s.branchId) === scopedBranchId);
+                                    const branchVal = Number(branchRow ? branchRow.quantity : 0);
+                                    plain.stockQuantity = branchVal;
+                                    plain.stock = branchVal;
+                                } else {
+                                    const total = plain.BranchStocks.reduce((sum, s) => sum + (Number(s.quantity) || 0), 0);
+                                    plain.stockQuantity = total;
+                                    plain.stock = total;
+                                }
+                            } else {
+                                const val = Number(plain.stockQuantity || plain.stock || 0);
+                                plain.stockQuantity = val;
+                                plain.stock = val;
+                            }
+                            if (String(plain.category || '').trim().toLowerCase() === 'servicios') {
+                                plain.isService = true;
+                                plain.isSoldByWeight = false;
+                                plain.isFractional = false;
+                                plain.stockUnit = 'un';
+                                plain.allowNegative = true;
+                                plain.stockQuantity = 0;
+                                plain.stock = 0;
+                                plain.minStock = 0;
+                            }
+                        }
+                    }
 
                     let settings = {};
                     try {
-                        const rawSettings = readJson(SETTINGS_FILE) || {};
                         const companySettings = (rawSettings[companyId] && typeof rawSettings[companyId] === 'object')
                             ? { ...rawSettings[companyId] }
                             : {};
@@ -1739,8 +1815,14 @@ const startServer = (ports, userDataPath = null) => {
                     const httpServer = isHttps 
                         ? https.createServer(sslOptions, app)
                         : http.createServer(app);
+                    // Evita ECONNRESET por cierre prematuro de sockets keep-alive con Android/Axios/Tailscale Funnel
+                    httpServer.keepAliveTimeout = 65000;
+                    httpServer.headersTimeout = 66000;
                     
                     const io = new Server(httpServer, {
+                        pingInterval: 10000,
+                        pingTimeout: 8000,
+                        perMessageDeflate: { threshold: 1024 },
                         cors: {
                             ...corsBaseOptions,
                             origin: (origin, callback) => callback(null, true)

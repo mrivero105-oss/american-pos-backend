@@ -30,6 +30,7 @@ export const useFuzzySearch = (data, searchTerm, options = {}) => {
     const queryIdRef = useRef(0);
     const hasWorkerRef = useRef(false);
     const lastWorkerResultsRef = useRef(null);
+    const prevIndexedDataRef = useRef(null);
 
     // Mapeo rápido de productos locales por ID para enriquecer respuestas del backend
     const dataMap = useMemo(() => {
@@ -84,25 +85,68 @@ export const useFuzzySearch = (data, searchTerm, options = {}) => {
         activeQueryRef.current = { searchTerm, category, maxResults, shouldQuery };
     }, [searchTerm, category, maxResults, shouldQuery]);
 
-    // 2. Dispatch updated catalog to Worker whenever data changes and re-run active search/category
+    // 2. Dispatch updated catalog to Worker (incremental O(K) PATCH_ITEMS cuando solo cambió stock/precio)
     useEffect(() => {
-        if (workerRef.current && Array.isArray(data)) {
+        if (!workerRef.current || !Array.isArray(data)) return;
+
+        const prevData = prevIndexedDataRef.current;
+        let dispatchedIncremental = false;
+
+        if (Array.isArray(prevData) && prevData.length > 0 && prevData.length === data.length) {
+            const changedItems = [];
+            let structuralChange = false;
+            for (let i = 0; i < data.length; i++) {
+                const a = prevData[i];
+                const b = data[i];
+                if (a === b) continue;
+                if (
+                    !a || !b ||
+                    String(a.id) !== String(b.id) ||
+                    a.name !== b.name ||
+                    a.barcode !== b.barcode ||
+                    a.category !== b.category ||
+                    a.bulkBarcode !== b.bulkBarcode ||
+                    a.midBulkBarcode !== b.midBulkBarcode
+                ) {
+                    structuralChange = true;
+                    break;
+                }
+                changedItems.push(b);
+                if (changedItems.length > 60) {
+                    structuralChange = true;
+                    break;
+                }
+            }
+
+            if (!structuralChange) {
+                dispatchedIncremental = true;
+                if (changedItems.length > 0) {
+                    workerRef.current.postMessage({
+                        type: 'PATCH_ITEMS',
+                        payload: changedItems
+                    });
+                }
+            }
+        }
+
+        if (!dispatchedIncremental) {
             workerRef.current.postMessage({
                 type: 'INDEX_CATALOG',
                 payload: data
             });
+        }
+        prevIndexedDataRef.current = data;
 
-            const current = activeQueryRef.current;
-            if (current.shouldQuery) {
-                queryIdRef.current += 1;
-                workerRef.current.postMessage({
-                    type: 'SEARCH',
-                    queryId: queryIdRef.current,
-                    searchTerm: current.searchTerm || '',
-                    category: current.category || '',
-                    maxResults: current.maxResults
-                });
-            }
+        const current = activeQueryRef.current;
+        if (current.shouldQuery) {
+            queryIdRef.current += 1;
+            workerRef.current.postMessage({
+                type: 'SEARCH',
+                queryId: queryIdRef.current,
+                searchTerm: current.searchTerm || '',
+                category: current.category || '',
+                maxResults: current.maxResults
+            });
         }
     }, [data]);
 

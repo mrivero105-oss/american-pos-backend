@@ -1,5 +1,5 @@
 import { useMemo, useCallback, useRef } from 'react';
-import api from '../../services/api';
+import api, { isRemotePublicUrl } from '../../services/api';
 import localDb from '../../db/localDb';
 import { db as primaryDb } from '../../services/db';
 import mobilePrinterService from '../../services/mobilePrinterService';
@@ -991,30 +991,29 @@ export function useMobileCheckoutFlow({
     };
 
     const deductLocalInventory = async () => {
-      setProducts(prev => prev.map(p => {
-        const cartItemsForProd = safeCart.filter(c => getCleanProductId(c.product.productId || c.product.id) === String(p.id));
-        if (cartItemsForProd.length > 0) {
-          const totalUnitsToDeduct = cartItemsForProd.reduce((sum, item) => {
-            const mult = getProductUnitsMultiplier(item.product);
-            return sum + (Number(item.quantity) * mult);
-          }, 0);
+      const deductedByCleanId = new Map();
+      for (let i = 0; i < safeCart.length; i++) {
+        const c = safeCart[i];
+        const cleanId = getCleanProductId(c.product.productId || c.product.id);
+        if (!cleanId) continue;
+        const mult = getProductUnitsMultiplier(c.product);
+        const units = Number(c.quantity) * mult;
+        deductedByCleanId.set(cleanId, (deductedByCleanId.get(cleanId) || 0) + units);
+      }
+
+      if (deductedByCleanId.size > 0) {
+        setProducts(prev => prev.map(p => {
+          const totalUnitsToDeduct = deductedByCleanId.get(String(p.id));
+          if (!totalUnitsToDeduct) return p;
           const currentStock = Number(p.stockQuantity ?? p.stock ?? 0);
           const nextStock = Math.max(0, currentStock - totalUnitsToDeduct);
           return { ...p, stockQuantity: nextStock, stock: nextStock };
-        }
-        return p;
-      }));
+        }));
+      }
 
       try {
-        if (localDb && localDb.products) {
+        if (localDb && localDb.products && deductedByCleanId.size > 0) {
           await localDb.transaction('rw', localDb.products, async () => {
-            const deductedByCleanId = new Map();
-            for (const item of enrichedCart) {
-              const cleanId = getCleanProductId(item.product.productId || item.product.id);
-              const mult = getProductUnitsMultiplier(item.product);
-              const unitsToDeduct = Number(item.quantity) * mult;
-              deductedByCleanId.set(cleanId, (deductedByCleanId.get(cleanId) || 0) + unitsToDeduct);
-            }
             for (const [cleanId, totalUnitsToDeduct] of deductedByCleanId.entries()) {
               // Priorizar lectura fresca de BD antes que snapshot React para evitar sobrescribir ventas consecutivas
               const currentProd = (await localDb.products.get(cleanId)) || productsMap.get(cleanId);
@@ -1032,7 +1031,19 @@ export function useMobileCheckoutFlow({
     };
 
     try {
-      const res = await api.post('/sales', salePayload, { timeout: 4500 });
+      // Fast-Path Offline / Modo Nube 24/7 (<20ms): evita bloquear esperando timeout TCP cuando el equipo opera offline o sin servidor PC
+      const isNavigatorOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const isExplicitOfflineMode = typeof localStorage !== 'undefined' && localStorage.getItem('isaac_pos_is_offline_mode') === 'true';
+      const isCloudOnly = typeof cloudAuthAndDataService?.isCloudOnlyMode === 'function' && cloudAuthAndDataService.isCloudOnlyMode();
+      if (isNavigatorOffline || isExplicitOfflineMode || isCloudOnly) {
+        const fastErr = new Error('OFFLINE_FASTPATH_CHECKOUT');
+        fastErr.isOfflineFastPath = true;
+        throw fastErr;
+      }
+
+      const activeBase = String(api?.defaults?.baseURL || '');
+      const checkoutTimeoutMs = (activeBase && isRemotePublicUrl(activeBase)) ? 4500 : 2800;
+      const res = await api.post('/sales', salePayload, { timeout: checkoutTimeoutMs });
       const createdSale = res.data?.sale || res.data || {};
       const invoiceNum = createdSale.invoiceNumber || (effectiveDocType === 'nota_entrega' ? `NE-${Math.floor(100000 + Math.random() * 900000)}` : `FAC-${Math.floor(100000 + Math.random() * 900000)}`);
 

@@ -205,6 +205,9 @@ router.post('/bulk-stock-increase', requirePermission('canManageInventory'), val
         const { sequelize } = require('../../database/connection');
 
         await sequelize.transaction(async (t) => {
+            if (typeof sequelize.getDialect === 'function' && sequelize.getDialect() === 'postgres') {
+                await sequelize.query("SET LOCAL app.bypass_audit_trigger = 'true';", { transaction: t }).catch(() => {});
+            }
             let activeBranchId = null;
             if (req.user.activeBranchId && req.user.activeBranchId !== '1' && req.user.activeBranchId !== 'null' && req.user.activeBranchId !== 'undefined') {
                 activeBranchId = req.user.activeBranchId;

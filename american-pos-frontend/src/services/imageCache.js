@@ -620,7 +620,7 @@ export const cacheAllProductImages = async (products, options = {}) => {
                             failedCount++;
                             consecutiveNetworkFailures++;
                             // Si fallan 8 descargas seguidas sin ningún acierto, la PC probablemente se apagó
-                            if (yieldMs > 0 && consecutiveNetworkFailures >= 8) {
+                            if (consecutiveNetworkFailures >= 8) {
                                 abortedOffline = true;
                             }
                         }

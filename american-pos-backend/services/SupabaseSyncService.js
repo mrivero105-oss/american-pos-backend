@@ -7,12 +7,14 @@ const net = require('net');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const SyncOutbox = require('../database/models/SyncOutbox');
 const { sequelize } = require('../database/connection');
-const { runWithTenantContext } = require('../database/tenantContext');
-const { readJson, getUserSettings, normalizeCompanyId } = require('../utils/helpers');
+const { runWithTenantContext, getCurrentTenantContext } = require('../database/tenantContext');
+const { readJson, readJsonAsync, getUserSettings, normalizeCompanyId } = require('../utils/helpers');
 
 const OWNER_LOCK_ROW_ID = 'owner_lock';
 const OWNER_LOCK_MARKER = 'OWNER_LOCK_V1';
 const OWNERSHIP_CACHE_TTL_MS = 10 * 60 * 1000;
+const OWNERSHIP_NEGATIVE_CACHE_TTL_MS = 60 * 1000;
+const CREDENTIALS_CACHE_TTL_MS = 60 * 1000;
 
 const REQUIRED_CLOUD_TABLES = [
     'cloud_configuracion',
@@ -95,11 +97,16 @@ class SupabaseSyncService {
         this.anonKey = '';
         this.branchId = process.env.POS_BRANCH_ID || 'principal';
         this.isSyncing = false;
+        this._isConfigSyncing = false;
         this.timer = null;
         this._verifiedOwnershipCache = null;
+        this._ownershipNegativeCache = null;
         this._ownershipConflict = null;
         this._ephemeralOwnerFingerprint = '';
-        this.refreshCredentials();
+        this._lastCredentialsRefreshAt = 0;
+        this._batchConsecutiveNetErrors = 0;
+        this._processBatchNextRetryAt = 0;
+        this.refreshCredentials({ forceReload: true });
     }
 
     getLocalOwnerFingerprint() {
@@ -178,6 +185,8 @@ class SupabaseSyncService {
                 { headers, timeout: 8000, validateStatus: () => true }
             );
             if (res.status === 404 || res.data?.code === 'PGRST205' || res.data?.code === '42P01') {
+                this._verifiedOwnershipCache = { key: `${targetUrl}|${localFp}`, verifiedAt: Date.now(), status: 'table_missing' };
+                this._ownershipNegativeCache = null;
                 return { ok: true, conflict: false, status: 'table_missing', localFingerprintPrefix: localFp.slice(0, 8) };
             }
             if (res.status < 200 || res.status >= 300) {
@@ -293,12 +302,21 @@ class SupabaseSyncService {
         if (!this.supabaseUrl || !this.serviceKey) return false;
         const localFp = this.getLocalOwnerFingerprint();
         const cacheKey = `${this.supabaseUrl}|${localFp}`;
+        const now = Date.now();
         if (
             this._verifiedOwnershipCache &&
             this._verifiedOwnershipCache.key === cacheKey &&
-            (Date.now() - this._verifiedOwnershipCache.verifiedAt) < OWNERSHIP_CACHE_TTL_MS
+            (now - this._verifiedOwnershipCache.verifiedAt) < OWNERSHIP_CACHE_TTL_MS
         ) {
             return true;
+        }
+        // Caché negativa de 60s para evitar ráfagas de 3 GET/15s cuando Supabase está caído o en conflicto
+        if (
+            this._ownershipNegativeCache &&
+            this._ownershipNegativeCache.key === cacheKey &&
+            (now - this._ownershipNegativeCache.failedAt) < OWNERSHIP_NEGATIVE_CACHE_TTL_MS
+        ) {
+            return false;
         }
 
         const check = await this.verifyProjectOwnership({
@@ -308,10 +326,16 @@ class SupabaseSyncService {
             forceClaim: false
         });
         if (check.conflict) {
+            this._ownershipNegativeCache = { key: cacheKey, failedAt: Date.now(), conflict: true };
             console.error(`[SUPABASE OWNERSHIP LOCK] 🛑 Sincronización bloqueada: ${check.message}`);
             return false;
         }
-        return Boolean(check.ok);
+        if (!check.ok) {
+            this._ownershipNegativeCache = { key: cacheKey, failedAt: Date.now(), conflict: false };
+            return false;
+        }
+        this._ownershipNegativeCache = null;
+        return true;
     }
 
     refreshCredentials(options = {}) {
@@ -324,11 +348,20 @@ class SupabaseSyncService {
             return;
         }
 
+        const now = Date.now();
+        if (!forceReload && this._lastCredentialsRefreshAt > 0 && (now - this._lastCredentialsRefreshAt) < CREDENTIALS_CACHE_TTL_MS) {
+            return;
+        }
+
         if (forceReload) {
             this.supabaseUrl = '';
             this.serviceKey = '';
             this.anonKey = '';
             this.branchId = 'principal';
+            this._verifiedOwnershipCache = null;
+            this._ownershipNegativeCache = null;
+            this._processBatchNextRetryAt = 0;
+            this._batchConsecutiveNetErrors = 0;
         }
 
         try {
@@ -397,6 +430,7 @@ class SupabaseSyncService {
         this.serviceKey = String(this.serviceKey || '').trim();
         this.anonKey = String(this.anonKey || '').trim();
         this.branchId = String(this.branchId || 'principal').trim() || 'principal';
+        this._lastCredentialsRefreshAt = Date.now();
     }
 
     getPublicClientConfig() {
@@ -651,11 +685,21 @@ class SupabaseSyncService {
      */
     async queueEvent(entityName, entityId, operation, payload, transaction = null) {
         try {
+            const tenantCtx = typeof getCurrentTenantContext === 'function' ? getCurrentTenantContext() : null;
+            const resolvedCompanyId = String(
+                payload?.company_id ||
+                payload?.companyId ||
+                tenantCtx?.companyId ||
+                process.env.DEFAULT_COMPANY_ID ||
+                '2'
+            ).slice(0, 64);
+
             const recordPayload = {
                 entity_name: entityName,
                 entity_id: String(entityId),
                 operation: operation || 'INSERT',
                 payload: payload,
+                company_id: resolvedCompanyId,
                 status: 'PENDING'
             };
 
@@ -705,9 +749,10 @@ class SupabaseSyncService {
     }
 
     /**
-     * Procesa un lote de registros pendientes y los envía a Supabase
+     * Procesa lotes de registros pendientes (drenado acotado de hasta maxBatchesPerTick × limit)
+     * con rescate seguro por locked_at y cortocircuito ante caída de red.
      */
-    async processBatch(limit = 50) {
+    async processBatch(limit = 100, { maxBatchesPerTick = 5 } = {}) {
         if (!this._isIsolatedEnv()) {
             this.refreshCredentials();
         }
@@ -716,6 +761,9 @@ class SupabaseSyncService {
         }
         if (!this.serviceKey || !this.supabaseUrl) {
             return { success: false, message: 'Faltan credenciales de Supabase en el .env' };
+        }
+        if (this._processBatchNextRetryAt && Date.now() < this._processBatchNextRetryAt) {
+            return { success: false, skipped: true, message: 'Esperando backoff de red Supabase' };
         }
 
         if (this.isSyncing) return { success: false, message: 'Sincronización en curso' };
@@ -730,207 +778,304 @@ class SupabaseSyncService {
         }
         this.isSyncing = true;
 
+        const NETWORK_ERR_CODES = new Set(['ECONNABORTED', 'ETIMEDOUT', 'ENOTFOUND', 'ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ERR_NETWORK']);
+        const isTransientNetworkErr = (err) => {
+            if (!err) return false;
+            const status = Number(err?.response?.status || 0);
+            if (err.code && NETWORK_ERR_CODES.has(String(err.code))) return true;
+            if (err.isAxiosError && !err.response) return true;
+            return status === 408 || status === 429 || status >= 500;
+        };
+
         return await runWithTenantContext({ companyId: '', userId: 'system-supabase-sync', isSuperAdmin: true }, async () => {
-            let pending = [];
-            const t = await sequelize.transaction();
-        try {
-            // PostgreSQL 16: Selección atómica no bloqueante con SKIP LOCKED
-            // Incluye rescate de registros que quedaron en PROCESSING por más de 5 minutos (p.ej. corte eléctrico)
-            const [rows] = await sequelize.query(`
-                SELECT id, entity_name, entity_id, operation, payload, retry_count, created_at
-                FROM sync_outbox
-                WHERE status = 'PENDING'
-                   OR (status = 'PROCESSING' AND created_at < NOW() - INTERVAL '5 minutes')
-                ORDER BY created_at ASC, ctid ASC
-                LIMIT :limit
-                FOR UPDATE SKIP LOCKED;
-            `, {
-                replacements: { limit },
-                transaction: t
-            });
+            let totalProcessed = 0;
+            let hitTransientNetworkError = false;
+            const maxLoops = Math.max(1, Math.min(10, Number(maxBatchesPerTick) || 1));
 
-            if (!rows || rows.length === 0) {
-                await t.commit();
-                this.isSyncing = false;
-                return { success: true, count: 0 };
-            }
+            try {
+                for (let loopIdx = 0; loopIdx < maxLoops; loopIdx++) {
+                    let pending = [];
+                    const t = await sequelize.transaction();
+                    try {
+                        // PostgreSQL 16: Selección atómica no bloqueante con SKIP LOCKED
+                        // Rescate seguro basado en locked_at (y fallback a created_at en filas legadas sin locked_at)
+                        const [rows] = await sequelize.query(`
+                            SELECT id, entity_name, entity_id, operation, payload, retry_count, created_at
+                            FROM sync_outbox
+                            WHERE status = 'PENDING'
+                               OR (status = 'PROCESSING' AND COALESCE(locked_at, created_at) < NOW() - INTERVAL '5 minutes')
+                            ORDER BY created_at ASC, ctid ASC
+                            LIMIT :limit
+                            FOR UPDATE SKIP LOCKED;
+                        `, {
+                            replacements: { limit },
+                            transaction: t
+                        });
 
-            const processingIds = rows.map(r => r.id);
-            await sequelize.query(`
-                UPDATE sync_outbox
-                SET status = 'PROCESSING'
-                WHERE id IN (:processingIds);
-            `, {
-                replacements: { processingIds },
-                transaction: t
-            });
-
-            await t.commit();
-            pending = rows;
-        } catch (lockErr) {
-            await t.rollback().catch(() => {});
-            this.isSyncing = false;
-            console.error('[SYNC LOCK ERROR]:', lockErr.message);
-            return { success: false, error: lockErr.message };
-        }
-
-        try {
-            // Agrupar por tabla de destino; enviar a FAILED/cuarentena entidades desconocidas para evitar bucles en PROCESSING
-            const grouped = {};
-            const unknownEntityIds = [];
-            for (const item of pending) {
-                const table = this._getCloudTable(item.entity_name);
-                if (!table) {
-                    unknownEntityIds.push(item.id);
-                    continue;
-                }
-                if (!grouped[table]) grouped[table] = [];
-                grouped[table].push(item);
-            }
-
-            if (unknownEntityIds.length > 0) {
-                await sequelize.query(`
-                    UPDATE sync_outbox
-                    SET status = 'FAILED', last_error = 'Entidad sin mapeo de tabla en nube', updated_at = NOW()
-                    WHERE id IN (:unknownIds);
-                `, { replacements: { unknownIds: unknownEntityIds } }).catch(() => {});
-            }
-
-            for (const [table, items] of Object.entries(grouped)) {
-                // Consolidar múltiples mutaciones de una misma fila en el lote para evitar error PostgreSQL 21000
-                // ("ON CONFLICT DO UPDATE command cannot affect row a second time")
-                const dedupByEntity = new Map();
-                const orderedWithoutId = [];
-                for (const i of items) {
-                    const data = { ...i.payload };
-                    if (!data.sucursal_id) data.sucursal_id = this.branchId;
-                    const entityKey = data.id !== undefined && data.id !== null
-                        ? String(data.id)
-                        : (i.entity_id !== undefined && i.entity_id !== null ? String(i.entity_id) : null);
-                    if (entityKey) {
-                        dedupByEntity.set(entityKey, { outboxItem: i, payload: data });
-                    } else {
-                        orderedWithoutId.push({ outboxItem: i, payload: data });
-                    }
-                }
-                const uniqueEntries = [...dedupByEntity.values(), ...orderedWithoutId];
-                const payloads = uniqueEntries.map(e => e.payload);
-
-                try {
-                    // PostgREST UPSERT directo en Supabase usando headers
-                    await axios.post(
-                        `${this.supabaseUrl}/rest/v1/${table}`,
-                        payloads,
-                        {
-                            headers: {
-                                'apikey': this.serviceKey,
-                                'Authorization': `Bearer ${this.serviceKey}`,
-                                'Content-Type': 'application/json',
-                                'Prefer': 'resolution=merge-duplicates'
-                            },
-                            timeout: 15000
+                        if (!rows || rows.length === 0) {
+                            await t.commit();
+                            break;
                         }
-                    );
 
-                    // Marcar todos los registros originales del lote (incluidos los consolidados) como sincronizados
-                    const syncedIds = items.map(i => i.id);
-                    await sequelize.query(`
-                        UPDATE sync_outbox
-                        SET status = 'SYNCED',
-                            synced_at = NOW(),
-                            last_error = NULL
-                        WHERE id IN (:syncedIds);
-                    `, {
-                        replacements: { syncedIds }
-                    });
+                        const processingIds = rows.map(r => r.id);
+                        await sequelize.query(`
+                            UPDATE sync_outbox
+                            SET status = 'PROCESSING',
+                                locked_at = NOW()
+                            WHERE id IN (:processingIds);
+                        `, {
+                            replacements: { processingIds },
+                            transaction: t
+                        });
 
-                } catch (tableError) {
-                    console.error(`[SYNC ERROR TABLE ${table}]:`, tableError.response?.data || tableError.message);
-                    // Fallback fila por fila usando payloads consolidados (y marcando todos los outbox items del grupo)
-                    const outboxIdsByEntity = new Map();
-                    for (const i of items) {
-                        const k = String(i.payload?.id ?? i.entity_id ?? i.id);
-                        if (!outboxIdsByEntity.has(k)) outboxIdsByEntity.set(k, []);
-                        outboxIdsByEntity.get(k).push(i);
+                        await t.commit();
+                        pending = rows;
+                    } catch (lockErr) {
+                        await t.rollback().catch(() => {});
+                        console.error('[SYNC LOCK ERROR]:', lockErr.message);
+                        return { success: false, count: totalProcessed, error: lockErr.message };
                     }
-                    for (const entry of uniqueEntries) {
-                        const fItem = entry.outboxItem;
-                        const singlePayload = entry.payload;
-                        const groupKey = String(fItem.payload?.id ?? fItem.entity_id ?? fItem.id);
-                        const matchingItems = outboxIdsByEntity.get(groupKey) || [fItem];
-                        try {
-                            try {
-                                await axios.post(
-                                    `${this.supabaseUrl}/rest/v1/${table}`,
-                                    [singlePayload],
-                                    {
-                                        headers: {
-                                            'apikey': this.serviceKey,
-                                            'Authorization': `Bearer ${this.serviceKey}`,
-                                            'Content-Type': 'application/json',
-                                            'Prefer': 'resolution=merge-duplicates'
-                                        },
-                                        timeout: 10000
-                                    }
-                                );
-                            } catch (firstSingleErr) {
-                                const errCode = firstSingleErr?.response?.data?.code || '';
-                                if (table === 'cloud_productos' && errCode === 'PGRST204') {
-                                    this._supportsExtendedCloudProducts = false;
-                                    const baseProductPayload = this._buildProductCloudPayload(singlePayload, false);
-                                    await axios.post(
-                                        `${this.supabaseUrl}/rest/v1/${table}`,
-                                        [baseProductPayload],
-                                        {
-                                            headers: {
-                                                'apikey': this.serviceKey,
-                                                'Authorization': `Bearer ${this.serviceKey}`,
-                                                'Content-Type': 'application/json',
-                                                'Prefer': 'resolution=merge-duplicates'
-                                            },
-                                            timeout: 10000
-                                        }
-                                    );
-                                } else {
-                                    throw firstSingleErr;
-                                }
+
+                    // Agrupar por tabla de destino; enviar a FAILED/cuarentena entidades desconocidas
+                    const grouped = {};
+                    const unknownEntityIds = [];
+                    for (const item of pending) {
+                        const table = this._getCloudTable(item.entity_name);
+                        if (!table) {
+                            unknownEntityIds.push(item.id);
+                            continue;
+                        }
+                        if (!grouped[table]) grouped[table] = [];
+                        grouped[table].push(item);
+                    }
+
+                    if (unknownEntityIds.length > 0) {
+                        await sequelize.query(`
+                            UPDATE sync_outbox
+                            SET status = 'FAILED',
+                                last_error = 'Entidad sin mapeo de tabla en nube',
+                                locked_at = NULL
+                            WHERE id IN (:unknownIds);
+                        `, { replacements: { unknownIds: unknownEntityIds } }).catch(() => {});
+                    }
+
+                    for (const [table, items] of Object.entries(grouped)) {
+                        const dedupByEntity = new Map();
+                        const orderedWithoutId = [];
+                        for (const i of items) {
+                            const data = { ...i.payload };
+                            if (!data.sucursal_id) data.sucursal_id = this.branchId;
+                            if (typeof data.imagen_url === 'string' && data.imagen_url.startsWith('data:image/')) {
+                                data.imagen_url = '';
                             }
-                            for (const m of matchingItems) {
+                            const entityKey = data.id !== undefined && data.id !== null
+                                ? String(data.id)
+                                : (i.entity_id !== undefined && i.entity_id !== null ? String(i.entity_id) : null);
+                            if (entityKey) {
+                                dedupByEntity.set(entityKey, { outboxItem: i, payload: data });
+                            } else {
+                                orderedWithoutId.push({ outboxItem: i, payload: data });
+                            }
+                        }
+                        const uniqueEntries = [...dedupByEntity.values(), ...orderedWithoutId];
+                        const payloads = uniqueEntries.map(e => e.payload);
+                        const batchIds = items.map(i => i.id);
+
+                        try {
+                            await axios.post(
+                                `${this.supabaseUrl}/rest/v1/${table}`,
+                                payloads,
+                                {
+                                    headers: {
+                                        'apikey': this.serviceKey,
+                                        'Authorization': `Bearer ${this.serviceKey}`,
+                                        'Content-Type': 'application/json',
+                                        'Prefer': 'resolution=merge-duplicates'
+                                    },
+                                    timeout: 15000
+                                }
+                            );
+
+                            await sequelize.query(`
+                                UPDATE sync_outbox
+                                SET status = 'SYNCED',
+                                    synced_at = NOW(),
+                                    locked_at = NULL,
+                                    last_error = NULL
+                                WHERE id IN (:syncedIds);
+                            `, {
+                                replacements: { syncedIds: batchIds }
+                            });
+                            this._batchConsecutiveNetErrors = 0;
+                            this._processBatchNextRetryAt = 0;
+                        } catch (tableError) {
+                            console.error(`[SYNC ERROR TABLE ${table}]:`, tableError.response?.data || tableError.message);
+
+                            // Cortocircuito inmediato ante fallo de red / 5xx / 429: nunca bloquear 500s con fallback fila-por-fila
+                            if (isTransientNetworkErr(tableError)) {
+                                hitTransientNetworkError = true;
+                                this._batchConsecutiveNetErrors = Math.min(6, (this._batchConsecutiveNetErrors || 0) + 1);
+                                const backoffMs = Math.min(300000, 15000 * Math.pow(2, this._batchConsecutiveNetErrors - 1));
+                                this._processBatchNextRetryAt = Date.now() + backoffMs;
+                                const errMsg = String(tableError.response?.data?.message || tableError.message || 'Error transitorio de red').slice(0, 1000);
                                 await sequelize.query(`
                                     UPDATE sync_outbox
-                                    SET status = 'SYNCED',
-                                        synced_at = NOW(),
-                                        last_error = NULL
-                                    WHERE id = :itemId;
-                                `, { replacements: { itemId: m.id } });
+                                    SET status = 'PENDING',
+                                        locked_at = NULL,
+                                        last_error = :errMsg
+                                    WHERE id IN (:batchIds);
+                                `, { replacements: { batchIds, errMsg } }).catch(() => {});
+                                break;
                             }
-                        } catch (singleErr) {
-                            const errMsg = String(singleErr.response?.data?.message || singleErr.message || 'Error desconocido').slice(0, 1000);
-                            for (const m of matchingItems) {
-                                const newRetry = Number(m.retry_count || 0) + 1;
-                                const newStatus = newRetry >= 5 ? 'FAILED' : 'PENDING';
+
+                            // Solo para errores 4xx de datos: fallback fila por fila con actualización SQL agrupada
+                            const outboxIdsByEntity = new Map();
+                            for (const i of items) {
+                                const k = String(i.payload?.id ?? i.entity_id ?? i.id);
+                                if (!outboxIdsByEntity.has(k)) outboxIdsByEntity.set(k, []);
+                                outboxIdsByEntity.get(k).push(i);
+                            }
+
+                            const singleSyncedIds = [];
+                            const singleFailedUpdates = [];
+                            let consecutiveSingleNetErrors = 0;
+                            const remainingUnhandledIds = [];
+
+                            for (let eIdx = 0; eIdx < uniqueEntries.length; eIdx++) {
+                                const entry = uniqueEntries[eIdx];
+                                const fItem = entry.outboxItem;
+                                const singlePayload = entry.payload;
+                                const groupKey = String(fItem.payload?.id ?? fItem.entity_id ?? fItem.id);
+                                const matchingItems = outboxIdsByEntity.get(groupKey) || [fItem];
+
+                                if (consecutiveSingleNetErrors >= 2) {
+                                    for (const m of matchingItems) remainingUnhandledIds.push(m.id);
+                                    continue;
+                                }
+
+                                try {
+                                    try {
+                                        await axios.post(
+                                            `${this.supabaseUrl}/rest/v1/${table}`,
+                                            [singlePayload],
+                                            {
+                                                headers: {
+                                                    'apikey': this.serviceKey,
+                                                    'Authorization': `Bearer ${this.serviceKey}`,
+                                                    'Content-Type': 'application/json',
+                                                    'Prefer': 'resolution=merge-duplicates'
+                                                },
+                                                timeout: 8000
+                                            }
+                                        );
+                                    } catch (firstSingleErr) {
+                                        const errCode = firstSingleErr?.response?.data?.code || '';
+                                        if (table === 'cloud_productos' && errCode === 'PGRST204') {
+                                            this._supportsExtendedCloudProducts = false;
+                                            const baseProductPayload = this._buildProductCloudPayload(singlePayload, false);
+                                            await axios.post(
+                                                `${this.supabaseUrl}/rest/v1/${table}`,
+                                                [baseProductPayload],
+                                                {
+                                                    headers: {
+                                                        'apikey': this.serviceKey,
+                                                        'Authorization': `Bearer ${this.serviceKey}`,
+                                                        'Content-Type': 'application/json',
+                                                        'Prefer': 'resolution=merge-duplicates'
+                                                    },
+                                                    timeout: 8000
+                                                }
+                                            );
+                                        } else {
+                                            throw firstSingleErr;
+                                        }
+                                    }
+                                    consecutiveSingleNetErrors = 0;
+                                    for (const m of matchingItems) singleSyncedIds.push(m.id);
+                                } catch (singleErr) {
+                                    if (isTransientNetworkErr(singleErr)) {
+                                        consecutiveSingleNetErrors += 1;
+                                        hitTransientNetworkError = true;
+                                        for (const m of matchingItems) remainingUnhandledIds.push(m.id);
+                                        continue;
+                                    }
+                                    const errMsg = String(singleErr.response?.data?.message || singleErr.message || 'Error desconocido').slice(0, 1000);
+                                    for (const m of matchingItems) {
+                                        const newRetry = Number(m.retry_count || 0) + 1;
+                                        singleFailedUpdates.push({
+                                            id: m.id,
+                                            newStatus: newRetry >= 5 ? 'FAILED' : 'PENDING',
+                                            newRetry,
+                                            errMsg
+                                        });
+                                    }
+                                }
+                            }
+
+                            if (singleSyncedIds.length > 0) {
+                                if (singleSyncedIds.length <= 5) {
+                                    for (const itemId of singleSyncedIds) {
+                                        await sequelize.query(`
+                                            UPDATE sync_outbox
+                                            SET status = 'SYNCED',
+                                                synced_at = NOW(),
+                                                locked_at = NULL,
+                                                last_error = NULL
+                                            WHERE id = :itemId;
+                                        `, { replacements: { itemId } }).catch(() => {});
+                                    }
+                                } else {
+                                    await sequelize.query(`
+                                        UPDATE sync_outbox
+                                        SET status = 'SYNCED',
+                                            synced_at = NOW(),
+                                            locked_at = NULL,
+                                            last_error = NULL
+                                        WHERE id IN (:syncedIds);
+                                    `, { replacements: { syncedIds: singleSyncedIds } }).catch(() => {});
+                                }
+                            }
+                            if (remainingUnhandledIds.length > 0) {
+                                await sequelize.query(`
+                                    UPDATE sync_outbox
+                                    SET status = 'PENDING',
+                                        locked_at = NULL
+                                    WHERE id IN (:requeueIds);
+                                `, { replacements: { requeueIds: remainingUnhandledIds } }).catch(() => {});
+                            }
+                            for (const failItem of singleFailedUpdates) {
                                 await sequelize.query(`
                                     UPDATE sync_outbox
                                     SET status = :newStatus,
                                         retry_count = :newRetry,
+                                        locked_at = NULL,
                                         last_error = :errMsg
                                     WHERE id = :itemId;
                                 `, {
-                                    replacements: { newStatus, newRetry, errMsg, itemId: m.id }
-                                });
+                                    replacements: {
+                                        newStatus: failItem.newStatus,
+                                        newRetry: failItem.newRetry,
+                                        errMsg: failItem.errMsg,
+                                        itemId: failItem.id
+                                    }
+                                }).catch(() => {});
                             }
                         }
                     }
-                }
-            }
 
-            this.isSyncing = false;
-            return { success: true, count: pending.length };
-        } catch (error) {
-            this.isSyncing = false;
-            console.error('[SYNC WORKER ERROR]:', error.message);
-            return { success: false, error: error.message };
-        }
+                    totalProcessed += pending.length;
+                    if (hitTransientNetworkError || pending.length < limit) {
+                        break;
+                    }
+                }
+
+                this.isSyncing = false;
+                return { success: !hitTransientNetworkError, count: totalProcessed };
+            } catch (error) {
+                this.isSyncing = false;
+                console.error('[SYNC WORKER ERROR]:', error.message);
+                return { success: false, count: totalProcessed, error: error.message };
+            }
         });
     }
 
@@ -946,6 +1091,7 @@ class SupabaseSyncService {
             return;
         }
         if (!this.serviceKey || !this.supabaseUrl) return;
+        if (this._isConfigSyncing) return;
         const now = Date.now();
         if (!force && this._configNextRetryAt && now < this._configNextRetryAt) {
             return;
@@ -954,9 +1100,10 @@ class SupabaseSyncService {
         if (!ownershipOk) {
             return;
         }
+        this._isConfigSyncing = true;
         try {
             const paths = require('../config/paths');
-            const settings = readJson(paths.SETTINGS_FILE) || {};
+            const settings = (await readJsonAsync(paths.SETTINGS_FILE).catch(() => null)) || {};
             const companyKey = normalizeCompanyId(process.env.COMPANY_ID || '2');
             const comp = getUserSettings(settings, companyKey) || {};
             const rate = Number(comp.exchangeRate) > 0 ? Number(comp.exchangeRate) : 1.0;
@@ -1037,6 +1184,8 @@ class SupabaseSyncService {
             const backoffMs = Math.min(300000, 30000 * (2 ** Math.min(this._configFailureCount - 1, 3)));
             this._configNextRetryAt = Date.now() + backoffMs;
             console.warn(`[SUPABASE CONFIG SYNC] Error sincronizando config (reintento en ${Math.round(backoffMs / 1000)}s): ${err.message}`);
+        } finally {
+            this._isConfigSyncing = false;
         }
     }
 
@@ -1077,7 +1226,10 @@ class SupabaseSyncService {
             es_fraccionable: isServiceVal ? false : Boolean(product.isFractional || product.es_fraccionable),
             permite_negativo: isServiceVal ? true : Boolean(product.allowNegative || product.permite_negativo),
             unidad_stock: isServiceVal ? 'un' : String(product.stockUnit || product.unidad_stock || 'un'),
-            imagen_url: String(product.imageUri || product.imageUrl || product.imagen_url || ''),
+            imagen_url: (() => {
+                const rawImg = String(product.imageUri || product.imageUrl || product.imagen_url || '');
+                return rawImg.startsWith('data:image/') ? '' : rawImg;
+            })(),
             estado: String(product.status || product.estado || 'active')
         };
     }
@@ -1270,8 +1422,9 @@ class SupabaseSyncService {
         const FULL_SYNC_COOLDOWN_MS = 6 * 60 * 60 * 1000;
         if (!force) {
             try {
-                if (fs.existsSync(metaFile)) {
-                    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+                const rawMeta = await fs.promises.readFile(metaFile, 'utf8').catch(() => null);
+                if (rawMeta) {
+                    const meta = JSON.parse(rawMeta);
                     if (meta?.lastFullSyncAt && (Date.now() - Number(meta.lastFullSyncAt)) < FULL_SYNC_COOLDOWN_MS) {
                         return { success: true, skipped: true, reason: 'cooldown', lastFullSyncAt: meta.lastFullSyncAt };
                     }
@@ -1304,60 +1457,91 @@ class SupabaseSyncService {
                 summary.warnings.push(`config: ${e.message}`);
             }
 
-            // 1. Productos completos (activos e inactivos relevantes)
+            // 1. Productos completos paginados (evita cargar 20k productos ni columnas pesadas como embedding en RAM)
             try {
-                const allProducts = await Product.findAll({
-                    where: { ...companyCond, status: 'active' },
-                    raw: true
-                });
-                const prodPayloads = (allProducts || []).map((p) => this._buildProductCloudPayload(p, true));
-                const prodRes = await this._upsertChunks('cloud_productos', prodPayloads, {
-                    fallbackMapper: (row) => this._buildProductCloudPayload(row, false),
-                    chunkSize: 200
-                });
-                if (prodRes.usedFallbackSchema) {
-                    this._supportsExtendedCloudProducts = false;
+                const SNAPSHOT_PAGE = 500;
+                const prodAttributes = [
+                    'id', 'companyId', 'barcode', 'name', 'category', 'price', 'priceBs', 'stockQuantity', 'stock',
+                    'minStock', 'unitsPerBulk', 'bulkPrice', 'bulkPriceBs', 'unitsPerMidBulk', 'midBulkPrice', 'midBulkPriceBs',
+                    'taxStatus', 'isSoldByWeight', 'isFractional', 'allowNegative', 'stockUnit', 'imageUri', 'status'
+                ];
+                let prodOffset = 0;
+                let prodSyncedTotal = 0;
+                while (true) {
+                    const pageRows = await Product.findAll({
+                        where: { ...companyCond, status: 'active' },
+                        attributes: prodAttributes,
+                        order: [['id', 'ASC']],
+                        limit: SNAPSHOT_PAGE,
+                        offset: prodOffset,
+                        raw: true
+                    });
+                    if (!pageRows || pageRows.length === 0) break;
+                    const prodPayloads = pageRows.map((p) => this._buildProductCloudPayload(p, true));
+                    const prodRes = await this._upsertChunks('cloud_productos', prodPayloads, {
+                        fallbackMapper: (row) => this._buildProductCloudPayload(row, false),
+                        chunkSize: 200
+                    });
+                    if (prodRes.usedFallbackSchema) {
+                        this._supportsExtendedCloudProducts = false;
+                    }
+                    prodSyncedTotal += prodRes.synced;
+                    if (pageRows.length < SNAPSHOT_PAGE) break;
+                    prodOffset += SNAPSHOT_PAGE;
                 }
-                summary.products = prodRes.synced;
+                summary.products = prodSyncedTotal;
             } catch (e) {
                 summary.warnings.push(`products: ${e?.response?.data?.message || e.message}`);
             }
 
-            // 2. Clientes activos
+            // 2. Clientes activos paginados con proyección explícita
             try {
-                const allCustomers = await Customer.findAll({
-                    where: { ...companyCond },
-                    raw: true
-                });
-                const custPayloads = (allCustomers || []).map((c) => ({
-                    id: String(c.id),
-                    company_id: String(c.companyId || companyKey || '2'),
-                    sucursal_id: this.branchId || 'principal',
-                    nombre: String(c.name || ''),
-                    identificacion: String(c.idDocument || '').substring(0, 50),
-                    telefono: String(c.phone || '').substring(0, 50),
-                    direccion: String(c.address || ''),
-                    limite_credito: Number(Number(c.creditLimit || 0).toFixed(2)),
-                    saldo_pendiente: Number(Number(c.creditBalance || 0).toFixed(2)),
-                    actualizado_el: new Date().toISOString()
-                }));
-                const custRes = await this._upsertChunks('cloud_clientes', custPayloads, {
-                    fallbackMapper: (row) => {
-                        const { sucursal_id: _s, company_id: _c, ...base } = row;
-                        return base;
-                    },
-                    chunkSize: 200
-                });
-                summary.customers = custRes.synced;
+                const SNAPSHOT_PAGE = 500;
+                let custOffset = 0;
+                let custSyncedTotal = 0;
+                while (true) {
+                    const pageCustomers = await Customer.findAll({
+                        where: { ...companyCond, isActive: { [Op.ne]: false } },
+                        attributes: ['id', 'companyId', 'name', 'idDocument', 'phone', 'address', 'creditLimit', 'creditBalance'],
+                        order: [['id', 'ASC']],
+                        limit: SNAPSHOT_PAGE,
+                        offset: custOffset,
+                        raw: true
+                    });
+                    if (!pageCustomers || pageCustomers.length === 0) break;
+                    const custPayloads = pageCustomers.map((c) => ({
+                        id: String(c.id),
+                        company_id: String(c.companyId || companyKey || '2'),
+                        sucursal_id: this.branchId || 'principal',
+                        nombre: String(c.name || ''),
+                        identificacion: String(c.idDocument || '').substring(0, 50),
+                        telefono: String(c.phone || '').substring(0, 50),
+                        direccion: String(c.address || ''),
+                        limite_credito: Number(Number(c.creditLimit || 0).toFixed(2)),
+                        saldo_pendiente: Number(Number(c.creditBalance || 0).toFixed(2)),
+                        actualizado_el: new Date().toISOString()
+                    }));
+                    const custRes = await this._upsertChunks('cloud_clientes', custPayloads, {
+                        fallbackMapper: (row) => {
+                            const { sucursal_id: _s, company_id: _c, ...base } = row;
+                            return base;
+                        },
+                        chunkSize: 200
+                    });
+                    custSyncedTotal += custRes.synced;
+                    if (pageCustomers.length < SNAPSHOT_PAGE) break;
+                    custOffset += SNAPSHOT_PAGE;
+                }
+                summary.customers = custSyncedTotal;
             } catch (e) {
                 summary.warnings.push(`customers: ${e?.response?.data?.message || e.message}`);
             }
 
-            // 3. Ventas recientes (últimos N días, máx 300)
+            // 3. Ventas recientes (últimos N días, máx 300) con companyId incluido
             try {
                 const cutoffDate = new Date(Date.now() - Math.max(1, includeSalesDays) * 24 * 60 * 60 * 1000);
                 const recentSales = await Sale.findAll({
-                    attributes: ['id', 'date', 'total', 'paymentMethod', 'subtotal', 'tax', 'customerName', 'status', 'exchangeRate', 'createdAt', 'branchId', 'cashierName'],
+                    attributes: ['id', 'companyId', 'date', 'total', 'paymentMethod', 'subtotal', 'tax', 'customerName', 'status', 'exchangeRate', 'createdAt', 'branchId', 'cashierName'],
                     where: {
                         ...companyCond,
                         createdAt: { [Op.gte]: cutoffDate }
@@ -1415,10 +1599,11 @@ class SupabaseSyncService {
                 summary.warnings.push(`sales: ${e?.response?.data?.message || e.message}`);
             }
 
-            // 4. Cierres de caja recientes (últimos 30)
+            // 4. Cierres de caja recientes (últimos 30) con proyección explícita (sin JSONB pesados)
             try {
                 const recentShifts = await CashShift.findAll({
                     where: { ...companyCond },
+                    attributes: ['id', 'companyId', 'userName', 'initialAmount', 'expectedAmount', 'finalAmount', 'difference', 'openedAt', 'closedAt', 'createdAt', 'updatedAt'],
                     order: [['closedAt', 'DESC']],
                     limit: 30,
                     raw: true
@@ -1465,7 +1650,7 @@ class SupabaseSyncService {
             }
 
             try {
-                fs.writeFileSync(metaFile, JSON.stringify({
+                await fs.promises.writeFile(metaFile, JSON.stringify({
                     lastFullSyncAt: Date.now(),
                     summary
                 }, null, 2), 'utf8');

@@ -353,6 +353,8 @@ export function useMobileCatalogAndSync({
   useEffect(() => { activeModuleRef.current = activeModule; }, [activeModule]);
 
   const catalogSignatureRef = useRef('');
+  const inFlightLoadProductsRef = useRef(null);
+  const lastProductsSyncAtRef = useRef(0);
   const loadProductsRetryTimerRef = useRef(null);
   const loadProductsRef = useRef(null);
   const loadSettingsRef = useRef(null);
@@ -622,6 +624,11 @@ export function useMobileCatalogAndSync({
     const isForceFull = forceFull === true;
     const isRetryRun = isRetry === true;
 
+    if (!isForceFull && inFlightLoadProductsRef.current) {
+      return inFlightLoadProductsRef.current;
+    }
+
+    const runTask = (async () => {
     let localCount = 0;
     let localItems = [];
     try {
@@ -761,10 +768,9 @@ export function useMobileCatalogAndSync({
               if (adjustedDelta.length > 0 && typeof primaryDb?.putAll === 'function') {
                 await primaryDb.putAll('products', adjustedDelta);
               }
-              for (const delId of deletedIds) {
-                if (!delId.startsWith('off_prod_')) {
-                  await primaryDb.delete('products', delId);
-                }
+              const toDeleteIds = deletedIds.filter((delId) => !delId.startsWith('off_prod_'));
+              if (toDeleteIds.length > 0) {
+                await Promise.all(toDeleteIds.map((delId) => primaryDb.delete('products', delId)));
               }
             } catch (persistErr) {
               persistedOk = false;
@@ -928,6 +934,18 @@ export function useMobileCatalogAndSync({
           loadProductsRef.current?.(true);
         }, 2200);
       }
+    } finally {
+      lastProductsSyncAtRef.current = Date.now();
+    }
+    })();
+
+    inFlightLoadProductsRef.current = runTask;
+    try {
+      return await runTask;
+    } finally {
+      if (inFlightLoadProductsRef.current === runTask) {
+        inFlightLoadProductsRef.current = null;
+      }
     }
   }, [showToast]);
 
@@ -1042,17 +1060,26 @@ export function useMobileCatalogAndSync({
       if (isLive) setIsOnline(true);
     });
 
+    let remoteCatalogSyncTimer = null;
+    const scheduleRemoteCatalogRefresh = (delayMs = 350) => {
+      if (remoteCatalogSyncTimer) clearTimeout(remoteCatalogSyncTimer);
+      remoteCatalogSyncTimer = setTimeout(() => {
+        remoteCatalogSyncTimer = null;
+        loadProductsRef.current?.();
+      }, delayMs);
+    };
+
     const handleConnect = () => {
       setLanSocketConnected(true);
       setIsOnline(true);
-      loadProductsRef.current?.();
+      scheduleRemoteCatalogRefresh(200);
       loadSettingsRef.current?.();
       syncOfflineSalesQueueRef.current?.();
     };
     const handleDisconnect = () => setLanSocketConnected(false);
     const handleNetworkOnline = () => {
       setIsOnline(true);
-      loadProductsRef.current?.();
+      scheduleRemoteCatalogRefresh(250);
       loadSettingsRef.current?.();
       syncOfflineSalesQueueRef.current?.();
     };
@@ -1060,7 +1087,7 @@ export function useMobileCatalogAndSync({
       setIsOnline(false);
       setLanSocketConnected(false);
     };
-    const handleRemoteInventoryChange = () => loadProductsRef.current?.();
+    const handleRemoteInventoryChange = () => scheduleRemoteCatalogRefresh(350);
     const handleRemoteProductUpdate = (updatedProduct) => {
       if (!updatedProduct) return;
       setProducts((prev) => prev.map((p) => (String(p.id) === String(updatedProduct.id) ? { ...p, ...updatedProduct } : p)));
@@ -1070,19 +1097,24 @@ export function useMobileCatalogAndSync({
       const items = evt.detail || [];
       if (Array.isArray(items) && items.length > 0) {
         const normalizePid = (raw) => String(raw || '').trim().replace(/__bulk$|__mid$|__pres_.*$|__wpres_.*$|__srv_.*$/, '');
-        setProducts((prev) => prev.map((p) => {
-          const pid = String(p.id);
-          const matches = items.filter((it) => normalizePid(it.productId || it.producto_id || it.id) === pid);
-          if (matches.length > 0) {
-            const totalDeduct = matches.reduce((sum, match) => {
-              const mult = Math.max(1, Number(match.factorConversion || match.unitsMultiplier || 1));
-              return sum + (Number(match.quantity || 1) * mult);
-            }, 0);
-            const cur = Number(p.stockQuantity ?? p.stock ?? 0);
-            const next = Math.max(0, cur - totalDeduct);
-            return { ...p, stockQuantity: next, stock: next };
+        const deductByPid = new Map();
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          const pid = normalizePid(it?.productId || it?.producto_id || it?.id);
+          if (!pid) continue;
+          const mult = Math.max(1, Number(it.factorConversion || it.unitsMultiplier || 1));
+          const delta = Number(it.quantity || 1) * mult;
+          if (delta > 0) {
+            deductByPid.set(pid, (deductByPid.get(pid) || 0) + delta);
           }
-          return p;
+        }
+        if (deductByPid.size === 0) return;
+        setProducts((prev) => prev.map((p) => {
+          const totalDeduct = deductByPid.get(String(p.id));
+          if (!totalDeduct) return p;
+          const cur = Number(p.stockQuantity ?? p.stock ?? 0);
+          const next = Math.max(0, cur - totalDeduct);
+          return { ...p, stockQuantity: next, stock: next };
         }));
       }
     };
@@ -1096,17 +1128,18 @@ export function useMobileCatalogAndSync({
         }));
         return;
       }
-      loadProductsRef.current?.();
+      scheduleRemoteCatalogRefresh(200);
       loadSettingsRef.current?.();
       syncOfflineSalesQueueRef.current?.();
-      syncManager.executeBatchSync();
     };
     const handleSyncQueueUpdated = () => countPendingOfflineSales();
     const handleLanSyncTrigger = () => syncOfflineSalesQueueRef.current?.();
     const handleSettingsChanged = (payload) => {
+      let appliedRateFromPayload = false;
       if (payload?.rate) {
         const newRate = parseFloat(payload.rate);
         if (!isNaN(newRate) && newRate > 0) {
+          appliedRateFromPayload = true;
           setExchangeRate(newRate);
           try { localStorage.setItem('pos_cached_exchange_rate', String(newRate)); } catch { /* noop */ }
           showToast(`💱 Tasa oficial actualizada en tiempo real: Bs. ${newRate.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -1124,14 +1157,23 @@ export function useMobileCatalogAndSync({
           return next;
         });
       }
-      loadSettingsRef.current?.();
+      // Evitar 2 GET HTTP redundantes cuando el payload del socket ya entregó la tasa actualizada
+      if (!appliedRateFromPayload || payload?.type === 'business') {
+        loadSettingsRef.current?.();
+      }
     };
     const handleRemoteCustomersChanged = () => loadCustomersRef.current?.();
     const handleRemotePromotionsChanged = () => loadPromotionsRef.current?.();
     const handleRemoteSaleCompleted = () => {
-      loadProductsRef.current?.();
+      scheduleRemoteCatalogRefresh(350);
       if (activeModuleRef.current === 'sales' || activeModuleRef.current === 'cash') {
         loadSalesHistoryRef.current?.();
+      }
+    };
+    const handleForegroundResumeSync = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - (lastProductsSyncAtRef.current || 0) >= 15000) {
+        scheduleRemoteCatalogRefresh(300);
       }
     };
     const handleRemoteHeldSaleClaimed = (claimPayload) => {
@@ -1199,6 +1241,7 @@ export function useMobileCatalogAndSync({
     window.addEventListener('offline-sales-synced', handleSyncQueueUpdated);
     window.addEventListener('sync-queue-updated', handleSyncQueueUpdated);
     window.addEventListener('pos-data-synced', handlePosDataSynced);
+    document.addEventListener('visibilitychange', handleForegroundResumeSync);
 
     const primarySocket = socketContext?.socket || lanSyncService.socket || null;
     if (primarySocket) {
@@ -1286,6 +1329,8 @@ export function useMobileCatalogAndSync({
       window.removeEventListener('offline-sales-synced', handleSyncQueueUpdated);
       window.removeEventListener('sync-queue-updated', handleSyncQueueUpdated);
       window.removeEventListener('pos-data-synced', handlePosDataSynced);
+      document.removeEventListener('visibilitychange', handleForegroundResumeSync);
+      if (remoteCatalogSyncTimer) clearTimeout(remoteCatalogSyncTimer);
       clearTimeout(secondaryInitTimer);
       if (loadProductsRetryTimerRef.current) clearTimeout(loadProductsRetryTimerRef.current);
     };

@@ -40,6 +40,14 @@ const SyncOutbox = sequelize.define('SyncOutbox', {
         type: DataTypes.DATE,
         allowNull: false
     },
+    locked_at: {
+        type: DataTypes.DATE,
+        allowNull: true
+    },
+    company_id: {
+        type: DataTypes.STRING(64),
+        allowNull: true
+    },
     synced_at: {
         type: DataTypes.DATE,
         allowNull: true

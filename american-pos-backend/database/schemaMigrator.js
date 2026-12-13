@@ -6,7 +6,7 @@
  * estadísticas extendidas e índices B-Tree/GIN.
  */
 
-const TARGET_SCHEMA_VERSION = 240418;
+const TARGET_SCHEMA_VERSION = 240501;
 const POST_CONNECT_SCHEMA_MARKER = `post_connect:${TARGET_SCHEMA_VERSION}`;
 
 // Conservado por compatibilidad de exportación; el esquema en PostgreSQL se gestiona vía runPostConnectMigrations
@@ -511,7 +511,9 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             EXECUTE FUNCTION audit_product_stock_integrity();
         `);
 
-        // Función ligera FOR EACH STATEMENT para emitir notificaciones nativas LISTEN/NOTIFY (< 120 bytes)
+        // Función ligera FOR EACH STATEMENT para emitir notificaciones nativas LISTEN/NOTIFY (< 120 bytes).
+        // Sin clock_timestamp() para que PostgreSQL 16 deduplice automáticamente múltiples sentencias
+        // idénticas dentro de la misma transacción antes del COMMIT, e incluye companyId para aislamiento multi-tenant.
         await sequelize.query(`
             CREATE OR REPLACE FUNCTION public.notify_isaac_pos_change()
             RETURNS TRIGGER AS $$
@@ -521,8 +523,8 @@ async function runPostConnectMigrations(sequelize, options = {}) {
                     json_build_object(
                         'table', TG_TABLE_NAME,
                         'op', TG_OP,
-                        'pid', pg_backend_pid(),
-                        'ts', (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint
+                        'companyId', NULLIF(current_setting('app.current_company_id', true), ''),
+                        'pid', pg_backend_pid()
                     )::text
                 );
                 RETURN NULL;
@@ -610,6 +612,9 @@ async function runPostConnectMigrations(sequelize, options = {}) {
                 CREATE INDEX IF NOT EXISTS idx_mobile_telemetry_company_type
                 ON mobile_telemetry_events ("companyId", "eventType", "createdAt" DESC);
             `);
+            // Columnas de control de bloqueo y aislamiento multi-tenant para sync_outbox
+            await sequelize.query(`ALTER TABLE sync_outbox ADD COLUMN IF NOT EXISTS locked_at TIMESTAMPTZ;`).catch(() => {});
+            await sequelize.query(`ALTER TABLE sync_outbox ADD COLUMN IF NOT EXISTS company_id VARCHAR(64);`).catch(() => {});
         } catch (bsErr) {
             console.warn('[Schema] Warning ensuring BusinessSettings / IdempotencyKeys tables:', bsErr.message);
         }
@@ -741,6 +746,7 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             'CREATE INDEX IF NOT EXISTS idx_products_active_trgm ON "Products" USING gin (public.immutable_unaccent(lower(COALESCE("principio_activo", \'\'))) gin_trgm_ops)',
             'CREATE INDEX IF NOT EXISTS idx_products_barcode_trgm ON "Products" USING gin (COALESCE("barcode", \'\') gin_trgm_ops)',
             'CREATE INDEX IF NOT EXISTS idx_products_bulk_barcode_trgm ON "Products" USING gin (COALESCE("bulkBarcode", \'\') gin_trgm_ops)',
+            'CREATE INDEX IF NOT EXISTS idx_products_midbulk_barcode_trgm ON "Products" USING gin (COALESCE("midBulkBarcode", \'\') gin_trgm_ops)',
             'CREATE INDEX IF NOT EXISTS idx_presentations_barcode_trgm ON "product_presentaciones" USING gin (COALESCE("barcode", \'\') gin_trgm_ops)',
             'CREATE INDEX IF NOT EXISTS idx_product_presentaciones_product_id ON "product_presentaciones" ("productId")',
             'CREATE INDEX IF NOT EXISTS idx_variante_productos_producto_id ON "variante_productos" ("producto_id")',
@@ -750,10 +756,23 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             'CREATE INDEX IF NOT EXISTS idx_branchstocks_product ON "BranchStocks"("productId")',
             'CREATE INDEX IF NOT EXISTS idx_branchstocks_company ON "BranchStocks"("companyId")',
             'CREATE INDEX IF NOT EXISTS idx_branchstocks_company_updated ON "BranchStocks" ("companyId", "updatedAt" DESC)',
+            'CREATE INDEX IF NOT EXISTS idx_branchstocks_company_updated_inc ON "BranchStocks" ("companyId", "updatedAt" DESC) INCLUDE ("productId")',
             'CREATE INDEX IF NOT EXISTS idx_branchstocks_product_branch ON "BranchStocks" ("productId", "branchId") INCLUDE ("quantity")',
             'CREATE INDEX IF NOT EXISTS idx_customers_company ON "Customers"("companyId")',
+            'CREATE INDEX IF NOT EXISTS idx_customers_company_updated ON "Customers" ("companyId", "updatedAt" DESC)',
+            'CREATE INDEX IF NOT EXISTS idx_customers_company_active ON "Customers" ("companyId", "isActive")',
+            'CREATE INDEX IF NOT EXISTS idx_customers_company_doc ON "Customers" ("companyId", "idDocument")',
+            'CREATE INDEX IF NOT EXISTS idx_customers_name_lower_trgm ON "Customers" USING gin (LOWER(COALESCE("name", \'\')) gin_trgm_ops)',
             'CREATE INDEX IF NOT EXISTS idx_customers_company_credit ON "Customers" ("companyId", "creditBalance" DESC) WHERE "creditBalance" > 0',
+            'CREATE INDEX IF NOT EXISTS idx_suppliers_company_updated ON "Suppliers" ("companyId", "updatedAt" DESC)',
             'CREATE INDEX IF NOT EXISTS idx_suppliers_company_credit ON "Suppliers" ("companyId", "creditBalance" DESC) WHERE "creditBalance" > 0',
+            'CREATE INDEX IF NOT EXISTS idx_sales_company_updated ON "Sales" ("companyId", "updatedAt" DESC)',
+            'CREATE INDEX IF NOT EXISTS idx_cashshifts_company_closed ON "CashShifts" ("companyId", "closedAt" DESC)',
+            'CREATE INDEX IF NOT EXISTS idx_cashshifts_company_updated ON "CashShifts" ("companyId", "updatedAt" DESC)',
+            'CREATE INDEX IF NOT EXISTS idx_cashmovements_company_updated ON "CashMovements" ("companyId", "updatedAt" DESC)',
+            'CREATE INDEX IF NOT EXISTS idx_sync_outbox_pending_processing ON sync_outbox (status, created_at ASC) WHERE status IN (\'PENDING\', \'PROCESSING\')',
+            'CREATE INDEX IF NOT EXISTS idx_sync_outbox_synced_cleanup ON sync_outbox (synced_at) WHERE status = \'SYNCED\'',
+            'CREATE INDEX IF NOT EXISTS idx_sync_outbox_company_status ON sync_outbox (company_id, status) WHERE company_id IS NOT NULL',
             'CREATE INDEX IF NOT EXISTS idx_sales_company_status ON "Sales"("companyId", "status")',
             'CREATE INDEX IF NOT EXISTS idx_sales_company_date ON "Sales"("companyId", "date")',
             'CREATE INDEX IF NOT EXISTS idx_sales_company_status_date ON "Sales" ("companyId", "status", "date")',

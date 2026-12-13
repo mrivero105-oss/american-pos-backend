@@ -370,7 +370,7 @@ export async function initFleetTelemetry() {
 
     if (Capacitor.isNativePlatform() && typeof PosNativeHardware?.addListener === 'function') {
         PosNativeHardware.addListener('nativeNetworkChanged', (info) => {
-            if (info?.connected) {
+            if (info?.isConnected ?? info?.connected) {
                 scheduleReconnectFlush();
             }
         }).catch?.(() => {});

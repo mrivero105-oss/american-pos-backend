@@ -736,23 +736,32 @@ export const autoDiscoverServer = async () => {
             }
         }
 
-        // 1. Check if current baseURL is already reachable (and is a true master server when in client mode)
+        // 1. Check if current baseURL is already reachable (timeout rápido en LAN: 1400ms)
         const isCurrentLoopback = currentUrl && (currentUrl.includes('127.0.0.1') || currentUrl.includes('localhost'));
         if (currentUrl && !(currentRole === 'client' && isCurrentLoopback)) {
-            const isHealthy = await checkServerHealth(currentUrl, { requireMasterHost: currentRole === 'client' });
+            const currentProbeTimeout = isRemotePublicUrl(currentUrl) ? 4500 : 1400;
+            const isHealthy = await checkServerHealth(currentUrl, {
+                requireMasterHost: currentRole === 'client',
+                timeoutMs: currentProbeTimeout
+            });
             if (isHealthy) {
                 isDiscovering = false;
                 return currentUrl;
             }
         }
 
-        // 1b. Si la IP LAN principal falló pero hay Funnel configurado, probar Funnel rápido ANTES de un barrido largo si no tenemos subred Wi-Fi
-        if (remoteUrl && remoteUrl !== currentUrl && !netInfo.subnet && !netInfo.isWifi) {
-            const quickRemoteHealthy = await checkServerHealth(remoteUrl, {
+        // 1b. Si hay Tailscale Funnel configurado y la URL actual falló, lanzar la sonda remota en paralelo
+        //     para resolver failover en ~1.5-2.5s en lugar de esperar 16-34s a que terminen todos los lotes LAN muertos.
+        const remoteProbePromise = (remoteUrl && remoteUrl !== currentUrl)
+            ? checkServerHealth(remoteUrl, {
                 requireMasterHost: currentRole === 'client',
                 verifyPairedFingerprint: true,
                 timeoutMs: 4500
-            });
+            }).catch(() => false)
+            : null;
+
+        if (remoteProbePromise && !netInfo.subnet && !netInfo.isWifi) {
+            const quickRemoteHealthy = await remoteProbePromise;
             if (quickRemoteHealthy) {
                 updateApiBaseUrl(remoteUrl, { preserveLanIp: true });
                 window.dispatchEvent(new CustomEvent('server-discovered', { detail: { url: remoteUrl, via: 'remote_funnel_quick' } }));
@@ -768,13 +777,13 @@ export const autoDiscoverServer = async () => {
         // 0. Si estamos en Electron (Desktop), probar primero el descubrimiento UDP broadcast
         if (isDesktop && window.electronAPI && window.electronAPI.discoverLanServer) {
             try {
-                const udpRes = await window.electronAPI.discoverLanServer(1500);
+                const udpRes = await window.electronAPI.discoverLanServer(1200);
                 if (udpRes && udpRes.found && udpRes.server) {
                     const sHost = udpRes.server.host || udpRes.server.ip;
                     const sPort = udpRes.server.port || '3005';
                     if (sHost) {
                         const targetUrl = sHost.startsWith('http') ? `${sHost}:${sPort}` : `http://${sHost}:${sPort}`;
-                        const isHealthy = await checkServerHealth(targetUrl);
+                        const isHealthy = await checkServerHealth(targetUrl, { timeoutMs: 1200 });
                         if (isHealthy) {
                             updateApiBaseUrl(targetUrl);
                             window.dispatchEvent(new CustomEvent('server-discovered', { detail: { url: targetUrl } }));
@@ -788,10 +797,10 @@ export const autoDiscoverServer = async () => {
             }
         }
 
-        // 0b. En Android Nativo (Capacitor), probar descubrimiento UDP 41234 antes de sondear subred HTTP
+        // 0b. En Android Nativo (Capacitor), probar descubrimiento UDP 41234 rápido (1200ms) antes del barrido HTTP
         if (!isDesktop && typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform() && typeof PosNativeHardware?.discoverLanServersUdp === 'function') {
             try {
-                const udpNativeRes = await PosNativeHardware.discoverLanServersUdp({ timeoutMs: 2500 });
+                const udpNativeRes = await PosNativeHardware.discoverLanServersUdp({ timeoutMs: 1200 });
                 const udpServers = Array.isArray(udpNativeRes?.servers) ? udpNativeRes.servers : [];
                 for (const srv of udpServers) {
                     if (!srv?.ip) continue;
@@ -799,7 +808,8 @@ export const autoDiscoverServer = async () => {
                     const targetUrl = `${proto}://${srv.ip}:${srv.port || 3005}`;
                     const isHealthy = await checkServerHealth(targetUrl, {
                         requireMasterHost: currentRole === 'client',
-                        verifyPairedFingerprint: true
+                        verifyPairedFingerprint: true,
+                        timeoutMs: 1200
                     });
                     if (isHealthy) {
                         updateApiBaseUrl(targetUrl, { serverFingerprint: srv.serverFingerprint });
@@ -810,6 +820,20 @@ export const autoDiscoverServer = async () => {
                 }
             } catch (udpNativeErr) {
                 console.warn('[API] Falló discoverLanServersUdp en autoDiscoverServer:', udpNativeErr?.message);
+            }
+        }
+
+        // Si ni currentUrl ni UDP hallaron servidor en LAN y la sonda paralela a Funnel ya respondió OK, conmutar de inmediato
+        if (remoteProbePromise) {
+            const remoteWinner = await Promise.race([
+                remoteProbePromise.then((ok) => (ok ? 'REMOTE_OK' : 'REMOTE_FAIL')),
+                new Promise((resolve) => setTimeout(() => resolve('PENDING'), 150))
+            ]);
+            if (remoteWinner === 'REMOTE_OK') {
+                updateApiBaseUrl(remoteUrl, { preserveLanIp: true });
+                window.dispatchEvent(new CustomEvent('server-discovered', { detail: { url: remoteUrl, via: 'remote_funnel_race' } }));
+                isDiscovering = false;
+                return remoteUrl;
             }
         }
 
@@ -880,15 +904,16 @@ export const autoDiscoverServer = async () => {
 
         const primaryCandidates = Array.from(hostCandidates);
 
-        // Probe primary candidates in parallel batches of 10
-        const batchSize = 10;
+        // Probe primary candidates in parallel batches of 12 with aggressive LAN timeout (750ms)
+        const batchSize = 12;
         for (let i = 0; i < primaryCandidates.length; i += batchSize) {
             const batch = primaryCandidates.slice(i, i + batchSize);
             const promises = batch.flatMap(host => 
                 ports.map(port => 
                     checkServerHealth(`${host}:${port}`, {
                         requireMasterHost: currentRole === 'client',
-                        verifyPairedFingerprint: true
+                        verifyPairedFingerprint: true,
+                        timeoutMs: 750
                     })
                         .then(ok => ok ? `${host}:${port}` : null)
                         .catch(() => null)
@@ -903,15 +928,31 @@ export const autoDiscoverServer = async () => {
                 isDiscovering = false;
                 return found;
             }
+
+            // Si la sonda remota paralela ya tuvo éxito mientras barríamos subred muerta, salir ya sin completar lotes restantes
+            if (remoteProbePromise) {
+                const remoteReady = await Promise.race([
+                    remoteProbePromise.then((ok) => (ok ? 'OK' : 'NO')),
+                    Promise.resolve('WAIT')
+                ]);
+                if (remoteReady === 'OK') {
+                    updateApiBaseUrl(remoteUrl, { preserveLanIp: true });
+                    window.dispatchEvent(new CustomEvent('server-discovered', { detail: { url: remoteUrl, via: 'remote_funnel_parallel' } }));
+                    isDiscovering = false;
+                    return remoteUrl;
+                }
+            }
         }
 
-        // Fallback automático fuera del negocio (4G/5G): probar URL remota HTTPS (Tailscale Funnel)
+        // Fallback automático fuera del negocio (4G/5G): reutilizar promesa paralela si ya se lanzó
         if (remoteUrl && remoteUrl !== currentUrl) {
-            const remoteHealthy = await checkServerHealth(remoteUrl, {
-                requireMasterHost: currentRole === 'client',
-                verifyPairedFingerprint: true,
-                timeoutMs: 6000
-            });
+            const remoteHealthy = remoteProbePromise
+                ? await remoteProbePromise
+                : await checkServerHealth(remoteUrl, {
+                    requireMasterHost: currentRole === 'client',
+                    verifyPairedFingerprint: true,
+                    timeoutMs: 4500
+                });
             if (remoteHealthy) {
                 updateApiBaseUrl(remoteUrl, { preserveLanIp: true });
                 window.dispatchEvent(new CustomEvent('server-discovered', { detail: { url: remoteUrl, via: 'remote_funnel' } }));

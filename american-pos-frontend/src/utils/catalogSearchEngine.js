@@ -21,9 +21,10 @@ export function createCatalogIndex(products) {
     const barcodeMap = new Map();
     const skuMap = new Map();
     const categoryMap = new Map();
+    const byIdMap = new Map();
 
     if (!Array.isArray(products) || products.length === 0) {
-        return { indexedProducts, barcodeMap, skuMap, categoryMap };
+        return { indexedProducts, barcodeMap, skuMap, categoryMap, byIdMap };
     }
 
     for (let i = 0; i < products.length; i++) {
@@ -75,6 +76,9 @@ export function createCatalogIndex(products) {
         };
 
         indexedProducts.push(entry);
+        if (item.id !== undefined && item.id !== null) {
+            byIdMap.set(String(item.id), entry);
+        }
 
         for (let b = 0; b < allBarcodes.length; b++) {
             const bc = allBarcodes[b];
@@ -96,7 +100,26 @@ export function createCatalogIndex(products) {
         }
     }
 
-    return { indexedProducts, barcodeMap, skuMap, categoryMap };
+    return { indexedProducts, barcodeMap, skuMap, categoryMap, byIdMap };
+}
+
+/**
+ * Actualiza O(K) en sitio campos volátiles (stock, precio) de un subconjunto pequeño de productos
+ * sin reconstruir el índice completo de 5.000-10.000 SKUs ni re-normalizar strings.
+ */
+export function patchCatalogIndexItems(index, patches = []) {
+    if (!index || !index.byIdMap || !Array.isArray(patches) || patches.length === 0) return 0;
+    let updated = 0;
+    for (let i = 0; i < patches.length; i++) {
+        const nextItem = patches[i];
+        if (!nextItem || nextItem.id === undefined || nextItem.id === null) continue;
+        const entry = index.byIdMap.get(String(nextItem.id));
+        if (entry) {
+            entry.original = nextItem;
+            updated++;
+        }
+    }
+    return updated;
 }
 
 const isSimilarWord = (a, b) => {

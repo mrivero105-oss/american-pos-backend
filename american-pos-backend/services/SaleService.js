@@ -910,6 +910,11 @@ class SaleService {
         };
 
         try {
+            // Desactivar trigger FOR EACH ROW de AuditLogs dentro de esta TX (SaleService ya registra auditoría + Kardex + contabilidad)
+            if (typeof sequelize.getDialect === 'function' && sequelize.getDialect() === 'postgres' && t && t.connection) {
+                await sequelize.query("SET LOCAL app.bypass_audit_trigger = 'true';", { transaction: t }).catch(() => {});
+            }
+
             // Resolver caja activa de la venta para numeración correlativa independiente por caja física
             const resolvedRegisterId = String((saleData.registerId && saleData.registerId !== '1') ? saleData.registerId : (openShift?.registerId || saleData.registerId || '1')).trim();
             const resolvedRegisterName = String(saleData.registerName || saleData.registerDisplayName || openShift?.registerName || 'Caja Principal').trim();
@@ -1037,6 +1042,7 @@ class SaleService {
             let lockedProductsMap = new Map();
             let activeLotsByProductMap = null;
             let kitProductIdsSet = null;
+            let preloadedBranchStocksByProduct = null;
             if (uniqueCartProductIds.length > 0) {
                 try {
                     const { BillOfMaterials } = require('../database/models');
@@ -1047,6 +1053,14 @@ class SaleService {
                         lock: sequelize.constructor.Transaction.LOCK.UPDATE,
                         transaction: t
                     }));
+                    const allBranchStocks = branchId
+                        ? await runInSavepoint('sp_lock_branch_stocks', () => BranchStock.findAll({
+                            where: { productId: { [Op.in]: uniqueCartProductIds }, companyId },
+                            order: [['productId', 'ASC'], ['branchId', 'ASC']],
+                            lock: sequelize.constructor.Transaction.LOCK.UPDATE,
+                            transaction: t
+                        })).catch(() => null)
+                        : null;
                     const allActiveLots = await runInSavepoint('sp_lock_lots', () => ProductLot.findAll({
                         where: {
                             productId: { [Op.in]: uniqueCartProductIds },
@@ -1074,6 +1088,15 @@ class SaleService {
                     if (Array.isArray(lockedProds)) {
                         lockedProductsMap = new Map(lockedProds.map(p => [String(p.id), p]));
                     }
+                    if (Array.isArray(allBranchStocks)) {
+                        preloadedBranchStocksByProduct = new Map();
+                        for (const bs of allBranchStocks) {
+                            const pidKey = String(bs.productId);
+                            let arr = preloadedBranchStocksByProduct.get(pidKey);
+                            if (!arr) { arr = []; preloadedBranchStocksByProduct.set(pidKey, arr); }
+                            arr.push(bs);
+                        }
+                    }
                     if (Array.isArray(allActiveLots)) {
                         activeLotsByProductMap = new Map();
                         for (const lot of allActiveLots) {
@@ -1088,12 +1111,15 @@ class SaleService {
                     }
                 } catch (_) {
                     lockedProductsMap = new Map();
+                    preloadedBranchStocksByProduct = null;
                     activeLotsByProductMap = null;
                     kitProductIdsSet = null;
                 }
             }
 
             const stockMovementsBatch = [];
+            const saleItemsBatch = [];
+            const pendingKitItems = [];
             const inventoryWarnings = [];
 
             for (const item of sortedItems) {
@@ -1156,21 +1182,39 @@ class SaleService {
                     const unitsToDeduct = precision.multiply(itemQty, unitsMultiplier);
                     const masterStock = Number(product.stockQuantity ?? product.stock ?? 0);
 
-                    // DEDUCCIÓN EN SUCURSAL CON TRACKING DE STOCK (KARDEX)
+                    // DEDUCCIÓN EN SUCURSAL CON TRACKING DE STOCK (KARDEX) — usa pre-carga en lote si existe
                     let branchStock = null;
                     if (branchId) {
                         try {
-                            const existingBranchCount = await BranchStock.count({
-                                where: { productId: pId, companyId },
-                                transaction: t
-                            });
-                            let created;
-                            [branchStock, created] = await BranchStock.findOrCreate({
-                                where: { productId: pId, branchId, companyId },
-                                defaults: { quantity: existingBranchCount === 0 ? masterStock : 0 },
-                                transaction: t,
-                                lock: t.LOCK.UPDATE
-                            });
+                            if (preloadedBranchStocksByProduct !== null) {
+                                const prodBranchRows = preloadedBranchStocksByProduct.get(String(pId)) || [];
+                                branchStock = prodBranchRows.find(bs => String(bs.branchId) === String(branchId)) || null;
+                                if (!branchStock) {
+                                    let created;
+                                    [branchStock, created] = await BranchStock.findOrCreate({
+                                        where: { productId: pId, branchId, companyId },
+                                        defaults: { quantity: prodBranchRows.length === 0 ? masterStock : 0 },
+                                        transaction: t,
+                                        lock: t.LOCK.UPDATE
+                                    });
+                                    if (branchStock) {
+                                        prodBranchRows.push(branchStock);
+                                        preloadedBranchStocksByProduct.set(String(pId), prodBranchRows);
+                                    }
+                                }
+                            } else {
+                                const existingBranchCount = await BranchStock.count({
+                                    where: { productId: pId, companyId },
+                                    transaction: t
+                                });
+                                let created;
+                                [branchStock, created] = await BranchStock.findOrCreate({
+                                    where: { productId: pId, branchId, companyId },
+                                    defaults: { quantity: existingBranchCount === 0 ? masterStock : 0 },
+                                    transaction: t,
+                                    lock: t.LOCK.UPDATE
+                                });
+                            }
                         } catch (err) {
                             if (err.name === 'SequelizeForeignKeyConstraintError' || (err.message && err.message.includes('FOREIGN KEY'))) {
                                 try { await t.rollback(); } catch(e){} // Explicit rollback to release locks immediately
@@ -1272,9 +1316,14 @@ class SaleService {
                     }
                     // --- FIN LÓGICA DE LOTES FIFO ---
 
-                    // 1. Descuento atómico en sucursal si aplica
+                    // 1. Descuento atómico en sucursal si aplica + actualización en memoria para ítems repetidos del mismo carrito
                     if (branchStock) {
-                        await branchStock.decrement('quantity', { by: unitsToDeduct, transaction: t });
+                        if (typeof branchStock.decrement === 'function') {
+                            await branchStock.decrement('quantity', { by: unitsToDeduct, transaction: t });
+                        } else if (branchStock.id) {
+                            await BranchStock.decrement('quantity', { by: unitsToDeduct, where: { id: branchStock.id }, transaction: t });
+                        }
+                        branchStock.quantity = precision.subtract(Number(branchStock.quantity || 0), unitsToDeduct);
                     }
 
                     // 2. Descuento atómico directo en la tabla maestra de productos (evita Lost Updates)
@@ -1368,7 +1417,7 @@ class SaleService {
                     ? Number(item.factorConversion)
                     : (isBulkItem ? itemBulkMultiplier : (isMidBulkItem ? itemMidBulkMultiplier : 1));
 
-                const createdSaleItem = await SaleItem.create({
+                const saleItemPayload = {
                     saleId: clientTransactionId,
                     productId: pId || `manual-${Date.now()}`,
                     name: item.name || item.nombre || 'Producto',
@@ -1391,13 +1440,45 @@ class SaleService {
                     factorConversion: itemFactorConversion,
                     promoDiscount: Number(item.promoDiscount) || 0,
                     appliedPromoName: item.appliedPromoName || null
-                }, { transaction: t });
-                createdSaleItems.push(createdSaleItem);
+                };
+                saleItemsBatch.push(saleItemPayload);
 
-                // DEDUCCIÓN AUTOMÁTICA DE COMPONENTES DE RECETA / COMBO (BOM) — Solo si el producto está registrado como Kit
                 if (!kitProductIdsSet || kitProductIdsSet.has(String(pId))) {
+                    pendingKitItems.push({ index: saleItemsBatch.length - 1, pId, itemName: item.name, itemQty });
+                }
+
+                // DESCUENTO AUTOMÁTICO DE EFECTIVO EN GAVETA POR AVANCE DE EFECTIVO (Avance BS)
+                const isCashAdvanceItem = Boolean(item.isCashAdvance) || (isServiceItem && /\bavance\b/i.test(String(item.originalName || item.name || product?.name || '')));
+                if (isCashAdvanceItem) {
+                    const explicitCashBs = Number(item.cashBs) > 0
+                        ? precision.multiply(Number(item.cashBs), itemQty)
+                        : (effectiveCost > 0 ? precision.multiply(precision.multiply(effectiveCost, exchangeRate), itemQty) : 0);
+                    if (explicitCashBs > 0) {
+                        totalCashAdvanceBs = precision.add([totalCashAdvanceBs, explicitCashBs]);
+                    }
+                }
+            }
+
+            // 5.0 INSERTAR TODOS LOS SALE ITEMS EN 1 SOLO BULK INSERT (evita N INSERT secuenciales por carrito)
+            if (saleItemsBatch.length > 0) {
+                if (typeof SaleItem.bulkCreate === 'function') {
+                    const bulkCreatedItems = await SaleItem.bulkCreate(saleItemsBatch, { transaction: t, returning: true });
+                    createdSaleItems.push(...(Array.isArray(bulkCreatedItems) ? bulkCreatedItems : []));
+                } else {
+                    for (const siPayload of saleItemsBatch) {
+                        const createdItem = await SaleItem.create(siPayload, { transaction: t });
+                        createdSaleItems.push(createdItem);
+                    }
+                }
+            }
+
+            // DEDUCCIÓN AUTOMÁTICA DE COMPONENTES DE RECETA / COMBO (BOM) — Solo para productos registrados como Kit
+            if (pendingKitItems.length > 0) {
+                const ProductionService = require('./ProductionService');
+                for (const kitEntry of pendingKitItems) {
+                    const createdSaleItem = createdSaleItems[kitEntry.index];
+                    if (!createdSaleItem) continue;
                     try {
-                        const ProductionService = require('./ProductionService');
                         await ProductionService.processKitSaleDeduction(createdSaleItem, t, companyId, {
                             bypassStockCheck: Boolean(options.bypassStockCheck)
                         });
@@ -1409,29 +1490,18 @@ class SaleService {
                         try {
                             await StockAlert.create({
                                 id: `ALERT-BOM-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-                                productId: pId || createdSaleItem.productId,
-                                productName: `${item.name || 'Combo'} [BOM]`,
+                                productId: kitEntry.pId || createdSaleItem.productId,
+                                productName: `${kitEntry.itemName || 'Combo'} [BOM]`,
                                 saleId: clientTransactionId,
                                 companyId,
                                 cashierName: reqUser.name || reqUser.username || saleData.cashierName || 'Cajero',
                                 registerName: saleData.registerName || 'Caja Principal',
                                 expectedStock: 0,
-                                soldQuantity: itemQty,
-                                overdraftAmount: itemQty,
+                                soldQuantity: kitEntry.itemQty,
+                                overdraftAmount: kitEntry.itemQty,
                                 resolved: false
                             }, { transaction: t });
                         } catch (_) {}
-                    }
-                }
-
-                // DESCUENTO AUTOMÁTICO DE EFECTIVO EN GAVETA POR AVANCE DE EFECTIVO (Avance BS)
-                const isCashAdvanceItem = Boolean(item.isCashAdvance) || (isServiceItem && /\bavance\b/i.test(String(item.originalName || item.name || product?.name || '')));
-                if (isCashAdvanceItem) {
-                    const explicitCashBs = Number(item.cashBs) > 0
-                        ? precision.multiply(Number(item.cashBs), itemQty)
-                        : (effectiveCost > 0 ? precision.multiply(precision.multiply(effectiveCost, exchangeRate), itemQty) : 0);
-                    if (explicitCashBs > 0) {
-                        totalCashAdvanceBs = precision.add([totalCashAdvanceBs, explicitCashBs]);
                     }
                 }
             }
@@ -1679,7 +1749,7 @@ class SaleService {
 
             // 9. COMMIT FINANCIERO FINAL
             await t.commit();
-            cache.delPrefix('catalog_full_');
+            cache.delPrefix(`catalog_full_${companyId}_`);
             cache.delPrefix('low_stock_');
             cache.delPrefix('ai_catalog_');
             cache.delPrefix('dashboard_summary_');
@@ -1779,6 +1849,19 @@ class SaleService {
                 } catch (sriReqErr) {
                     console.error('[SaleService] No se pudo instanciar SriService:', sriReqErr);
                 }
+            }
+
+            // Ensamblar resultado directamente en memoria evitando un SELECT Sale + SaleItems redundante post-commit
+            if (saleRecord) {
+                saleRecord.SaleItems = createdSaleItems;
+                if (typeof saleRecord.setDataValue === 'function') {
+                    saleRecord.setDataValue('SaleItems', createdSaleItems);
+                    saleRecord.setDataValue('dailyTicketNumber', dailyTicketNumber);
+                    if (inventoryWarnings.length > 0) {
+                        saleRecord.setDataValue('inventoryWarnings', inventoryWarnings);
+                    }
+                }
+                return saleRecord;
             }
 
             const finalSale = await Sale.findOne({

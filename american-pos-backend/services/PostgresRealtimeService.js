@@ -19,10 +19,43 @@ class PostgresRealtimeService {
         this.reconnectTimer = null;
         this.reconnectAttempts = 0;
         this.debounceTimers = new Map();
+        this.pendingBatches = new Map();
+        this.recentAppEmits = new Map();
         this.backendPid = null;
         this.eventsReceived = 0;
+        this.eventsSuppressed = 0;
         this.lastEventAt = null;
         this.lastTable = null;
+    }
+
+    /**
+     * Registra una emisión originada por la propia app Express/HTTP para evitar eco duplicado
+     * cuando el trigger PG LISTEN/NOTIFY llegue milisegundos después del COMMIT.
+     */
+    markAppEventEmitted(companyId, eventName) {
+        if (!eventName) return;
+        const scope = String(companyId || '__global__');
+        const key = `${scope}:${String(eventName)}`;
+        const now = Date.now();
+        this.recentAppEmits.set(key, now);
+        if (this.recentAppEmits.size > 200) {
+            const cutoff = now - 5000;
+            for (const [k, ts] of this.recentAppEmits.entries()) {
+                if (ts < cutoff) this.recentAppEmits.delete(k);
+            }
+        }
+    }
+
+    wasRecentlyEmittedByApp(companyId, eventName, windowMs = 900) {
+        const now = Date.now();
+        const scope = String(companyId || '__global__');
+        const directTs = this.recentAppEmits.get(`${scope}:${eventName}`) || 0;
+        if (now - directTs <= windowMs) return true;
+        if (companyId) {
+            const globalTs = this.recentAppEmits.get(`__global__:${eventName}`) || 0;
+            if (now - globalTs <= windowMs) return true;
+        }
+        return false;
     }
 
     resolveConnectionConfig() {
@@ -112,49 +145,86 @@ class PostgresRealtimeService {
             const payload = rawPayload ? JSON.parse(rawPayload) : {};
             const table = String(payload.table || 'unknown');
             const op = String(payload.op || 'CHANGE');
+            const companyId = payload.companyId ? String(payload.companyId).trim() : null;
 
             this.eventsReceived += 1;
             this.lastEventAt = new Date().toISOString();
             this.lastTable = table;
 
-            // Invalidación inmediata de cachés locales afectadas
+            // Invalidación inmediata de cachés locales afectadas (acotada por empresa cuando aplica)
             if (table === 'Products' || table === 'BranchStocks' || table === 'product_presentaciones') {
-                cacheService.delPrefix('categories_');
-                cacheService.delPrefix('ai_catalog_');
+                if (companyId) {
+                    cacheService.delPrefix(`catalog_full_${companyId}_`);
+                    cacheService.delPrefix(`categories_${companyId}`);
+                    cacheService.delPrefix(`ai_catalog_${companyId}`);
+                } else {
+                    cacheService.delPrefix('catalog_full_');
+                    cacheService.delPrefix('categories_');
+                    cacheService.delPrefix('ai_catalog_');
+                }
             }
 
-            // Propagación con anti-rebote (200ms) hacia clientes WebSocket / terminales locales
+            // Resolver evento consolidado de negocio por dominio (evita 3 emisiones separadas por Sales+Products+BranchStocks)
+            let domainEvent = null;
+            if (table === 'Products' || table === 'BranchStocks' || table === 'Sales' || table === 'product_presentaciones') {
+                domainEvent = 'inventory_changed';
+            } else if (table === 'Customers' || table === 'CreditHistories') {
+                domainEvent = 'customers_changed';
+            } else if (table === 'Promotions') {
+                domainEvent = 'promotions_updated';
+            } else if (table === 'Expenses') {
+                domainEvent = 'expenses_changed';
+            } else if (table === 'CashShifts' || table === 'CashMovements') {
+                domainEvent = 'cash_updated';
+            }
+
+            // Propagación con anti-rebote consolidado por (companyId + dominio) y aislamiento multi-tenant estricto
             const targetIo = this.io || global.io;
             if (targetIo && typeof targetIo.emit === 'function') {
-                const debounceKey = `emit_${table}`;
+                const scopeKey = companyId || '__global__';
+                const debounceKey = `${scopeKey}:${domainEvent || table}`;
+                let batch = this.pendingBatches.get(debounceKey);
+                if (!batch) {
+                    batch = { tables: new Set(), op, companyId, domainEvent };
+                    this.pendingBatches.set(debounceKey, batch);
+                }
+                batch.tables.add(table);
+                batch.op = op;
+
                 if (this.debounceTimers.has(debounceKey)) {
                     clearTimeout(this.debounceTimers.get(debounceKey));
                 }
                 const timer = setTimeout(() => {
                     this.debounceTimers.delete(debounceKey);
+                    const finalBatch = this.pendingBatches.get(debounceKey) || batch;
+                    this.pendingBatches.delete(debounceKey);
+
+                    // Suprimir eco redundante si la ruta HTTP local ya emitió el evento para esta empresa
+                    if (finalBatch.domainEvent && this.wasRecentlyEmittedByApp(finalBatch.companyId, finalBatch.domainEvent)) {
+                        this.eventsSuppressed += 1;
+                        return;
+                    }
+
+                    const tablesArr = Array.from(finalBatch.tables);
                     const eventData = {
                         source: 'pg_notify',
-                        table,
-                        op,
+                        table: tablesArr[0] || table,
+                        tables: tablesArr,
+                        op: finalBatch.op,
+                        companyId: finalBatch.companyId || undefined,
                         timestamp: Date.now()
                     };
-                    if (table === 'Products' || table === 'BranchStocks' || table === 'Sales') {
-                        targetIo.emit('inventory_changed', eventData);
+
+                    // Aislamiento estricto multi-tenant: emitir únicamente a la sala de la empresa afectada
+                    const emitter = (finalBatch.companyId && typeof targetIo.to === 'function')
+                        ? targetIo.to(finalBatch.companyId)
+                        : targetIo;
+
+                    if (finalBatch.domainEvent) {
+                        emitter.emit(finalBatch.domainEvent, eventData);
                     }
-                    if (table === 'Customers' || table === 'CreditHistories') {
-                        targetIo.emit('customers_changed', eventData);
-                    }
-                    if (table === 'Promotions') {
-                        targetIo.emit('promotions_updated', eventData);
-                    }
-                    if (table === 'Expenses') {
-                        targetIo.emit('expenses_changed', eventData);
-                    }
-                    if (table === 'CashShifts' || table === 'CashMovements') {
-                        targetIo.emit('cash_updated', eventData);
-                    }
-                    targetIo.emit('pg_realtime_sync', eventData);
-                }, 200);
+                    emitter.emit('pg_realtime_sync', eventData);
+                }, 250);
                 if (typeof timer.unref === 'function') timer.unref();
                 this.debounceTimers.set(debounceKey, timer);
             }
@@ -182,6 +252,7 @@ class PostgresRealtimeService {
             channel: this.channel,
             backendPid: this.backendPid,
             eventsReceived: this.eventsReceived,
+            eventsSuppressed: this.eventsSuppressed,
             lastEventAt: this.lastEventAt,
             lastTable: this.lastTable
         };
@@ -198,6 +269,8 @@ class PostgresRealtimeService {
             clearTimeout(t);
         }
         this.debounceTimers.clear();
+        this.pendingBatches.clear();
+        this.recentAppEmits.clear();
         if (this.client) {
             try {
                 this.client.removeAllListeners();

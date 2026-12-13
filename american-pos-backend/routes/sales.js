@@ -28,6 +28,7 @@ router.post('/public-sync', require('../middleware/auth').verifyToken, validate(
         const { Op } = require('sequelize');
         const results = { success: [], errors: [] };
         const inventoryWarnings = [];
+        const syncedBatchProcessed = [];
         const CHUNK_SIZE = 25;
 
         for (let i = 0; i < sales.length; i += CHUNK_SIZE) {
@@ -79,7 +80,8 @@ router.post('/public-sync', require('../middleware/auth').verifyToken, validate(
                         bypassCreditLimit: false, 
                         bypassStockCheck: true,
                         bypassShiftCheck: true,
-                        isOfflineSync: true
+                        isOfflineSync: true,
+                        suppressLanBroadcast: true
                     });
                     const saleWarnings = processed?.getDataValue?.('inventoryWarnings') || processed?.inventoryWarnings || [];
                     if (Array.isArray(saleWarnings) && saleWarnings.length > 0) {
@@ -87,12 +89,7 @@ router.post('/public-sync', require('../middleware/auth').verifyToken, validate(
                     }
                     console.log(`[SYNC] Éxito: Venta ${saleData.id} registrada en DB con ID ${processed.id}`);
                     results.success.push({ id: saleData.id, dbId: processed.id });
-
-                    const io = req.app.get('io');
-                    if (io) {
-                        io.to(req.user.companyId).emit('sale_completed', processed);
-                        io.to(req.user.companyId).emit('inventory_changed');
-                    }
+                    syncedBatchProcessed.push({ processed, items: saleData.items || [] });
                 } catch (err) {
                     const msg = String(err?.message || 'Error en sincronización de venta');
                     const isQuarantineWorthy = /INTEGRITY_ERROR|FRAUDE_|ESTACION_RESTRINGIDA|AUTH_REQUIRED|CREDIT_ERROR/i.test(msg);
@@ -115,6 +112,46 @@ router.post('/public-sync', require('../middleware/auth').verifyToken, validate(
                     results.errors.push({ id: saleData.id, error: msg, quarantined: isQuarantineWorthy });
                 }
         }
+        }
+        // Consolidar 1 sola emisión Socket.IO y 1 solo broadcast LAN al final del lote (evita tormenta N×3 eventos)
+        if (syncedBatchProcessed.length > 0) {
+            const io = req.app.get('io');
+            const targetComp = String(req.user.companyId || process.env.DEFAULT_COMPANY_ID || '2');
+            if (io) {
+                const lastProcessed = syncedBatchProcessed[syncedBatchProcessed.length - 1].processed;
+                io.to(targetComp).emit('sale_completed', {
+                    ...(lastProcessed?.toJSON ? lastProcessed.toJSON() : lastProcessed),
+                    batchSyncedCount: syncedBatchProcessed.length
+                });
+                io.to(targetComp).emit('inventory_changed', {
+                    source: 'public_sync_batch',
+                    count: syncedBatchProcessed.length,
+                    timestamp: Date.now()
+                });
+            }
+            try {
+                const LANClusterService = require('../services/LANClusterService');
+                const consolidatedItems = [];
+                for (const entry of syncedBatchProcessed) {
+                    for (const it of (entry.items || [])) {
+                        const rawId = String(it.productId || it.id || '').trim();
+                        const cleanId = rawId.replace(/__bulk$|__mid$|__pres_.*$|__wpres_.*$|__srv_.*$/, '');
+                        if (!cleanId) continue;
+                        const mult = Math.max(1, Number(it.factorConversion || it.unitsMultiplier || (it.isBulk ? it.unitsPerBulk : (it.isMidBulk ? it.unitsPerMidBulk : 1)) || 1));
+                        consolidatedItems.push({ productId: cleanId, quantity: (Number(it.quantity) || 1) * mult, name: it.name });
+                    }
+                }
+                if (consolidatedItems.length > 0) {
+                    const sourceTerminalId = req.body?.sales?.find?.(s => s?.terminalId)?.terminalId || req.headers['x-terminal-id'] || null;
+                    LANClusterService.broadcastLANEvent('lan_stock_update', {
+                        eventId: `pub_sync_batch_${results.success.map(s => s.id).join('_').slice(0, 120)}`,
+                        companyId: targetComp,
+                        sourceTerminalId,
+                        items: consolidatedItems,
+                        timestamp: Date.now()
+                    });
+                }
+            } catch (_) {}
         }
         res.json({
             success: true,

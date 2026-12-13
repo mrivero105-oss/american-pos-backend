@@ -128,11 +128,21 @@ class LANSyncService {
   };
 
   /**
+   * Indica que SocketProvider gobierna el ciclo de vida del Socket.IO único de la app.
+   * Evita que lanSyncService.init() (ejecutado antes por orden child-to-parent de useEffect)
+   * abra una segunda conexión Socket.IO standalone que se destruiría milisegundos después.
+   */
+  setExternalSocketManaged(managed = true) {
+    this._externalSocketManaged = Boolean(managed);
+  }
+
+  /**
    * Adjunta el socket único gestionado por SocketProvider para evitar dos conexiones Socket.IO
    * simultáneas hacia la PC (ahorra handshakes TLS en Funnel, RAM y evita listeners huérfanos).
    */
   attachExternalSocket(externalSocket, { baseUrl = '', authToken = null } = {}) {
     if (!externalSocket) return;
+    this._externalSocketManaged = true;
     if (this.socket === externalSocket && this._usesExternalSocket) {
       this._socketBaseUrl = baseUrl || this._socketBaseUrl;
       this._socketAuthToken = authToken || this._socketAuthToken;
@@ -192,7 +202,7 @@ class LANSyncService {
     }
 
     const nextBaseUrl = this._resolveBaseUrl();
-    if (this._usesExternalSocket && this.socket) {
+    if ((this._usesExternalSocket && this.socket) || (this._externalSocketManaged && currentAuthToken)) {
       this.isActive = true;
       if (!this.isListeningNetwork) {
         window.addEventListener('online', this.handleNetworkChange);
@@ -205,7 +215,9 @@ class LANSyncService {
         this.isListeningNetwork = true;
       }
       this.scheduleNextPeerPoll();
-      this.fetchLANPeers();
+      if (this.socket?.connected) {
+        this.fetchLANPeers();
+      }
       return;
     }
 
@@ -263,6 +275,10 @@ class LANSyncService {
   connectSocket() {
     try {
       if (this._usesExternalSocket && this.socket) {
+        return;
+      }
+      if (this._externalSocketManaged && typeof window !== 'undefined' && secureMobileStorage.getToken()) {
+        // SocketProvider abrirá y adjuntará el socket compartido en este mismo ciclo de commit
         return;
       }
       if (this.socket) {

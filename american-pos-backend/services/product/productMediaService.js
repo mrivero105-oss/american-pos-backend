@@ -45,6 +45,32 @@ function saveAndReplicateProductImage(filename, buffer) {
     return `/product_images/${filename}`;
 }
 
+/**
+ * Externaliza automáticamente strings data:image/...;base64, a archivo físico en /product_images/
+ * para evitar inflar PostgreSQL y payloads JSON de sincronización masiva.
+ */
+function externalizeBase64ProductImage(imageUri, productId = 'prod') {
+    if (typeof imageUri !== 'string') return imageUri;
+    const trimmed = imageUri.trim();
+    if (!trimmed.startsWith('data:image/')) return imageUri;
+    const match = trimmed.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!match) return imageUri;
+    try {
+        const rawExt = match[1].toLowerCase();
+        const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+        const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+        if (!buffer || buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+            return imageUri;
+        }
+        const safeId = String(productId || 'prod').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'prod';
+        const filename = `prod_${safeId}_${Date.now()}.${ext}`;
+        return saveAndReplicateProductImage(filename, buffer);
+    } catch (err) {
+        console.warn('[IMAGE EXTERNALIZE] No se pudo externalizar imagen base64:', err.message);
+        return imageUri;
+    }
+}
+
 async function generateImageIA(productId) {
     try {
         const product = await Product.findByPk(productId);
@@ -261,6 +287,7 @@ async function updateBarcodeIA(productId, reqUser = null) {
 
 module.exports = {
     saveAndReplicateProductImage,
+    externalizeBase64ProductImage,
     generateImageIA,
     searchImagesIA,
     downloadAndSetImage,
