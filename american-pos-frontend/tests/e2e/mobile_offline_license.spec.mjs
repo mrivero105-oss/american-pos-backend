@@ -506,9 +506,9 @@ test.describe.serial('E2E POS Móvil, Offline Sync, Licencias Cloud y RBAC Negat
     await page.locator('input[type="password"]').fill(uiCashierPassword);
     await page.locator('form button[type="submit"]').click();
 
-    // Esperar a que cargue el buscador del POS móvil
+    // Esperar a que cargue el buscador del POS móvil (placeholder dinámico por rubro)
     await expect(
-      page.locator('input[placeholder="Buscar producto, principio activo o código..."]')
+      page.locator('.search-bar-container input[placeholder^="Buscar"]')
     ).toBeVisible({ timeout: 20_000 });
 
     // El cajero NO debe ver el botón de crear nuevo producto en la barra superior
@@ -544,7 +544,7 @@ test.describe.serial('E2E POS Móvil, Offline Sync, Licencias Cloud y RBAC Negat
     await page.locator('input[type="password"]').fill(uiPassword);
     await page.locator('form button[type="submit"]').click();
 
-    const mobileSearch = page.locator('input[placeholder="Buscar producto, principio activo o código..."]');
+    const mobileSearch = page.locator('.search-bar-container input[placeholder^="Buscar"]');
     await expect(mobileSearch).toBeVisible({ timeout: 20_000 });
 
     // Buscar producto E2E en catálogo móvil y esperar a que aparezca

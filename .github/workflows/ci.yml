@@ -387,7 +387,7 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           working-directory: american-pos-frontend/android
-          script: ./gradlew connectedEnterpriseDirectDebugAndroidTest --no-daemon
+          script: chmod +x gradlew && ./gradlew connectedEnterpriseDirectDebugAndroidTest --no-daemon
 
   e2e-playwright:
     name: Full-Stack Real Browser E2E (Playwright + PG16)

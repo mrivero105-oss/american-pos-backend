@@ -102,8 +102,12 @@ async function runElectronSmokeE2E() {
         });
 
         await win.waitForLoadState('domcontentloaded', { timeout: 25000 });
-        // Dar margen breve para que redirija del splash/boot hacia la app o asistente local
-        await win.waitForTimeout(2500);
+        // Esperar dinámicamente a que React salga del splash/loader ("Verificando Licencia...") y monte controles interactivos reales
+        // (en runners CI sin PostgreSQL local el fallback de /license/status puede tardar > 2.5s)
+        await win.waitForFunction(
+            () => document.querySelectorAll('button, input, a, select, textarea').length >= 1,
+            { timeout: 25000 }
+        ).catch(() => {});
 
         const currentUrl = win.url();
         assert.ok(
