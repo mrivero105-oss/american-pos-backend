@@ -85,7 +85,13 @@ function startEphemeralSetupServer() {
                     return;
                 }
                 const data = fs.readFileSync(fullPath);
-                res.writeHead(200, { 'Content-Type': entry.mime, 'Cache-Control': 'no-store' });
+                res.writeHead(200, {
+                    'Content-Type': entry.mime,
+                    'Cache-Control': 'no-store',
+                    'X-Content-Type-Options': 'nosniff',
+                    'X-Frame-Options': 'DENY',
+                    'Content-Security-Policy': "default-src 'self' 'unsafe-inline' data:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'"
+                });
                 res.end(data);
             } catch (_err) {
                 res.writeHead(500);
@@ -1222,7 +1228,7 @@ app.whenReady().then(async () => {
         };
 
         const { needsPostgresInstall } = require('./utils/postgresLauncher');
-        if (dialect === 'postgres' && !isClientTerminal && needsPostgresInstall()) {
+        if (dialect === 'postgres' && !isClientTerminal && process.env.ISAAC_TEST_ISOLATED !== '1' && needsPostgresInstall()) {
             log('[Integrated Installer] PostgreSQL 16 no instalado o clúster incompleto; mostrando instalador integrado dentro de Isaac POS...');
             const setupPort = await startEphemeralSetupServer();
             pendingPgInstallContinue = () => {

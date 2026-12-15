@@ -437,13 +437,13 @@ export default function DashboardLayout() {
             }
 
             const boxSizeClass = isCollapsed
-                ? 'w-10 h-10 rounded-xl group-hover/navitem:scale-105 group-hover/navitem:z-20 transition-all duration-150 ease-out'
+                ? 'nav-collapsed-icon w-10 h-10 rounded-xl group-hover/navitem:scale-105 group-hover/navitem:z-20 transition-all duration-150 ease-out'
                 : 'w-6 h-6 rounded-md group-hover/navitem:scale-105 transition-transform duration-150';
             
-            const svgSize = isCollapsed ? 20 : 14;
+            const svgSize = isCollapsed ? 19 : 14;
             const styleClasses = isActive 
-                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 border-slate-900 dark:border-white shadow-xs'
-                : 'bg-slate-200/50 dark:bg-slate-800/60 border-slate-300/70 dark:border-slate-700/60 text-slate-600 dark:text-slate-300 group-hover/navitem:bg-white dark:group-hover/navitem:bg-slate-700 group-hover/navitem:text-slate-900 dark:group-hover/navitem:text-white group-hover/navitem:border-slate-400 dark:group-hover/navitem:border-slate-500';
+                ? 'bg-slate-900 text-white dark:bg-sky-500/20 dark:text-sky-200 border-slate-900 dark:border-sky-400/60 shadow-sm'
+                : 'bg-white/90 dark:bg-slate-800/80 border-slate-300/80 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 group-hover/navitem:bg-white dark:group-hover/navitem:bg-slate-700 group-hover/navitem:text-slate-950 dark:group-hover/navitem:text-white group-hover/navitem:border-slate-400 dark:group-hover/navitem:border-slate-500';
 
             return (
                 <div className={`relative ${boxSizeClass} border flex items-center justify-center flex-shrink-0 select-none transition-colors ${styleClasses}`}>
@@ -451,7 +451,7 @@ export default function DashboardLayout() {
                         size={svgSize}
                         fill={duotone ? 'currentColor' : 'none'}
                         fillOpacity={duotone ? (isActive ? 0.25 : 0.16) : 0}
-                        strokeWidth={isActive ? 2.4 : 2}
+                        strokeWidth={isActive ? 2.3 : 1.95}
                     />
                     {badge && (
                         <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-amber-500 rounded-full border-2 border-white dark:border-slate-900 animate-pulse"></span>
@@ -465,7 +465,7 @@ export default function DashboardLayout() {
                 return `group/navitem flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg font-semibold text-[11px] sm:text-[12px] tracking-tight shrink-0 transition-colors ${isActive ? 'bg-slate-900 dark:bg-slate-800 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'}`;
             }
             if (isCollapsed) {
-                return `group/navitem relative flex items-center justify-center p-1 rounded-xl transition-all duration-150 !overflow-visible my-0.5 ${isActive ? 'nav-collapsed-active' : ''}`;
+                return `nav-collapsed-item group/navitem relative flex items-center justify-center p-1 rounded-xl transition-all duration-150 !overflow-visible my-0.5 ${isActive ? 'nav-collapsed-active' : ''}`;
             }
             return `nav-link-premium group/navitem !overflow-visible ${isActive ? 'active' : ''}`;
         };
@@ -474,7 +474,7 @@ export default function DashboardLayout() {
             isHorizontal 
                 ? <div className="hidden shrink-0 px-2 text-[10px] font-black text-slate-500 uppercase">{title}</div>
                 : isCollapsed
-                    ? <div className="my-2 mx-auto w-4 h-[1px] bg-slate-300/80 dark:bg-slate-800 rounded-full select-none" />
+                    ? <div className="nav-collapsed-divider my-2 mx-auto w-5 h-[1px] bg-slate-300/80 dark:bg-slate-800 rounded-full select-none" />
                     : <div className="pt-3 pb-1 px-2.5 text-[9.5px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest select-none flex items-center gap-1.5">
                         <span>{title}</span>
                     </div>
@@ -498,7 +498,7 @@ export default function DashboardLayout() {
                         return (
                             <>
                                 {isCollapsed && active && (
-                                    <span className="absolute -left-2 top-1/2 -translate-y-1/2 w-1.5 h-6 rounded-r-full shadow-xs z-30 bg-slate-900 dark:bg-sky-400" />
+                                    <span className="nav-collapsed-indicator absolute -left-2 top-1/2 -translate-y-1/2 w-1.5 h-6 rounded-r-full shadow-xs z-30 bg-slate-900 dark:bg-sky-400" />
                                 )}
                                 <NavIcon icon={icon} duotone={duotone} badge={badge} isActive={active} />
                                 <NavLabel>{label}</NavLabel>

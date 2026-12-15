@@ -148,16 +148,16 @@ async function runElectronSmokeE2E() {
         console.log('[E2E Electron] Sonda de UI interactiva:', JSON.stringify(uiProbe));
         assert.ok(uiProbe.interactiveCount >= 1, 'La ventana Electron debe renderizar controles interactivos reales');
 
-        // Verificar headers de seguridad HTTP (Helmet) en el servidor Express embebido de Electron
+        // Verificar headers de seguridad HTTP (Helmet / setup efímero) en el servidor local de Electron
         if (/^http:\/\/(localhost|127\.0\.0\.1):/i.test(currentUrl)) {
-            const origin = new URL(currentUrl).origin;
-            const res = await fetch(`${origin}/`);
+            const targetUrl = currentUrl.split('#')[0];
+            const res = await fetch(targetUrl);
             const xcto = res.headers.get('x-content-type-options');
             const csp = res.headers.get('content-security-policy');
-            console.log('[E2E Electron] Headers HTTP embebidos:', JSON.stringify({ status: res.status, xcto, hasCsp: Boolean(csp) }));
+            console.log('[E2E Electron] Headers HTTP embebidos:', JSON.stringify({ url: targetUrl, status: res.status, xcto, hasCsp: Boolean(csp) }));
             assert.equal(res.status, 200);
-            assert.equal(xcto, 'nosniff', 'Helmet debe enviar X-Content-Type-Options: nosniff');
-            assert.ok(csp && csp.length > 20, 'Helmet debe enviar Content-Security-Policy');
+            assert.equal(xcto, 'nosniff', 'El servidor embebido debe enviar X-Content-Type-Options: nosniff');
+            assert.ok(csp && csp.length > 20, 'El servidor embebido debe enviar Content-Security-Policy');
         }
 
         assert.equal(pageErrors.length, 0, `Se detectaron errores JS no capturados (pageerror): ${pageErrors.join(' | ')}`);

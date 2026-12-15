@@ -1642,6 +1642,36 @@ html.studio aside.app-main-sidebar .nav-link-premium.active > div:first-child {
   color: #ffffff !important;
 }
 
+/* Botones de barra lateral colapsada (Solo íconos) — Alto contraste nítido sobre chasis Carbón #0a0d12 */
+html.studio aside.app-main-sidebar .nav-collapsed-item .nav-collapsed-icon {
+  background-color: #121722 !important;
+  border-color: #202938 !important;
+  color: #cbd5e1 !important;
+  box-shadow: none !important;
+}
+
+html.studio aside.app-main-sidebar .nav-collapsed-item:hover .nav-collapsed-icon {
+  background-color: #1c2434 !important;
+  border-color: #3b4b66 !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 12px rgba(2, 6, 23, 0.45) !important;
+}
+
+html.studio aside.app-main-sidebar .nav-collapsed-item.nav-collapsed-active .nav-collapsed-icon {
+  background-color: #162238 !important;
+  border-color: rgba(56, 189, 248, 0.6) !important;
+  color: #ffffff !important;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.22), 0 4px 12px rgba(2, 6, 23, 0.5) !important;
+}
+
+html.studio aside.app-main-sidebar .nav-collapsed-indicator {
+  background-color: #38bdf8 !important;
+}
+
+html.studio aside.app-main-sidebar .nav-collapsed-divider {
+  background-color: #1f2937 !important;
+}
+
 /* Plano 2: Barra Superior, Toolbar de Catálogo y Lienzo Piedra Neutra */
 html.studio header.app-main-header {
   background-color: #ffffff !important;
@@ -1912,6 +1942,34 @@ html.swiss aside.app-main-sidebar .nav-link-premium.active > div:first-child {
   color: #090d16 !important;
 }
 
+html.swiss aside.app-main-sidebar .nav-collapsed-item .nav-collapsed-icon {
+  background-color: #ffffff !important;
+  border-color: #cfd5df !important;
+  color: #1e293b !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+}
+
+html.swiss aside.app-main-sidebar .nav-collapsed-item:hover .nav-collapsed-icon {
+  background-color: #eaeef4 !important;
+  border-color: #94a3b8 !important;
+  color: #090d16 !important;
+}
+
+html.swiss aside.app-main-sidebar .nav-collapsed-item.nav-collapsed-active .nav-collapsed-icon {
+  background-color: #090d16 !important;
+  border-color: #090d16 !important;
+  color: #ffffff !important;
+}
+
+html.swiss aside.app-main-sidebar .nav-collapsed-indicator {
+  background-color: #090d16 !important;
+}
+
+html.swiss aside.app-main-sidebar .nav-collapsed-divider {
+  background-color: #cfd5df !important;
+}
+
 html.swiss header.app-main-header {
   background-color: #ffffff !important;
   border-bottom: 1px solid #cfd5df !important;
@@ -2122,6 +2180,35 @@ html.titanium aside.app-main-sidebar .nav-link-premium.active {
 
 html.titanium aside.app-main-sidebar .nav-link-premium.active > div:first-child {
   color: #ffffff !important;
+}
+
+html.titanium aside.app-main-sidebar .nav-collapsed-item .nav-collapsed-icon {
+  background-color: #11141b !important;
+  border-color: #202632 !important;
+  color: #cbd5e1 !important;
+  box-shadow: none !important;
+}
+
+html.titanium aside.app-main-sidebar .nav-collapsed-item:hover .nav-collapsed-icon {
+  background-color: #1a202c !important;
+  border-color: #364154 !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45) !important;
+}
+
+html.titanium aside.app-main-sidebar .nav-collapsed-item.nav-collapsed-active .nav-collapsed-icon {
+  background-color: #1b2230 !important;
+  border-color: rgba(226, 232, 240, 0.5) !important;
+  color: #ffffff !important;
+  box-shadow: 0 0 0 1px rgba(226, 232, 240, 0.16), 0 4px 12px rgba(0, 0, 0, 0.5) !important;
+}
+
+html.titanium aside.app-main-sidebar .nav-collapsed-indicator {
+  background-color: #e2e8f0 !important;
+}
+
+html.titanium aside.app-main-sidebar .nav-collapsed-divider {
+  background-color: #1f2530 !important;
 }
 
 html.titanium header.app-main-header {
