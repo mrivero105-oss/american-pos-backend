@@ -80,7 +80,7 @@ function readElectronDpapiSidecar(resolvedKeyPath, protectedB64, safeStorage) {
  * En Electron, acelera arranques posteriores mediante un sidecar cifrado con safeStorage nativo (< 1 ms)
  * sin lanzar procesos PowerShell síncronos.
  */
-function getOrCreateSharedDpapiAesKey(keyFilePath, { allowCreate = true, skipIfEnvKey = false } = {}) {
+function getOrCreateSharedDpapiAesKey(keyFilePath, { allowCreate = true, skipIfEnvKey = false, platform = process.platform } = {}) {
     if (!keyFilePath) return null;
     const resolvedKeyPath = path.resolve(keyFilePath);
     if (dpapiKeyCache.has(resolvedKeyPath)) {
@@ -90,7 +90,7 @@ function getOrCreateSharedDpapiAesKey(keyFilePath, { allowCreate = true, skipIfE
     const isTestMode = process.env.ISAAC_TEST_ISOLATED === '1' || process.env.NODE_ENV === 'test';
     const hasExistingDpapiKeyFile = !allowCreate && fs.existsSync(resolvedKeyPath);
     if (
-        process.platform !== 'win32' ||
+        platform !== 'win32' ||
         (skipIfEnvKey && process.env.DB_CONFIG_KEY) ||
         (isTestMode && process.env.FORCE_DPAPI_IN_TEST !== '1' && !hasExistingDpapiKeyFile)
     ) {

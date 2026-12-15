@@ -129,7 +129,7 @@ async function getCurrentWindowsUserId(execFn = defaultExecFileAsync) {
 function buildAutoStartTaskXml({ userId, exePath, runLevel = 'HighestAvailable' }) {
     const safeUser = escapeXml(userId);
     const safeExe = escapeXml(exePath);
-    const safeWorkDir = escapeXml(path.dirname(exePath));
+    const safeWorkDir = escapeXml(path.win32.dirname(exePath));
     const safeRunLevel = escapeXml(runLevel);
 
     return [
@@ -236,8 +236,9 @@ async function configureWindowsAutoLaunch(enabled = true, options = {}) {
     const app = options.app || null;
     const execFn = options.execFn || defaultExecFileAsync;
     const logFn = options.logFn || (() => {});
+    const targetPlatform = options.platform || process.platform;
 
-    if (process.platform !== 'win32') {
+    if (targetPlatform !== 'win32') {
         try {
             if (app?.setLoginItemSettings) {
                 app.setLoginItemSettings({ openAtLogin: desiredEnabled, path: processExecPath });
@@ -333,8 +334,9 @@ async function getWindowsAutoLaunchStatus(options = {}) {
     const userDataPath = options.userDataPath || null;
     const app = options.app || null;
     const execFn = options.execFn || defaultExecFileAsync;
+    const targetPlatform = options.platform || process.platform;
 
-    if (process.platform !== 'win32') {
+    if (targetPlatform !== 'win32') {
         if (app?.getLoginItemSettings) {
             return Boolean(app.getLoginItemSettings().openAtLogin);
         }

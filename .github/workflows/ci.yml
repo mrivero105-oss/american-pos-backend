@@ -215,6 +215,7 @@ jobs:
             tests/test_safe_http_image.test.mjs \
             tests/test_startup_optimizations.test.mjs \
             tests/test_whatsapp_login_adapter.test.mjs \
+            tests/test_hardware_store_mode.test.mjs \
             tests/test_hardening_10_of_10.test.mjs \
             tests/test_phase3_modern_stack.test.mjs
 
@@ -363,13 +364,27 @@ jobs:
           npm ci
           npx cap sync android
 
+      - name: Enable KVM acceleration permissions (Ubuntu 24.04)
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            ls -la /dev/kvm
+          else
+            echo "::warning::/dev/kvm no disponible en este runner; el emulador usará software."
+          fi
+
       - name: Run connectedEnterpriseDirectDebugAndroidTest on Android Emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
+          target: default
           arch: x86_64
           profile: pixel_6
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          ram-size: 2048M
+          emulator-boot-timeout: 600
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           working-directory: american-pos-frontend/android
           script: ./gradlew connectedEnterpriseDirectDebugAndroidTest --no-daemon
@@ -499,6 +514,10 @@ jobs:
       - name: Install backend dependencies
         working-directory: american-pos-backend
         run: npm ci
+
+      - name: Run Windows PowerShell PostgreSQL Launcher test
+        working-directory: american-pos-backend
+        run: node --test tests/test_postgres_launcher.test.mjs
 
       - name: Verify Electron 45 Modern (Win10/11 + 7/7 Fuses + mobile-ota) unpacked build
         working-directory: american-pos-backend

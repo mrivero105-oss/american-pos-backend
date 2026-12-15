@@ -53,10 +53,35 @@ test('Startup 1 — ensurePostgresRunning cachea verificación reciente en local
 
 test('Startup 2 — schemaMigrator usa fast-path verificado en arranques posteriores', async () => {
     await connectDB();
-    const t0 = Date.now();
-    await runPostConnectMigrations(sequelize, 'postgres');
-    const elapsedMs = Date.now() - t0;
-    assert.ok(elapsedMs < 1500, `El fast-path de runPostConnectMigrations debe completar rápido (${elapsedMs}ms)`);
+    const { User } = require('../database/models');
+    let tempUserId = null;
+    try {
+        // Warmup inicial para crear esquema/marcador en BDs vírgenes de CI
+        await runPostConnectMigrations(sequelize);
+        const existingUsers = await User.count();
+        if (existingUsers === 0) {
+            tempUserId = `startup-fp-${Date.now()}`;
+            await User.create({
+                id: tempUserId,
+                username: `startup_fp_${Date.now()}`,
+                name: 'Startup FastPath Probe',
+                email: `${tempUserId}@test.local`,
+                password: '$2a$10$dummyhashvalueforfastpathtestonly12345678901234567890',
+                role: 'admin',
+                status: 'active',
+                companyId: '2'
+            });
+            await runPostConnectMigrations(sequelize);
+        }
+        const t0 = Date.now();
+        await runPostConnectMigrations(sequelize);
+        const elapsedMs = Date.now() - t0;
+        assert.ok(elapsedMs < 1500, `El fast-path de runPostConnectMigrations debe completar rápido (${elapsedMs}ms)`);
+    } finally {
+        if (tempUserId) {
+            await User.destroy({ where: { id: tempUserId } }).catch(() => {});
+        }
+    }
 });
 
 test('Startup 3 — WhatsappBotService omite auto-inicio si nunca se vinculó sesión', async () => {
@@ -229,6 +254,7 @@ test('Startup 8 — autoLaunchManager elevado usa Tarea Programada HighestAvaila
         isPackaged: true,
         processExecPath: exePath,
         isElevatedOverride: true,
+        platform: 'win32',
         execFn: fakeExec
     });
     assert.equal(res1.success, true);
@@ -249,6 +275,7 @@ test('Startup 8 — autoLaunchManager elevado usa Tarea Programada HighestAvaila
         isPackaged: true,
         processExecPath: exePath,
         isElevatedOverride: true,
+        platform: 'win32',
         execFn: fakeExec
     });
     assert.equal(res2.mechanism, 'scheduled_task');
@@ -258,6 +285,7 @@ test('Startup 8 — autoLaunchManager elevado usa Tarea Programada HighestAvaila
     // Estado leído debe reportar true gracias a la tarea programada
     const active = await autoLaunchManager.getWindowsAutoLaunchStatus({
         userDataPath: isolatedUserDataDir,
+        platform: 'win32',
         execFn: fakeExec
     });
     assert.equal(active, true);
@@ -301,6 +329,7 @@ test('Startup 9 — autoLaunchManager sin elevación usa HKCU Run y desactivar e
         isPackaged: true,
         processExecPath: exePath,
         isElevatedOverride: false,
+        platform: 'win32',
         execFn: fakeExec
     });
     assert.equal(resEnable.success, true);
@@ -311,6 +340,7 @@ test('Startup 9 — autoLaunchManager sin elevación usa HKCU Run y desactivar e
         userDataPath: isolatedUserDataDir,
         isPackaged: true,
         processExecPath: exePath,
+        platform: 'win32',
         execFn: fakeExec
     });
     assert.equal(resDisable.success, true);
@@ -500,7 +530,7 @@ test('Startup 12 — dpapiCrypto usa sidecar Electron safeStorage sin lanzar Pow
 
         dpapiCrypto.resetDpapiCacheForTests();
         const t0 = Date.now();
-        const loaded = dpapiCrypto.getOrCreateSharedDpapiAesKey(keyPath, { allowCreate: false });
+        const loaded = dpapiCrypto.getOrCreateSharedDpapiAesKey(keyPath, { allowCreate: false, platform: 'win32' });
         const elapsedMs = Date.now() - t0;
 
         assert.ok(loaded && loaded.length === 32);

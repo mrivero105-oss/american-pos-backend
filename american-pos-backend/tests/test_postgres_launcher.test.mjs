@@ -46,6 +46,12 @@ test('postgresLauncher ejecuta instalar_postgresql.ps1 en rutas con espacios usa
         assert.ok(decoded.includes('-ProgressFile'), 'Debe propagar -ProgressFile para progreso JSON en Electron');
         assert.ok(decoded.includes('-NoGui'), 'Debe propagar -NoGui en modo instalador integrado HTML');
 
+        // En Linux CI no existe powershell.exe: las aserciones de generación/codificación UTF-16LE ya validaron el contrato;
+        // la ejecución real del stub PowerShell se corre en Windows local y en el job windows-latest de CI.
+        if (process.platform !== 'win32') {
+            return;
+        }
+
         // Reemplazar -Verb RunAs únicamente en la prueba automatizada para no disparar UAC interactivo en CI
         const testScript = decoded.replace('-Verb RunAs ', '');
         const testEncoded = Buffer.from(testScript, 'utf16le').toString('base64');

@@ -74,13 +74,23 @@ jobs:
             Write-Warning "DESKTOP_UPDATE_SIGNING_PRIVATE_KEY_PEM no configurado; los manifiestos modern.yml/legacy.yml no llevaran firma RSA-2048 en este run."
           }
 
+      - name: Detect optional Authenticode signing configuration
+        id: signing_cfg
+        shell: pwsh
+        env:
+          AZURE_ACCT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_PROF: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+        run: |
+          $useAzure = (-not [string]::IsNullOrWhiteSpace($env:AZURE_ACCT)) -and (-not [string]::IsNullOrWhiteSpace($env:AZURE_PROF))
+          "use_azure_trusted_signing=$($useAzure.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Build Windows 10/11 Modern Installer (Electron 45 + 7/7 Fuses)
         shell: pwsh
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
-          REQUIRE_AUTHENTICODE_SIGNATURE: ${{ (inputs.require_authenticode == true && secrets.AZURE_TRUSTED_SIGNING_ACCOUNT == '') && 'true' || 'false' }}
+          REQUIRE_AUTHENTICODE_SIGNATURE: ${{ (inputs.require_authenticode == true && steps.signing_cfg.outputs.use_azure_trusted_signing != 'true') && 'true' || 'false' }}
         run: |
           ./compilar_instalador_moderno_win10_11.ps1
 
@@ -96,7 +106,7 @@ jobs:
           ./compilar_instalador_win7_8.ps1
 
       - name: Sign installers with Azure Trusted Signing (optional when configured)
-        if: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT != '' && secrets.AZURE_TRUSTED_SIGNING_PROFILE != '' }}
+        if: ${{ steps.signing_cfg.outputs.use_azure_trusted_signing == 'true' }}
         uses: azure/trusted-signing-action@v0.5.9
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
