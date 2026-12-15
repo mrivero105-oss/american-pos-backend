@@ -67,6 +67,14 @@ const updateQuotationSchema = z.object({
     }).passthrough()
 });
 
+const convertQuotationSchema = z.object({
+    params: idParam,
+    body: z.object({
+        recalculatePrices: z.boolean().optional(),
+        convertedSaleId: z.string().max(128).optional().nullable()
+    }).passthrough().optional()
+});
+
 // lanCluster.js
 const lanBroadcastSaleSchema = z.object({
     body: z.object({
@@ -125,6 +133,7 @@ module.exports = {
     telemetryMobileEventsSchema,
     createQuotationSchema,
     updateQuotationSchema,
+    convertQuotationSchema,
     lanBroadcastSaleSchema,
     lanQuarantineResolveSchema,
     pgAnalyticsRefreshSchema,

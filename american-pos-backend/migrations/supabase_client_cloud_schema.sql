@@ -56,6 +56,10 @@ ALTER TABLE public.cloud_productos ADD COLUMN IF NOT EXISTS permite_negativo BOO
 ALTER TABLE public.cloud_productos ADD COLUMN IF NOT EXISTS unidad_stock TEXT NOT NULL DEFAULT 'un';
 ALTER TABLE public.cloud_productos ADD COLUMN IF NOT EXISTS imagen_url TEXT DEFAULT '';
 ALTER TABLE public.cloud_productos ADD COLUMN IF NOT EXISTS estado TEXT NOT NULL DEFAULT 'active';
+ALTER TABLE public.cloud_productos ADD COLUMN IF NOT EXISTS sku TEXT DEFAULT '';
+ALTER TABLE public.cloud_productos ADD COLUMN IF NOT EXISTS marca TEXT DEFAULT '';
+ALTER TABLE public.cloud_productos ADD COLUMN IF NOT EXISTS ubicacion TEXT DEFAULT '';
+ALTER TABLE public.cloud_productos ADD COLUMN IF NOT EXISTS especificaciones TEXT DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_cloud_productos_sucursal ON public.cloud_productos (sucursal_id);
 CREATE INDEX IF NOT EXISTS idx_cloud_productos_estado_nombre ON public.cloud_productos (estado, nombre);

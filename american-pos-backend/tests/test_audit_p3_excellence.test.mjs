@@ -220,3 +220,37 @@ test('P3-F: SupabaseSyncService expone diagnóstico/reintento de outbox FAILED, 
     assert.match(syncRouteSrc, /router\.post\('\/retry-failed',\s*requirePermission\('canManageSettings'\),\s*validate\(retryFailedOutboxSchema\)/);
     assert.match(syncRouteSrc, /router\.post\('\/discard-failed',\s*requirePermission\('canManageSettings'\),\s*validate\(discardFailedOutboxSchema\)/);
 });
+
+test('P3-G: ProductService.normalizeRawProductRecord limpia columnas DECIMAL(20,6) ("12.000000") en fast-paths raw:true', () => {
+    const ProductService = require(path.join(backendRoot, 'services/ProductService.js'));
+    const productSvcSrc = fs.readFileSync(path.join(backendRoot, 'services/ProductService.js'), 'utf8');
+
+    const rawRow = {
+        id: 'coca-1l',
+        name: 'Coca-Cola 1l',
+        price: '1.100000',
+        cost: '0.850000',
+        unitsPerBulk: '12.000000',
+        unitsPerMidBulk: '6.000000',
+        bulkPrice: '13.200000',
+        stockQuantity: '122.000000',
+        BranchStocks: [{ branchId: 'b1', quantity: '122.000000' }],
+        Presentations: [{ id: 'p1', name: 'Bulto', factorConversion: '12.000000', price: '13.200000', cost: '10.200000' }],
+        Variantes: [{ id: 'v1', stock: '5.000000', precio_adicional: '0.500000' }]
+    };
+
+    const normalized = ProductService.normalizeRawProductRecord(rawRow);
+    assert.strictEqual(normalized.unitsPerBulk, 12);
+    assert.strictEqual(normalized.unitsPerMidBulk, 6);
+    assert.strictEqual(normalized.price, 1.1);
+    assert.strictEqual(normalized.stockQuantity, 122);
+    assert.strictEqual(normalized.BranchStocks[0].quantity, 122);
+    assert.strictEqual(normalized.Presentations[0].factorConversion, 12);
+    assert.strictEqual(normalized.Presentations[0].price, 13.2);
+    assert.strictEqual(normalized.Variantes[0].stock, 5);
+    assert.strictEqual(normalized.Variantes[0].precio_adicional, 0.5);
+
+    // Verificar que ambos fast-paths (Delta Sync y Full Catalog) invocan normalizeRawProductRecord
+    const calls = productSvcSrc.match(/this\.normalizeRawProductRecord\(p\);/g) || [];
+    assert.ok(calls.length >= 2, `ProductService debe normalizar ambos fast-paths raw:true (encontrados: ${calls.length})`);
+});

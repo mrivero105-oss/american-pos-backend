@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback, memo } from 'react';
-import { AlertTriangle, Info, CheckCircle2, Trash2, Package, Scale, Delete, X, Percent, PauseCircle, Banknote, Zap, Plus, Minus } from 'lucide-react';
+import { AlertTriangle, Info, CheckCircle2, Trash2, Package, Scale, Ruler, Delete, X, Percent, PauseCircle, Banknote, Zap, Plus, Minus } from 'lucide-react';
 import toast from 'react-hot-toast';
 import BaseModal from './BaseModal';
+import { formatStockUnit, isScaleWeighedProduct, getUnitQuickPresets } from '../utils/format';
 
 const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, onSubmit, exchangeRate = 1, currencyMode = 'BOTH' }) {
     const [inputValue, setInputValue] = useState('');
@@ -131,12 +132,17 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                 v = 'primary';
                 break;
             case 'WEIGHT_PROMPT': {
-                const isWeighed = Boolean(data?.product?.isSoldByWeight || data?.product?.stockUnit === 'kg');
-                t = isWeighed ? (data?.isEditingCart ? 'Ajustar pesaje' : 'Pesaje de producto') : 'Cantidad a agregar';
-                d = data?.product?.name ? data.product.name : 'Ingresa el peso o monto a despachar';
-                i = isWeighed ? <Scale size={20} /> : <Package size={20} />;
-                ct = isWeighed ? (data?.isEditingCart ? 'Actualizar peso' : 'Agregar al ticket') : 'Aceptar';
-                v = isWeighed ? 'warning' : 'primary';
+                const isScaleWeight = isScaleWeighedProduct(data?.product);
+                const unitDisp = formatStockUnit(data?.product?.stockUnit, isScaleWeight);
+                t = isScaleWeight
+                    ? (data?.isEditingCart ? 'Ajustar pesaje' : 'Pesaje de producto')
+                    : (data?.isEditingCart ? `Ajustar cantidad (${unitDisp})` : `Cantidad / medida (${unitDisp})`);
+                d = data?.product?.name ? data.product.name : `Ingresa la cantidad en ${unitDisp} o monto a despachar`;
+                i = isScaleWeight ? <Scale size={20} /> : <Ruler size={20} />;
+                ct = isScaleWeight
+                    ? (data?.isEditingCart ? 'Actualizar peso' : 'Agregar al ticket')
+                    : (data?.isEditingCart ? 'Actualizar cantidad' : 'Agregar al ticket');
+                v = isScaleWeight ? 'warning' : 'primary';
                 break;
             }
             case 'DISCOUNT_PROMPT':
@@ -1034,23 +1040,16 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                     ? Math.round((currentStock / primaryWholesalePack.factor) * 10) / 10
                                     : null);
 
+                            const isScaleWeight = isScaleWeighedProduct(data?.product);
                             const presets = isWholesalePack && chosenPack.factor > 0
                                 ? [
-                                    { label: `1 ${chosenPack.label} (~${Number(chosenPack.factor).toFixed(2)}kg)`, val: Number(chosenPack.factor) * 1, pieces: 1 },
-                                    { label: `2 ${chosenPack.label}s (~${(Number(chosenPack.factor) * 2).toFixed(2)}kg)`, val: Number(chosenPack.factor) * 2, pieces: 2 },
-                                    { label: `3 ${chosenPack.label}s (~${(Number(chosenPack.factor) * 3).toFixed(2)}kg)`, val: Number(chosenPack.factor) * 3, pieces: 3 },
-                                    { label: `5 ${chosenPack.label}s (~${(Number(chosenPack.factor) * 5).toFixed(2)}kg)`, val: Number(chosenPack.factor) * 5, pieces: 5 },
-                                    { label: `10 ${chosenPack.label}s (~${(Number(chosenPack.factor) * 10).toFixed(2)}kg)`, val: Number(chosenPack.factor) * 10, pieces: 10 },
+                                    { label: `1 ${chosenPack.label} (~${Number(chosenPack.factor).toFixed(2)}${weightUnit})`, val: Number(chosenPack.factor) * 1, pieces: 1 },
+                                    { label: `2 ${chosenPack.label}s (~${(Number(chosenPack.factor) * 2).toFixed(2)}${weightUnit})`, val: Number(chosenPack.factor) * 2, pieces: 2 },
+                                    { label: `3 ${chosenPack.label}s (~${(Number(chosenPack.factor) * 3).toFixed(2)}${weightUnit})`, val: Number(chosenPack.factor) * 3, pieces: 3 },
+                                    { label: `5 ${chosenPack.label}s (~${(Number(chosenPack.factor) * 5).toFixed(2)}${weightUnit})`, val: Number(chosenPack.factor) * 5, pieces: 5 },
+                                    { label: `10 ${chosenPack.label}s (~${(Number(chosenPack.factor) * 10).toFixed(2)}${weightUnit})`, val: Number(chosenPack.factor) * 10, pieces: 10 },
                                 ]
-                                : [
-                                    { label: '100g', val: 0.1 },
-                                    { label: '250g', val: 0.25 },
-                                    { label: '500g', val: 0.5 },
-                                    { label: '750g', val: 0.75 },
-                                    { label: '1 kg', val: 1.0 },
-                                    { label: '1.5 kg', val: 1.5 },
-                                    { label: '2 kg', val: 2.0 },
-                                ];
+                                : getUnitQuickPresets(weightUnit, isScaleWeight);
 
                             const handleSelectWeightMode = (pack) => {
                                 setSelectedPackKey(pack.key);
@@ -1162,18 +1161,18 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                                         >
                                                             <div className="flex items-center justify-between gap-1">
                                                                 <span className="text-xs font-black truncate">
-                                                                    {isWholesale ? `Mayor: ${pack.label}` : 'Al Detal (Por Kg)'}
+                                                                    {isWholesale ? `Mayor: ${pack.label}` : `Al Detal (Por ${weightUnit})`}
                                                                 </span>
                                                                 <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${
                                                                     active ? 'bg-black/20 text-white' : 'bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
                                                                 }`}>
-                                                                    ${Number(pack.unitPriceUsd).toFixed(2)}/kg
+                                                                    ${Number(pack.unitPriceUsd).toFixed(2)}/{weightUnit}
                                                                 </span>
                                                             </div>
                                                             <span className={`text-[10px] mt-0.5 ${active ? 'text-white/85' : 'text-slate-400'}`}>
                                                                 {isWholesale
-                                                                    ? `Pieza ~${pack.factor} kg (≈ $${Number(pack.priceUsd).toFixed(2)})`
-                                                                    : 'Rebanado / Porcionado libre'}
+                                                                    ? `Empaque ~${pack.factor} ${weightUnit} (≈ $${Number(pack.priceUsd).toFixed(2)})`
+                                                                    : (isScaleWeight ? 'Rebanado / Porcionado libre' : `Fraccionado / Medida libre (${weightUnit})`)}
                                                             </span>
                                                         </button>
                                                     );
@@ -1187,7 +1186,7 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                         <div className="min-w-0 pr-2">
                                             <div className="flex items-center gap-1.5 mb-0.5 flex-wrap">
                                                 <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 uppercase tracking-wider flex items-center gap-1">
-                                                    <Scale size={9} /> {isWholesalePack ? `Mayor (${chosenPack.label})` : `Venta por ${weightUnit.toUpperCase()}`}
+                                                    {isScaleWeight ? <Scale size={9} /> : <Ruler size={9} />} {isWholesalePack ? `Mayor (${chosenPack.label})` : `Venta por ${weightUnit.toUpperCase()}`}
                                                 </span>
                                                 {currentStock !== null && !isNaN(currentStock) && (
                                                     <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
@@ -1214,7 +1213,7 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                     {/* Weight Presets */}
                                     <div>
                                         <label className="text-[9px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 mb-1.5 block">
-                                            {isWholesalePack ? `Selección Rápida de ${chosenPack.label}s (Luego ajusta el peso exacto de balanza abajo)` : 'Pesos Rápidos'}
+                                            {isWholesalePack ? `Selección Rápida de ${chosenPack.label}s` : (isScaleWeight ? 'Pesos Rápidos' : `Medidas Rápidas (${weightUnit})`)}
                                         </label>
                                         <div className="flex items-center gap-1.5 flex-wrap">
                                             {presets.map(p => {
@@ -1296,7 +1295,7 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                         <div className={`relative rounded-2xl transition-all border ${activeInput === 'WEIGHT' ? 'border-amber-500 ring-2 ring-amber-500/20 bg-amber-500/5' : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5'}`}>
                                             <div className="flex items-center justify-between px-3 pt-2">
                                                 <label className="text-[9px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                                                    <Scale size={11} className="text-amber-500" /> {isWholesalePack ? `Peso Real en Balanza de ${piecesSoldCount || 1} ${chosenPack.label}(s) (${weightUnit})` : `Peso Exacto (${weightUnit})`}
+                                                    {isScaleWeight ? <Scale size={11} className="text-amber-500" /> : <Ruler size={11} className="text-orange-500" />} {isWholesalePack ? `Cantidad real de ${piecesSoldCount || 1} ${chosenPack.label}(s) (${weightUnit})` : (isScaleWeight ? `Peso Exacto (${weightUnit})` : `Cantidad / Medida Exacta (${weightUnit})`)}
                                                 </label>
                                                 {activeInput === 'WEIGHT' && (
                                                     <span className="text-[8px] font-bold text-amber-500 uppercase">Activo</span>
@@ -1486,7 +1485,7 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                                 onClick={() => handleApplyPreset(0.5)}
                                                 className="h-10 bg-sky-50 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-sky-900/40 text-sky-600 dark:text-sky-400 font-bold text-xs rounded-md shadow-2xs border border-sky-200 dark:border-sky-900/40 transition-colors flex items-center justify-center cursor-pointer"
                                             >
-                                                ½ kg
+                                                ½ {weightUnit}
                                             </button>
                                         </div>
                                     </div>

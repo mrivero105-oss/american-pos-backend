@@ -18,6 +18,7 @@ import {
     RefreshCw, 
     FileText, 
     Scale, 
+    Ruler,
     Layers, 
     Volume2, 
     VolumeX, 
@@ -28,7 +29,7 @@ import {
     Hash
 } from 'lucide-react';
 import { CachedImage } from './CachedImage';
-import { formatStock, formatBs, isDualCurrencyMode, isDollarOnlyCountry, isSingleCurrencyCountry, getTaxLabel } from '../utils/format';
+import { formatStock, formatStockUnit, formatBs, isDualCurrencyMode, isDollarOnlyCountry, isSingleCurrencyCountry, getTaxLabel, isFractionalProduct, isScaleWeighedProduct } from '../utils/format';
 import { usePos } from '../hooks/PosContext';
 import { useAuth } from '../hooks/AuthContext';
 import SupervisorPinModal from './SupervisorPinModal';
@@ -53,8 +54,9 @@ const CartItem = memo(forwardRef(({
 }, ref) => {
     const isService = Boolean(item.isService || String(item.category || '').trim().toLowerCase() === 'servicios');
     const isCashAdvance = Boolean(item.isCashAdvance || (isService && /\bavance\b/i.test(String(item.originalName || item.name || ''))));
-    const isWeighed = !isService && !!(item.isSoldByWeight || item.stockUnit === 'kg' || item.isFractional);
-    const weightUnit = item.stockUnit || 'kg';
+    const isScaleWeighed = isScaleWeighedProduct(item);
+    const isWeighed = isFractionalProduct(item);
+    const weightUnit = formatStockUnit(item.stockUnit, isScaleWeighed);
     const isBulk = !isService && Boolean(item.isBulk);
     const isMidBulk = !isService && Boolean(item.isMidBulk);
     const isTaxExempt = item.taxRate === 0 || item.isExempt === true || item.exempt === true;
@@ -297,9 +299,15 @@ const CartItem = memo(forwardRef(({
                                     onClick={() => onEditWeight && onEditWeight(item)}
                                     className="flex items-center gap-1.5 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700/80 rounded-lg text-[11px] font-mono font-bold transition-all active:scale-95 cursor-pointer shadow-2xs"
                                 >
-                                    <Scale size={12} className="text-amber-600 dark:text-amber-400" />
+                                    {isScaleWeighed ? (
+                                        <Scale size={12} className="text-amber-600 dark:text-amber-400" />
+                                    ) : (
+                                        <Ruler size={12} className="text-orange-600 dark:text-orange-400" />
+                                    )}
                                     <span>{formatStock(item.quantity, 3)} {weightUnit}</span>
-                                    <span className="text-[9px] text-amber-600 underline font-bold ml-0.5">Pesar</span>
+                                    <span className="text-[9px] text-amber-600 underline font-bold ml-0.5">
+                                        {isScaleWeighed ? 'Pesar' : 'Medida'}
+                                    </span>
                                 </button>
                             ) : (
                                 <div className="inline-flex items-center h-7 rounded-lg border border-slate-300/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/80 overflow-hidden shadow-2xs">

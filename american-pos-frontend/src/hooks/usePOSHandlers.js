@@ -24,6 +24,9 @@ export const usePOSHandlers = ({
     fetchProducts,
     fetchCustomers,
     businessSettings,
+    taxSettings,
+    exchangeRate,
+    currencyMode,
     showNotification,
     navigate,
     setLastSale,
@@ -33,7 +36,7 @@ export const usePOSHandlers = ({
     const [processing, setProcessing] = useState(false);
     const [creatingCustomer, setCreatingCustomer] = useState(false);
 
-    const handleSaveQuotation = async () => {
+    const handleSaveQuotation = async (options = {}) => {
         if (localCart.length === 0) {
             toast.error('El carrito está vacío');
             playErrorSound();
@@ -42,30 +45,105 @@ export const usePOSHandlers = ({
         
         try {
             setProcessing(true);
-            const subtotal = localCart.reduce((acc, item) => {
+            const rawSubtotal = localCart.reduce((acc, item) => {
                 const itemTotal = VortexMathEngine.multiply(Number(item.price) || 0, Number(item.quantity) || 0);
                 return VortexMathEngine.add(acc, itemTotal);
             }, 0);
-            
+            const discountPct = Number(discountActive) || 0;
+            const discountAmt = discountPct > 0
+                ? VortexMathEngine.round(VortexMathEngine.multiply(rawSubtotal, discountPct / 100), 2)
+                : 0;
+            const ivaRatePct = Number(taxSettings?.ivaRate ?? businessSettings?.ivaRate ?? 16);
+            const taxableRaw = localCart.reduce((acc, item) => {
+                if (item.taxStatus === 'exento') return acc;
+                const itemTotal = VortexMathEngine.multiply(Number(item.price) || 0, Number(item.quantity) || 0);
+                return VortexMathEngine.add(acc, itemTotal);
+            }, 0);
+            const taxableAfterDisc = discountPct > 0
+                ? VortexMathEngine.multiply(taxableRaw, (100 - discountPct) / 100)
+                : taxableRaw;
+            const taxAmt = ivaRatePct > 0
+                ? VortexMathEngine.round(VortexMathEngine.multiply(taxableAfterDisc, ivaRatePct / 100), 2)
+                : 0;
+            const total = VortexMathEngine.round(VortexMathEngine.add(VortexMathEngine.subtract(rawSubtotal, discountAmt), taxAmt), 2);
+            const validDays = Number(options?.validDays) > 0 ? Number(options.validDays) : 7;
+            const validUntilIso = new Date(Date.now() + validDays * 86400000).toISOString();
+            const effRate = Number(exchangeRate) > 0 ? Number(exchangeRate) : (Number(localStorage.getItem('pos_exchange_rate')) || 1);
+
+            const normalizedItems = localCart.map((item) => ({
+                ...item,
+                productId: item.productId || String(item.id || '').replace(/__bulk$|__mid$|__w?pres_.*$|__srv_.*$/, ''),
+                sku: item.sku || '',
+                stockUnit: item.stockUnit || 'u',
+                isFractional: Boolean(item.isFractional),
+                quantity: Number(item.quantity) || 1,
+                price: Number(item.price) || 0,
+                subtotal: VortexMathEngine.round(VortexMathEngine.multiply(Number(item.price) || 0, Number(item.quantity) || 0), 2)
+            }));
+
             const quotationData = {
-                customerId: selectedCustomer || null,
+                customerId: (typeof selectedCustomer === 'object' ? selectedCustomer?.id : selectedCustomer) || activeCustomer?.id || null,
                 customerName: activeCustomer?.name || 'Cliente Genérico',
-                customerDocument: activeCustomer?.rif || activeCustomer?.document || '',
-                items: localCart,
-                total: subtotal,
+                customerDocument: activeCustomer?.idDocument || activeCustomer?.identification || activeCustomer?.rif || activeCustomer?.document || '',
+                customerPhone: activeCustomer?.phone || '',
+                customerEmail: activeCustomer?.email || '',
+                projectName: (options && typeof options === 'object' && options.projectName) ? String(options.projectName).trim() : '',
+                notes: (options && typeof options === 'object' && options.notes) ? String(options.notes).trim() : '',
+                items: normalizedItems,
+                subtotal: VortexMathEngine.round(rawSubtotal, 2),
+                discount: discountAmt,
+                tax: taxAmt,
+                total,
+                exchangeRate: effRate,
+                currency: currencyMode === 'VES' ? 'VES' : 'USD',
+                validUntil: validUntilIso,
+                expiresAt: validUntilIso,
                 status: 'pending',
                 date: new Date().toISOString()
             };
 
-            await api.post('/quotations', quotationData);
-            toast.success('Cotización guardada exitosamente');
+            let savedQuote = null;
+            try {
+                const res = await api.post('/quotations', quotationData);
+                savedQuote = res.data?.quotation || res.data || quotationData;
+            } catch (netErr) {
+                if (netErr.response && netErr.response.status >= 400 && netErr.response.status < 500) {
+                    throw netErr;
+                }
+                savedQuote = {
+                    ...quotationData,
+                    id: `quote_offline_${Date.now()}`,
+                    quotationNumber: `COT-OFF-${String(Date.now()).slice(-5)}`,
+                    isOffline: true
+                };
+            }
+
+            try {
+                await db.put('quotations', savedQuote);
+            } catch (dbErr) {
+                console.warn('[usePOSHandlers] No se pudo cachear cotización localmente:', dbErr?.message);
+            }
+
+            toast.success(`Cotización ${savedQuote.quotationNumber || ''} guardada exitosamente`);
             playSuccessSound();
             clearPosState();
             setLocalCart([]);
-            navigate('/quotations');
+            setDiscountActive(0);
+            if (typeof setLastSale === 'function' && typeof setIsReceiptOpen === 'function') {
+                setLastSale({
+                    ...savedQuote,
+                    documentType: 'cotizacion',
+                    taxAmount: savedQuote.tax ?? taxAmt,
+                    discountAmount: savedQuote.discount ?? discountAmt,
+                    _autoPrint: false
+                });
+                setIsReceiptOpen(true);
+            } else if (typeof navigate === 'function') {
+                navigate('/quotations');
+            }
         } catch (error) {
             console.error('Error saving quotation:', error);
-            toast.error('Error al guardar la cotización');
+            toast.error(error.response?.data?.error || 'Error al guardar la cotización');
             playErrorSound();
         } finally {
             setProcessing(false);
@@ -115,8 +193,9 @@ export const usePOSHandlers = ({
                     ...(saleData.taxInfo && typeof saleData.taxInfo === 'object' ? saleData.taxInfo : {}),
                     dailyTicketNumber: optimisticTicketNumber
                 },
-                customerId: saleData.customerId !== undefined ? saleData.customerId : selectedCustomer,
+                customerId: saleData.customerId !== undefined ? saleData.customerId : (typeof selectedCustomer === 'object' ? selectedCustomer?.id : selectedCustomer),
                 customerName: saleData.customerName || activeCustomer?.name || 'Cliente Ocasional',
+                priceListId: saleData.priceListId !== undefined ? saleData.priceListId : (activeCustomer?.priceListId || null),
                 promoDiscount: Number(saleData.promoDiscount || 0),
                 appliedPromotions: Array.isArray(saleData.appliedPromotions) ? saleData.appliedPromotions : [],
                 items: localCart.map(item => {
@@ -153,7 +232,9 @@ export const usePOSHandlers = ({
                         midBulkUnitName: item.midBulkUnitName || '',
                         batchNumber: item.batchNumber || null,
                         expirationDate: item.expirationDate || null,
-                        es_controlado: Boolean(item.es_controlado)
+                        es_controlado: Boolean(item.es_controlado),
+                        stockUnit: item.stockUnit || 'u',
+                        sku: item.sku || ''
                     };
                 })
             };
@@ -324,10 +405,20 @@ export const usePOSHandlers = ({
             
             if (activeQuotationId) {
                 try {
-                    await api.put(`/quotations/${activeQuotationId}`, { status: 'converted' });
+                    await api.post(`/quotations/${activeQuotationId}/convert`, {
+                        convertedSaleId: completedSale?.id || null
+                    });
                     setActiveQuotationId(null);
                 } catch (qError) {
-                    console.warn('[usePOSHandlers] Error marcando cotización convertida:', qError?.message);
+                    try {
+                        await api.put(`/quotations/${activeQuotationId}`, {
+                            status: 'converted',
+                            convertedSaleId: completedSale?.id || null
+                        });
+                        setActiveQuotationId(null);
+                    } catch (fallbackErr) {
+                        console.warn('[usePOSHandlers] Error marcando cotización convertida:', qError?.message || fallbackErr?.message);
+                    }
                 }
             }
 

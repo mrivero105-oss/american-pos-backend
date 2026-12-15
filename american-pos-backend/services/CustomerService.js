@@ -156,11 +156,16 @@ class CustomerService {
             creditLimitDays,
             isCreditBlocked,
             allowOverdueCredit,
-            notes
+            notes,
+            priceListId,
+            customerType
         } = customerData;
 
         const normalizedBlocked = Boolean(isCreditBlocked);
         const normalizedAllowOverdue = normalizedBlocked ? false : Boolean(allowOverdueCredit);
+        const normalizedCustomerType = ['retail', 'contractor', 'company'].includes(String(customerType || '').toLowerCase())
+            ? String(customerType).toLowerCase()
+            : 'retail';
 
         const newCustomer = await Customer.create({
             id: generateRobustId(),
@@ -176,6 +181,8 @@ class CustomerService {
             isCreditBlocked: normalizedBlocked,
             allowOverdueCredit: normalizedAllowOverdue,
             notes,
+            priceListId: priceListId ? String(priceListId).trim() : null,
+            customerType: normalizedCustomerType,
             creditBalance: 0
         });
 
@@ -210,7 +217,9 @@ class CustomerService {
             notes,
             isVIP,
             isActive,
-            loyaltyPoints
+            loyaltyPoints,
+            priceListId,
+            customerType
         } = updateData;
         const roleLower = String(reqUser?.role || '').toLowerCase();
         const isPrivilegedCustomerEditor = ['superadmin', 'admin', 'owner', 'supervisor'].includes(roleLower)
@@ -223,8 +232,14 @@ class CustomerService {
         if (phone !== undefined) sanitizedUpdate.phone = phone;
         if (address !== undefined) sanitizedUpdate.address = address;
         if (notes !== undefined) sanitizedUpdate.notes = notes;
-        // Campos sensibles de crédito, fidelización y estado: restringidos a roles privilegiados (anti mass-assignment)
+        if (customerType !== undefined && ['retail', 'contractor', 'company'].includes(String(customerType).toLowerCase())) {
+            sanitizedUpdate.customerType = String(customerType).toLowerCase();
+        }
+        // Campos sensibles de crédito, tarifas, fidelización y estado: restringidos a roles privilegiados (anti mass-assignment)
         if (isPrivilegedCustomerEditor) {
+            if (priceListId !== undefined) {
+                sanitizedUpdate.priceListId = priceListId ? String(priceListId).trim() : null;
+            }
             if (creditLimit !== undefined) sanitizedUpdate.creditLimit = Number(creditLimit);
             if (creditLimitDays !== undefined) sanitizedUpdate.creditLimitDays = Math.max(0, parseInt(creditLimitDays, 10) || 0);
             if (isCreditBlocked !== undefined) {

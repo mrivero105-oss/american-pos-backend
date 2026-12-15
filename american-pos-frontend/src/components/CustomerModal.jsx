@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { X, Save, User, CreditCard, Phone, Mail, MapPin, Star, MessageCircle, Zap, BookOpen, FileText, Maximize2, Minimize2, Wallet, Unlock, Lock, CalendarClock } from 'lucide-react';
+import { X, Save, User, CreditCard, Phone, Mail, MapPin, Star, MessageCircle, Zap, BookOpen, FileText, Maximize2, Minimize2, Wallet, Unlock, Lock, CalendarClock, Tag, Briefcase } from 'lucide-react';
 import BaseModal from './BaseModal';
 import api from '../services/api';
 import toast from 'react-hot-toast';
@@ -19,7 +19,10 @@ export default function CustomerModal({ isOpen, onClose, onSave, customer = null
         isVIP: false,
         isCreditBlocked: false,
         allowOverdueCredit: false,
+        customerType: 'retail',
+        priceListId: '',
     });
+    const [priceLists, setPriceLists] = useState([]);
 
     // Expandido por defecto al tamaño de la pantalla
     const [isMaximized, setIsMaximized] = useState(true);
@@ -42,6 +45,8 @@ export default function CustomerModal({ isOpen, onClose, onSave, customer = null
                 isVIP: !!customer.isVIP,
                 isCreditBlocked: !!customer.isCreditBlocked,
                 allowOverdueCredit: !!customer.allowOverdueCredit,
+                customerType: customer.customerType || 'retail',
+                priceListId: customer.priceListId || '',
             });
         } else {
             setFormData({
@@ -57,7 +62,14 @@ export default function CustomerModal({ isOpen, onClose, onSave, customer = null
                 isVIP: false,
                 isCreditBlocked: false,
                 allowOverdueCredit: false,
+                customerType: 'retail',
+                priceListId: '',
             });
+        }
+        if (isOpen) {
+            api.get('/warehouses/price-lists/list', { timeout: 3000 })
+                .then(res => setPriceLists(Array.isArray(res.data) ? res.data : []))
+                .catch(() => setPriceLists([]));
         }
     }, [customer, isOpen]);
 
@@ -85,6 +97,8 @@ export default function CustomerModal({ isOpen, onClose, onSave, customer = null
             isVIP: !!formData.isVIP,
             isCreditBlocked: !!formData.isCreditBlocked,
             allowOverdueCredit: formData.isCreditBlocked ? false : !!formData.allowOverdueCredit,
+            customerType: formData.customerType || 'retail',
+            priceListId: formData.priceListId || null,
         };
         onSave(payload);
     };
@@ -381,6 +395,50 @@ export default function CustomerModal({ isOpen, onClose, onSave, customer = null
                                         <div 
                                             className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${formData.isVIP ? 'translate-x-6' : 'translate-x-0'}`}
                                         />
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Clasificación Comercial y Tarifa / Lista de Precios */}
+                            <div className="bg-slate-50 dark:bg-slate-950/60 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
+                                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 uppercase tracking-wider">
+                                    <Briefcase size={15} className="text-indigo-500" /> Tipo de Cliente y Tarifa
+                                </span>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <div className="space-y-1">
+                                        <label htmlFor="field-customer-type" className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                                            Categoría Comercial
+                                        </label>
+                                        <select
+                                            id="field-customer-type"
+                                            name="customerType"
+                                            value={formData.customerType}
+                                            onChange={handleChange}
+                                            className="w-full px-3 h-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:border-primary-500 focus:ring-1 focus:ring-primary-500 outline-none text-slate-900 dark:text-white text-xs font-semibold"
+                                        >
+                                            <option value="retail">Detal / Público General</option>
+                                            <option value="contractor">Contratista / Maestro de Obra</option>
+                                            <option value="company">Constructora / Empresa</option>
+                                        </select>
+                                    </div>
+                                    <div className="space-y-1">
+                                        <label htmlFor="field-customer-pricelist" className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1">
+                                            <Tag size={11} className="text-indigo-500" /> Lista de Precios
+                                        </label>
+                                        <select
+                                            id="field-customer-pricelist"
+                                            name="priceListId"
+                                            value={formData.priceListId}
+                                            onChange={handleChange}
+                                            className="w-full px-3 h-10 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:border-primary-500 focus:ring-1 focus:ring-primary-500 outline-none text-slate-900 dark:text-white text-xs font-semibold"
+                                        >
+                                            <option value="">Precio Base (Detal)</option>
+                                            {priceLists.map(pl => (
+                                                <option key={pl.id} value={pl.id}>
+                                                    {pl.name} {Number(pl.defaultPercentage) ? `(${Number(pl.defaultPercentage) > 0 ? '+' : ''}${pl.defaultPercentage}%)` : ''}
+                                                </option>
+                                            ))}
+                                        </select>
                                     </div>
                                 </div>
                             </div>

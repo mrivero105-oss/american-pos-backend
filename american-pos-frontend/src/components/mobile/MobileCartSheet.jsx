@@ -1,12 +1,13 @@
 import { motion, AnimatePresence, useDragControls } from 'framer-motion';
-import { ShoppingCart, Trash2, X, User, UserCheck, Percent, PauseCircle, Store, ArrowRight, Utensils } from 'lucide-react';
+import { ShoppingCart, Trash2, X, User, UserCheck, Percent, PauseCircle, Store, ArrowRight, Utensils, FileText, StickyNote } from 'lucide-react';
 import { getRegionConfig } from '../../utils/regionConfig';
+import { formatStock, formatStockUnit, isFractionalProduct } from '../../utils/format';
 
 const cleanProdId = (rawId) => String(rawId || '').replace(/__bulk$|__mid$|__pres_.*$|__wpres_.*$|__srv_.*$/, '');
 const getPackFactor = (prod) => {
   if (!prod) return 1;
   const f = Number(prod.factorConversion || prod.unitsMultiplier || 0);
-  if (f > 1) return f;
+  if (f > 0 && f !== 1) return f;
   if (prod.isBulk) return Math.max(1, Number(prod.unitsPerBulk) || 1);
   if (prod.isMidBulk) return Math.max(1, Number(prod.unitsPerMidBulk) || 1);
   return 1;
@@ -45,9 +46,11 @@ export default function MobileCartSheet({
   totalBS,
   handleHoldSale,
   handleSendPreSaleToMainRegister,
+  onSaveQuotation = null,
   onProceedToCheckout,
   selectedTable = null,
   orderNotes = '',
+  setOrderNotes = null,
   onOpenTableSelect,
   isRestaurantBusiness = false
 }) {
@@ -223,6 +226,30 @@ export default function MobileCartSheet({
               </div>
               )}
 
+              {/* Nota de despacho / obra (para ferreterías y comercios no gastronómicos) */}
+              {!isRestaurantBusiness && !selectedTable && setOrderNotes && (
+                <div className={`px-3.5 py-1.5 border-b ${T.border} bg-slate-500/5 flex items-center gap-2 text-xs shrink-0`}>
+                  <StickyNote size={13} className="text-indigo-400 shrink-0" />
+                  <input
+                    type="text"
+                    value={orderNotes}
+                    onChange={(e) => setOrderNotes(e.target.value)}
+                    placeholder="Nota de despacho / obra / corte (opcional)..."
+                    className={`flex-1 bg-transparent outline-none text-[11px] font-semibold ${T.textPrimary} placeholder-slate-400`}
+                  />
+                  {orderNotes && (
+                    <button
+                      type="button"
+                      onClick={() => setOrderNotes('')}
+                      className="text-slate-400 hover:text-slate-200 p-0.5 cursor-pointer"
+                      aria-label="Limpiar nota"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Lista de Productos en el Carrito con Gesto Swipe to Delete */}
               <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2 custom-scrollbar">
                 {cart.length === 0 ? (
@@ -259,8 +286,11 @@ export default function MobileCartSheet({
                       ? (productsMap ? (productsMap.get(baseId) || prod) : (Array.isArray(products) ? (products.find(p => String(p.id) === baseId) || prod) : prod))
                       : prod;
                     const packFactor = getPackFactor(prod);
+                    const isPackItem = Boolean(prod.isBulk || prod.isMidBulk || prod.presentationId || (packFactor > 0 && packFactor !== 1));
+                    const isFractionalItem = !isPackItem && isFractionalProduct(prod);
+                    const unitShort = formatStockUnit(prod.stockUnit || 'u');
                     const rawBaseStock = Math.max(0, Number(latestProd.stockQuantity ?? latestProd.stock ?? 0));
-                    const itemMaxStock = unlimited ? Infinity : (packFactor > 1 ? Math.floor(rawBaseStock / packFactor) : rawBaseStock);
+                    const itemMaxStock = unlimited ? Infinity : (isPackItem && packFactor > 0 ? Math.floor((rawBaseStock / packFactor) + 1e-9) : rawBaseStock);
                     const atMaxStock = !unlimited && item.quantity >= itemMaxStock;
 
                     return (
@@ -297,12 +327,12 @@ export default function MobileCartSheet({
                             <h4 className={`font-bold text-xs ${T.textPrimary} truncate`}>{item.product.name || item.product.nombre}</h4>
                             {item.product.isBulk && (
                               <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-black">
-                                📦 {item.product.bulkUnitName || 'Caja'} x{item.product.unitsPerBulk}
+                                📦 {item.product.bulkUnitName || 'Caja'} x{Number(item.product.unitsPerBulk) || 1}
                               </span>
                             )}
                             {item.product.isMidBulk && (
                               <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-black">
-                                📦 {item.product.midBulkUnitName || 'Media'} x{item.product.unitsPerMidBulk}
+                                📦 {item.product.midBulkUnitName || 'Media'} x{Number(item.product.unitsPerMidBulk) || 1}
                               </span>
                             )}
                             {item.product.isCustom && (
@@ -312,7 +342,7 @@ export default function MobileCartSheet({
                           <p className="text-xs text-emerald-700 dark:text-emerald-400 font-extrabold mt-0.5 font-mono">
                             ${Number(item.finalSubtotal).toFixed(2)}
                             <span className={`${T.textMuted} text-[10px] ml-1 font-sans`}>
-                              (${Number(item.product.price).toFixed(2)} c/u{!unlimited ? ` • Disp: ${itemMaxStock}` : ''})
+                              (${Number(item.product.price).toFixed(2)}{!isPackItem && unitShort !== 'u' ? `/${unitShort}` : ' c/u'}{!unlimited ? ` • Disp: ${formatStock(itemMaxStock, 3)}${!isPackItem && unitShort !== 'u' ? ` ${unitShort}` : ''}` : ''})
                             </span>
                           </p>
                         </div>
@@ -321,7 +351,13 @@ export default function MobileCartSheet({
                           <button
                             type="button"
                             aria-label="Disminuir cantidad"
-                            onClick={() => updateQuantity(item.product.id, -1)}
+                            onClick={() => {
+                              if (isFractionalItem && Number(item.quantity) <= 1) {
+                                openQuantityModal(item);
+                              } else {
+                                updateQuantity(item.product.id, -1);
+                              }
+                            }}
                             className={`min-w-[44px] min-h-[44px] ${T.btnGhost} border ${T.border} rounded-xl flex items-center justify-center font-black text-base cursor-pointer active:scale-90`}
                           >
                             -
@@ -330,9 +366,9 @@ export default function MobileCartSheet({
                             type="button"
                             onClick={() => openQuantityModal(item)}
                             className={`font-black text-xs px-2.5 min-h-[44px] min-w-[44px] rounded-xl border ${T.border} ${T.btnGhost} cursor-pointer hover:border-emerald-600 active:scale-95 transition-all text-center font-mono`}
-                            title="Tocar para teclado numérico y pesaje a granel"
+                            title="Tocar para teclado numérico / medida exacta"
                           >
-                            {item.quantity}
+                            {formatStock(item.quantity, 3)}{!isPackItem && unitShort !== 'u' ? ` ${unitShort}` : ''}
                           </button>
                           <button
                             type="button"
@@ -410,22 +446,35 @@ export default function MobileCartSheet({
 
                 {cart.length > 0 ? (
                   <div className="space-y-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <button
+                        type="button"
                         onClick={handleHoldSale}
-                        className={`flex-1 py-2.5 px-3 rounded-[7px] border ${T.btnGhost} font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-95`}
+                        className={`flex-1 py-2.5 px-2.5 rounded-[7px] border ${T.btnGhost} font-black text-[11px] flex items-center justify-center gap-1 cursor-pointer active:scale-95`}
                         title="Pausar venta localmente para atender a otro cliente"
                       >
-                        <PauseCircle size={15} className="text-amber-500" />
+                        <PauseCircle size={14} className="text-amber-500 shrink-0" />
                         <span>Pausar</span>
                       </button>
+                      {onSaveQuotation && (
+                        <button
+                          type="button"
+                          onClick={onSaveQuotation}
+                          className="flex-1 py-2.5 px-2.5 rounded-[7px] bg-indigo-600/15 hover:bg-indigo-600/25 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30 font-black text-[11px] flex items-center justify-center gap-1 cursor-pointer active:scale-95"
+                          title="Guardar como Cotización / Presupuesto PDF"
+                        >
+                          <FileText size={14} className="shrink-0" />
+                          <span>Cotizar</span>
+                        </button>
+                      )}
                       <button
+                        type="button"
                         onClick={handleSendPreSaleToMainRegister}
-                        className="flex-1 py-2.5 px-3 rounded-[7px] bg-[#0a0d12] hover:bg-[#161c26] text-white border border-[#1e242e] font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 shadow-xs transition-all"
+                        className="flex-1 py-2.5 px-2.5 rounded-[7px] bg-[#0a0d12] hover:bg-[#161c26] text-white border border-[#1e242e] font-black text-[11px] flex items-center justify-center gap-1 cursor-pointer active:scale-95 shadow-xs transition-all"
                         title="Enviar preventa a la PC de Caja Principal para que el cliente pague allí"
                       >
-                        <Store size={15} />
-                        <span>Enviar a Caja</span>
+                        <Store size={14} className="shrink-0" />
+                        <span>A Caja</span>
                       </button>
                     </div>
                     <button 

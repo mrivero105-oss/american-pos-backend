@@ -6,7 +6,7 @@
  * estadísticas extendidas e índices B-Tree/GIN.
  */
 
-const TARGET_SCHEMA_VERSION = 240502;
+const TARGET_SCHEMA_VERSION = 240601;
 const POST_CONNECT_SCHEMA_MARKER = `post_connect:${TARGET_SCHEMA_VERSION}`;
 
 // Conservado por compatibilidad de exportación; el esquema en PostgreSQL se gestiona vía runPostConnectMigrations
@@ -436,15 +436,36 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             'ALTER TABLE "Customers" ADD COLUMN IF NOT EXISTS "loyaltyPoints" NUMERIC(20, 6) DEFAULT 0;',
             'ALTER TABLE "Customers" ADD COLUMN IF NOT EXISTS "isVIP" BOOLEAN DEFAULT FALSE;',
             'ALTER TABLE "Customers" ADD COLUMN IF NOT EXISTS "isActive" BOOLEAN DEFAULT TRUE;',
+            'ALTER TABLE "Customers" ADD COLUMN IF NOT EXISTS "priceListId" VARCHAR(255);',
+            'ALTER TABLE "Customers" ADD COLUMN IF NOT EXISTS "customerType" VARCHAR(64) DEFAULT \'retail\';',
 
             // Products
             'ALTER TABLE "Products" ADD COLUMN IF NOT EXISTS "principio_activo" VARCHAR(255);',
+            'ALTER TABLE "Products" ADD COLUMN IF NOT EXISTS "sku" VARCHAR(128);',
+            'ALTER TABLE "Products" ADD COLUMN IF NOT EXISTS "brand" VARCHAR(160);',
+            'ALTER TABLE "Products" ADD COLUMN IF NOT EXISTS "location" VARCHAR(160);',
+            'ALTER TABLE "Products" ADD COLUMN IF NOT EXISTS "specs" TEXT;',
             'ALTER TABLE "Products" ADD COLUMN IF NOT EXISTS "allowNegative" BOOLEAN DEFAULT FALSE;',
             'ALTER TABLE "Products" ADD COLUMN IF NOT EXISTS "taxStatus" VARCHAR(255) DEFAULT \'gravable\';',
             'ALTER TABLE "Products" ADD COLUMN IF NOT EXISTS "stockUnit" VARCHAR(255) DEFAULT \'kg\';',
             'ALTER TABLE "Products" ADD COLUMN IF NOT EXISTS "stockUnits" NUMERIC(20, 6) DEFAULT NULL;',
             'ALTER TABLE "Products" ADD COLUMN IF NOT EXISTS "bulkBarcode" VARCHAR(255);',
             'ALTER TABLE "Products" ADD COLUMN IF NOT EXISTS "midBulkBarcode" VARCHAR(255);',
+
+            // Quotations (presupuestos completos para ferretería y B2B)
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "quotationNumber" VARCHAR(64);',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "customerPhone" VARCHAR(80);',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "customerEmail" VARCHAR(160);',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "projectName" VARCHAR(255);',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "branchId" VARCHAR(255);',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "subtotal" NUMERIC(20, 6) DEFAULT 0;',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "tax" NUMERIC(20, 6) DEFAULT 0;',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "discount" NUMERIC(20, 6) DEFAULT 0;',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "exchangeRate" NUMERIC(20, 6);',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "currency" VARCHAR(16) DEFAULT \'USD\';',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "paymentTerms" VARCHAR(255);',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "expiresAt" VARCHAR(64);',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "convertedSaleId" VARCHAR(255);',
 
             // CashShifts & Promotions extras
             'ALTER TABLE "CashShifts" ADD COLUMN IF NOT EXISTS "allowedCategories" JSONB DEFAULT \'[]\'::jsonb;',
@@ -794,6 +815,11 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             'CREATE INDEX IF NOT EXISTS idx_products_company_price ON "Products"("companyId", "price")',
             'CREATE INDEX IF NOT EXISTS idx_products_unaccent_trgm ON "Products" USING gin (public.immutable_unaccent(lower("name")) gin_trgm_ops)',
             'CREATE INDEX IF NOT EXISTS idx_products_active_trgm ON "Products" USING gin (public.immutable_unaccent(lower(COALESCE("principio_activo", \'\'))) gin_trgm_ops)',
+            'CREATE INDEX IF NOT EXISTS idx_products_sku_trgm ON "Products" USING gin (LOWER(COALESCE("sku", \'\')) gin_trgm_ops)',
+            'CREATE INDEX IF NOT EXISTS idx_products_brand_trgm ON "Products" USING gin (public.immutable_unaccent(lower(COALESCE("brand", \'\'))) gin_trgm_ops)',
+            'CREATE INDEX IF NOT EXISTS idx_products_location_trgm ON "Products" USING gin (public.immutable_unaccent(lower(COALESCE("location", \'\'))) gin_trgm_ops)',
+            'CREATE INDEX IF NOT EXISTS idx_customers_price_list ON "Customers" ("companyId", "priceListId") WHERE "priceListId" IS NOT NULL',
+            'CREATE INDEX IF NOT EXISTS idx_quotations_company_date ON "Quotations" ("companyId", "date" DESC)',
             'CREATE INDEX IF NOT EXISTS idx_products_barcode_trgm ON "Products" USING gin (COALESCE("barcode", \'\') gin_trgm_ops)',
             'CREATE INDEX IF NOT EXISTS idx_products_bulk_barcode_trgm ON "Products" USING gin (COALESCE("bulkBarcode", \'\') gin_trgm_ops)',
             'CREATE INDEX IF NOT EXISTS idx_products_midbulk_barcode_trgm ON "Products" USING gin (COALESCE("midBulkBarcode", \'\') gin_trgm_ops)',

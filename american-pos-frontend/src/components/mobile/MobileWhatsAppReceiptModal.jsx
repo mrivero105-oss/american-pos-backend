@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Share2, X, Phone, Copy, Smartphone, Image as ImageIcon, FileText, RefreshCw } from 'lucide-react';
 import { useMobileKeyboardViewport } from '../../hooks/useMobileKeyboardViewport';
 import { shareThermalReceiptPdf } from '../../utils/mobilePdfReceipt';
+import { formatStock, formatStockUnit } from '../../utils/format';
 
 /**
  * Renderiza un ticket térmico nítido en alta resolución (PNG base64) usando Canvas 2D nativo,
@@ -18,12 +19,13 @@ function renderThermalReceiptToPngDataUrl(sale, businessInfo = {}, exchangeRate 
   const companyName = String(businessInfo?.name || localStorage.getItem('company_name') || 'ISAAC POS').toUpperCase();
   const companyRif = String(businessInfo?.rif || localStorage.getItem('company_rif') || '');
   const companyPhone = String(businessInfo?.phone || '');
+  const isQuotation = sale?.documentType === 'cotizacion' || sale?.documentType === 'presupuesto';
   const docLabel = sale?.documentType === 'nota_entrega'
     ? 'NOTA DE ENTREGA COMERCIAL'
-    : sale?.documentType === 'cotizacion'
+    : isQuotation
       ? 'PRESUPUESTO / COTIZACIÓN'
       : 'COMPROBANTE DE VENTA';
-  const docNum = String(sale?.invoiceNumber || sale?.code || 'TICKET');
+  const docNum = String(sale?.quotationNumber || sale?.invoiceNumber || sale?.code || 'TICKET');
   const dateStr = sale?.date
     ? new Date(sale.date).toLocaleString('es-VE', { dateStyle: 'short', timeStyle: 'short' })
     : new Date().toLocaleString('es-VE', { dateStyle: 'short', timeStyle: 'short' });
@@ -109,8 +111,9 @@ function renderThermalReceiptToPngDataUrl(sale, businessInfo = {}, exchangeRate 
     const qty = Number(item.quantity || 1);
     const name = String(item.product?.name || item.name || item.product?.nombre || 'Producto').trim();
     const sub = Number(item.finalSubtotal ?? (Number(item.price ?? item.product?.price ?? 0) * qty));
-    const qtyText = Number.isInteger(qty) ? `${qty}x` : `${qty.toFixed(2)}x`;
-    drawRow(`${qtyText} ${name.slice(0, 23)}`, `$${sub.toFixed(2)}`, '700 19px monospace', '#0f172a', 30);
+    const u = formatStockUnit(item.stockUnit || item.product?.stockUnit || 'u');
+    const qtyText = `${formatStock(qty, 3)}${u !== 'u' ? u : 'x'}`;
+    drawRow(`${qtyText} ${name.slice(0, 22)}`, `$${sub.toFixed(2)}`, '700 19px monospace', '#0f172a', 30);
   }
 
   y += 4;
@@ -131,14 +134,18 @@ function renderThermalReceiptToPngDataUrl(sale, businessInfo = {}, exchangeRate 
       30
     );
   }
-  drawRow('Forma de pago:', method.slice(0, 20), '600 18px monospace', '#334155', 26);
-  if (refCode) {
-    drawRow('Referencia:', `#${String(refCode).slice(0, 20)}`, '800 18px monospace', '#0f172a', 26);
+  if (!isQuotation) {
+    drawRow('Forma de pago:', method.slice(0, 20), '600 18px monospace', '#334155', 26);
+    if (refCode) {
+      drawRow('Referencia:', `#${String(refCode).slice(0, 20)}`, '800 18px monospace', '#0f172a', 26);
+    }
+  } else if (sale?.validUntil || sale?.expiresAt) {
+    drawRow('Válido hasta:', new Date(sale.validUntil || sale.expiresAt).toLocaleDateString(), '600 18px monospace', '#334155', 26);
   }
 
   y += 6;
   drawDivider();
-  drawCentered('¡Gracias por su compra!', '800 20px sans-serif', '#0f172a', 26);
+  drawCentered(isQuotation ? 'PRESUPUESTO • NO VÁLIDO COMO FACTURA' : '¡Gracias por su compra!', '800 18px sans-serif', '#0f172a', 26);
   drawCentered('Comprobante digital ecológico • Isaac POS', '600 15px sans-serif', '#64748b', 20);
 
   return canvas.toDataURL('image/png');

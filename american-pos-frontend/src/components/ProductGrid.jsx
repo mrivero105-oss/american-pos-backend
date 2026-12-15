@@ -21,6 +21,7 @@ const MobileBarcodeScannerModal = lazy(() => import('./MobileBarcodeScannerModal
 import { usePos } from '../hooks/PosContext';
 import useHorizontalScroll from '../hooks/useHorizontalScroll';
 import { hapticTap } from '../utils/haptics';
+import { isHardwareBusinessMode } from '../utils/format';
 
 // Native-speed uncontrolled SearchBox with zero IME/keyboard interference
 const SearchBox = memo(function SearchBox({ searchTerm, onSearchChange, onBarcodeScan, searchInputRef, onKeyDown, onOpenScanner, totalCount }) {
@@ -125,7 +126,7 @@ const SearchBox = memo(function SearchBox({ searchTerm, onSearchChange, onBarcod
                 type="text"
                 data-pos-search="true"
                 defaultValue={searchTerm || ''}
-                placeholder={isMobileScreen ? "Buscar..." : "Buscar producto o escanear..."}
+                placeholder={isMobileScreen ? "Buscar..." : (isHardwareBusinessMode() ? 'Buscar medida (1/2", 10mm), marca, SKU o ubicación...' : "Buscar producto o escanear...")}
                 autoComplete="off"
                 autoCorrect="off"
                 autoCapitalize="off"
@@ -240,6 +241,7 @@ const ProductGrid = memo(function ProductGrid({
     allowedCategories: propAllowedCategories = [],
     allowedProducts: propAllowedProducts = [],
     activeCustomer,
+    activePriceList = null,
     onSelectCustomer,
     onOpenNewCustomer,
     onEditCustomer,
@@ -443,9 +445,14 @@ const ProductGrid = memo(function ProductGrid({
                                             <span className="text-xs sm:text-[12.5px] font-bold text-slate-900 dark:text-slate-100 leading-tight truncate">
                                                 {activeCustomer.name}
                                             </span>
-                                            {(activeCustomer.idDocument || activeCustomer.identification) && (
-                                                <span className="text-[10px] font-mono font-medium text-slate-400 dark:text-slate-500 truncate leading-none">
-                                                    {activeCustomer.idDocument || activeCustomer.identification}
+                                            {(activeCustomer.idDocument || activeCustomer.identification || activePriceList) && (
+                                                <span className="text-[10px] font-mono font-medium text-slate-400 dark:text-slate-500 truncate leading-none flex items-center gap-1">
+                                                    <span>{activeCustomer.idDocument || activeCustomer.identification}</span>
+                                                    {activePriceList && (
+                                                        <span className="px-1 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 font-sans font-bold text-[9px]">
+                                                            {activePriceList.name}
+                                                        </span>
+                                                    )}
                                                 </span>
                                             )}
                                         </div>

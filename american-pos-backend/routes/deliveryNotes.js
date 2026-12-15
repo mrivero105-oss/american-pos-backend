@@ -230,9 +230,10 @@ router.put('/:id/convert', validate(convertDeliveryNoteSchema), async (req, res)
                         customerId: customer.id,
                         saleId: note.id,
                         amount: noteTotal,
-                        type: 'debt',
-                        date: nowIso,
-                        notes: `Conversión de Albarán #${note.id.slice(0, 8)} a Factura`,
+                        type: 'charge',
+                        timestamp: nowIso,
+                        description: `Conversión de Albarán #${note.id.slice(0, 8)} a Factura`,
+                        balanceAfter: nextDebt,
                         companyId: req.user.companyId
                     }, { transaction: t });
                 }

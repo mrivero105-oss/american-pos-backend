@@ -11,6 +11,7 @@ import { buildPresentationFormState, buildPresentationPayload } from '../../doma
 import { isOfflineNoNetworkMode } from '../../domain/salesOffline';
 import { playSuccessSound, playErrorSound } from '../../utils/sounds';
 import { triggerHaptic } from '../../utils/haptics';
+import { isHardwareBusinessMode } from '../../utils/format';
 
 const stripAccents = (str = '') =>
   String(str).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -61,11 +62,17 @@ export function useMobileQuickForms({
     id: null,
     name: '',
     barcode: '',
+    sku: '',
+    brand: '',
+    location: '',
+    specs: '',
     category: 'General',
     priceUSD: '',
     priceBS: '',
     costUSD: '',
     stock: '0',
+    stockUnit: 'u',
+    isFractional: false,
     taxStatus: 'gravable',
     imageUri: '',
     isNew: false
@@ -119,10 +126,12 @@ export function useMobileQuickForms({
   }, [customers, customerSearch]);
 
   const selectableCategories = useMemo(() => {
+    const defaultCats = isHardwareBusinessMode()
+      ? ['General', 'Plomería', 'Electricidad', 'Pinturas', 'Herramientas', 'Tornillería', 'Construcción', 'Cerrajería', 'Iluminación', 'Adhesivos']
+      : ['General', 'Alimentos', 'Bebidas', 'Charcutería', 'Golosinas', 'Limpieza', 'Cuidado Personal', 'Farmacia', 'Varios'];
     const base = [
       ...normalizedCategories.filter((c) => c !== 'Todos'),
-      'General', 'Alimentos', 'Bebidas', 'Charcutería', 'Golosinas',
-      'Limpieza', 'Cuidado Personal', 'Farmacia', 'Varios'
+      ...defaultCats
     ];
     if (productFormData.category && productFormData.category.trim()) {
       base.unshift(productFormData.category.trim());
@@ -298,6 +307,10 @@ export function useMobileQuickForms({
       id: product.id,
       name: product.name || product.nombre || '',
       barcode: product.barcode || product.codigo_barras || '',
+      sku: product.sku || '',
+      brand: product.brand || '',
+      location: product.location || '',
+      specs: product.specs || '',
       category: product.category || product.categoria || 'General',
       priceUSD: priceU ? String(priceU) : '',
       priceBS: priceB ? String(priceB.toFixed(2)) : '',
@@ -305,7 +318,8 @@ export function useMobileQuickForms({
       margin: computedMargin,
       stock: String(product.stockQuantity ?? product.stock ?? 0),
       minStock: String(product.minStock ?? 2),
-      stockUnit: product.stockUnit || 'und',
+      stockUnit: product.stockUnit || 'u',
+      isFractional: Boolean(product.isFractional),
       isSoldByWeight: Boolean(product.isSoldByWeight),
       allowNegative: Boolean(product.allowNegative),
       taxStatus: product.taxStatus || 'gravable',
@@ -334,6 +348,10 @@ export function useMobileQuickForms({
       id: null,
       name: '',
       barcode: rawBarcode || `750${Math.floor(100000000 + Math.random() * 900000000)}`,
+      sku: '',
+      brand: '',
+      location: '',
+      specs: '',
       category: selectedCategory !== 'Todos' ? selectedCategory : 'General',
       priceUSD: '',
       priceBS: '',
@@ -341,7 +359,8 @@ export function useMobileQuickForms({
       margin: '30',
       stock: '10',
       minStock: '2',
-      stockUnit: 'und',
+      stockUnit: 'u',
+      isFractional: false,
       isSoldByWeight: false,
       allowNegative: false,
       taxStatus: 'gravable',
@@ -474,6 +493,10 @@ export function useMobileQuickForms({
       name,
       nombre: name,
       barcode,
+      sku: productFormData.sku ? productFormData.sku.trim() : null,
+      brand: productFormData.brand ? productFormData.brand.trim() : null,
+      location: productFormData.location ? productFormData.location.trim() : null,
+      specs: productFormData.specs ? productFormData.specs.trim() : null,
       category: productFormData.category || 'General',
       categoria: productFormData.category || 'General',
       price,
@@ -483,7 +506,8 @@ export function useMobileQuickForms({
       stockQuantity: stock,
       stock,
       minStock: parseFloat(productFormData.minStock) || 0,
-      stockUnit: productFormData.stockUnit || 'und',
+      stockUnit: productFormData.stockUnit || 'u',
+      isFractional: Boolean(productFormData.isFractional),
       isSoldByWeight: Boolean(productFormData.isSoldByWeight),
       allowNegative: Boolean(productFormData.allowNegative),
       taxStatus: productFormData.taxStatus || 'gravable',

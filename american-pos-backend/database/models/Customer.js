@@ -17,7 +17,9 @@ const Customer = sequelize.define('Customer', {
     allowOverdueCredit: { type: DataTypes.BOOLEAN, defaultValue: false },
     loyaltyPoints: { type: DataTypes.DECIMAL(20, 6), defaultValue: 0 },
     isVIP: { type: DataTypes.BOOLEAN, defaultValue: false },
-    isActive: { type: DataTypes.BOOLEAN, defaultValue: true }
+    isActive: { type: DataTypes.BOOLEAN, defaultValue: true },
+    priceListId: { type: DataTypes.STRING, allowNull: true },
+    customerType: { type: DataTypes.STRING, defaultValue: 'retail' }
 });
 
 module.exports = Customer;

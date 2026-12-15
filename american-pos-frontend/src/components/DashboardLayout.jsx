@@ -103,7 +103,7 @@ export default function DashboardLayout() {
     const { user, logout, appLock, hasPermission } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
-    const { registerId, registerDisplayName, currencyMode, exchangeRate, euroRate, fetchExchangeRate, country, isUsdOnly } = usePos();
+    const { registerId, registerDisplayName, currencyMode, exchangeRate, euroRate, fetchExchangeRate, country, isUsdOnly, businessMode } = usePos();
     const [isCashModalOpen, setIsCashModalOpen] = useState(false);
     const [isExchangeModalOpen, setIsExchangeModalOpen] = useState(false);
     const [lowStockItems, setLowStockItems] = useState([]);
@@ -509,6 +509,8 @@ export default function DashboardLayout() {
             );
         };
 
+        const isHardwareMode = String(businessMode || businessSettings?.businessMode || localStorage.getItem('pos_business_mode') || '').toUpperCase() === 'HARDWARE';
+
         return (
             <div
                 onMouseLeave={() => setHoveredTooltip(null)}
@@ -520,6 +522,12 @@ export default function DashboardLayout() {
                         <SectionTitle title="Venta & Caja" />
                         {canAccessPOS && (
                             <NavItem to="/pos" label="POS (Venta)" section="Venta & Caja" icon={ShoppingCart} />
+                        )}
+                        {isHardwareMode && (canAccessPOS || canViewSalesHistory) && (
+                            <NavItem to="/quotations" label="Cotizaciones" section="Venta & Caja" icon={FileSpreadsheet} />
+                        )}
+                        {isHardwareMode && (canAccessPOS || canViewSalesHistory) && (
+                            <NavItem to="/delivery-notes" label="Notas de Entrega" section="Venta & Caja" icon={FileText} />
                         )}
                         {canManageCashShift && (
                             <NavItem to="/cash-register" label="Control de Caja" section="Venta & Caja" icon={Banknote} />
@@ -566,7 +574,7 @@ export default function DashboardLayout() {
                                 icon={Warehouse} 
                             />
                         )}
-                        {canManageInventory && (
+                        {canManageInventory && !isHardwareMode && (
                             <NavItem 
                                 to="/lots" 
                                 label="Lotes & Vencimientos" 

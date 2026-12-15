@@ -33,6 +33,7 @@ import DraftRecoveryBanner from '../components/DraftRecoveryBanner';
 
 import { usePOSData, getProductStock } from '../hooks/usePOSData';
 import { usePOSHandlers } from '../hooks/usePOSHandlers';
+import { isFractionalProduct } from '../utils/format';
 import { useFuzzySearch } from '../hooks/useFuzzySearch';
 import useScanner from '../hooks/useScanner';
 import { playScanSound, playErrorSound, playNotificationSound } from '../utils/sounds';
@@ -101,6 +102,13 @@ export default function POS() {
     const [customerSearch, setCustomerSearch] = useState('');
     const [isPinModalOpen, setIsPinModalOpen] = useState(false);
     const [pendingDiscount, setPendingDiscount] = useState(0);
+    const [priceLists, setPriceLists] = useState([]);
+
+    useEffect(() => {
+        api.get('/warehouses/price-lists/list', { timeout: 4000 })
+            .then(res => setPriceLists(Array.isArray(res.data) ? res.data : []))
+            .catch(() => setPriceLists([]));
+    }, []);
 
     // Android Back / Esc handler to dismiss mobile cart drawer
     useEffect(() => {
@@ -197,6 +205,50 @@ export default function POS() {
 
         return null;
     }, [customers, selectedCustomer, selectedCustomerInfo]);
+
+    const activePriceList = useMemo(() => {
+        if (!activeCustomer?.priceListId || !Array.isArray(priceLists) || priceLists.length === 0) return null;
+        return priceLists.find(pl => String(pl.id) === String(activeCustomer.priceListId)) || null;
+    }, [activeCustomer?.priceListId, priceLists]);
+
+    const lastAppliedPriceListRef = useRef(null);
+    useEffect(() => {
+        const targetPlId = activePriceList?.id ? String(activePriceList.id) : null;
+        if (lastAppliedPriceListRef.current === targetPlId) return;
+        lastAppliedPriceListRef.current = targetPlId;
+
+        const pct = Number(activePriceList?.defaultPercentage || 0);
+        setCart(prev => {
+            if (!Array.isArray(prev) || prev.length === 0) return prev;
+            let changed = false;
+            const next = prev.map(item => {
+                if (!item || item.isCustom || item.isService || item.isBulk || item.isMidBulk || item.presentationId) {
+                    return item;
+                }
+                const basePrice = Number(item._baseUnitPrice ?? item.price) || 0;
+                if (basePrice <= 0) return item;
+                const newPrice = targetPlId && pct !== 0
+                    ? Math.max(0.01, Math.round(basePrice * (1 + pct / 100) * 10000) / 10000)
+                    : basePrice;
+                if (Math.abs(newPrice - Number(item.price)) > 0.0001 || item._appliedPriceListId !== targetPlId) {
+                    changed = true;
+                    return {
+                        ...item,
+                        _baseUnitPrice: basePrice,
+                        _appliedPriceListId: targetPlId,
+                        price: newPrice
+                    };
+                }
+                return item;
+            });
+            return changed ? next : prev;
+        });
+
+        if (targetPlId && activePriceList?.name) {
+            const pctStr = pct !== 0 ? ` (${pct > 0 ? '+' : ''}${pct}%)` : '';
+            toast.success(`Tarifa aplicada: ${activePriceList.name}${pctStr}`, { id: 'pos-pricelist-toast', duration: 2500 });
+        }
+    }, [activePriceList, setCart]);
 
     // Deferred Search Term for buttery-smooth non-blocking search
     const deferredSearchTerm = useDeferredValue(searchTerm);
@@ -337,7 +389,8 @@ export default function POS() {
         selectedCustomer, setSelectedCustomer, activeCustomer,
         discountActive, setDiscountActive, heldSales, setHeldSales,
         activeQuotationId, setActiveQuotationId, fetchProducts, 
-        fetchCustomers, businessSettings, showNotification, navigate,
+        fetchCustomers, businessSettings, taxSettings, exchangeRate, currencyMode,
+        showNotification, navigate,
         setLastSale, setIsReceiptOpen, setShowNewCustomerModal
     });
 
@@ -407,7 +460,7 @@ export default function POS() {
                 return sum + ((Number(it.quantity) || 0) * mult);
             }, 0);
 
-        const isWeighedItem = Boolean(cartItem.isSoldByWeight || originalProduct?.isSoldByWeight || cartItem.stockUnit === 'kg' || originalProduct?.stockUnit === 'kg');
+        const isWeighedItem = isFractionalProduct({ ...originalProduct, ...cartItem });
         if (!isWeighedItem) {
             setActionDialog({
                 isOpen: true,
@@ -948,7 +1001,7 @@ export default function POS() {
             }
             const isBulkScan = Boolean(!matchedPres && (isExactCodeMatch(product.bulkBarcode) || isSuffixCodeMatch(product.bulkBarcode)));
             const isMidBulkScan = Boolean(!matchedPres && !isBulkScan && (isExactCodeMatch(product.midBulkBarcode) || isSuffixCodeMatch(product.midBulkBarcode)));
-            const isWeighed = Boolean(product.isSoldByWeight || product.stockUnit === 'kg');
+            const isWeighed = isFractionalProduct(product);
             const skipWeightPrompt = Boolean(isScaleBarcode || hasExplicitMultiplier || !isWeighed);
             playScanSound();
             handleAddToCart(product, weight, skipWeightPrompt, isBulkScan, isMidBulkScan, matchedPres, { fromScanner: true });
@@ -961,9 +1014,10 @@ export default function POS() {
             return false;
         }
 
-        // Si provino de Enter en el buscador pero el texto es una búsqueda por nombre (contiene espacios o solo letras),
-        // devolver false para que el buscador filtre o seleccione por nombre normalmente.
-        const looksLikeBarcode = hasExplicitMultiplier || /^\d{3,}$/.test(targetNorm) || (/^[a-z0-9-_]{4,}$/i.test(targetNorm) && /\d/.test(targetNorm));
+        // Si provino de Enter en el buscador pero el texto es una búsqueda por nombre o medida ferretera
+        // (ej. "10mm", "12awg", "pvc2", "3/4", "m8x50"), devolver false para filtrar/seleccionar sin falso positivo de barcode.
+        const looksLikeHardwareMeasure = /^(?:\d+(?:[./]\d+)?(?:mm|cm|m|mts|kg|g|gr|lb|l|lt|ml|gal|awg|w|v|hp|a|pulg|plg|in|ft|")|m\d+x\d+|pvc\d+|thw\d+|thhn\d+|\d+x\d+)$/i.test(targetNorm);
+        const looksLikeBarcode = hasExplicitMultiplier || (!looksLikeHardwareMeasure && (/^\d{4,}$/.test(targetNorm) || (/^[a-z0-9-_]{6,}$/i.test(targetNorm) && /\d/.test(targetNorm))));
         if (scanOptions.fromSearchInput && !looksLikeBarcode) {
             return false;
         }
@@ -995,7 +1049,7 @@ export default function POS() {
                 }
                 const isBulkScan = Boolean(!serverPres && (isExactCodeMatch(found.bulkBarcode) || isSuffixCodeMatch(found.bulkBarcode)));
                 const isMidBulkScan = Boolean(!serverPres && !isBulkScan && (isExactCodeMatch(found.midBulkBarcode) || isSuffixCodeMatch(found.midBulkBarcode)));
-                const isWeighedFound = Boolean(found.isSoldByWeight || found.stockUnit === 'kg');
+                const isWeighedFound = isFractionalProduct(found);
                 const skipWeightPrompt = Boolean(isScaleBarcode || hasExplicitMultiplier || !isWeighedFound);
                 playScanSound();
                 handleAddToCart(found, weight, skipWeightPrompt, isBulkScan, isMidBulkScan, serverPres, { fromScanner: true });
@@ -1395,7 +1449,7 @@ export default function POS() {
         processing,
         heldSalesCount: heldSales.length,
         searchInputRef,
-        handleSaveQuotation: () => handleSaveQuotation(navigate),
+        handleSaveQuotation: () => handleSaveQuotation(),
         businessSettings,
         onApplyTierSuggestion: handleApplyTierSuggestion,
         onClose: () => setIsMobileCartOpen(false)
@@ -1439,6 +1493,7 @@ export default function POS() {
                     setViewLayout={setViewLayout}
                     stockIntelligence={stockIntelligence}
                     activeCustomer={activeCustomer}
+                    activePriceList={activePriceList}
                     onSelectCustomer={setSelectedCustomer}
                     onOpenNewCustomer={(initialData) => { setCustomerToEdit(initialData || null); setShowNewCustomerModal(true); }}
                     onEditCustomer={(cust) => { setCustomerToEdit(cust); setShowNewCustomerModal(true); }}
@@ -1545,6 +1600,7 @@ export default function POS() {
                     isOpen={isCheckoutOpen} onClose={() => setIsCheckoutOpen(false)}
                     onConfirm={(data) => handleProcessSale({
                         ...data,
+                        priceListId: activeCustomer?.priceListId || null,
                         promoDiscount: data.promoDiscount !== undefined ? data.promoDiscount : (calcPromoSavings || totalPromoSavings || 0),
                         appliedPromotions: data.appliedPromotions || appliedPromotions || []
                     }, { setIsReceiptOpen, setLastSale, setIsCheckoutOpen })}

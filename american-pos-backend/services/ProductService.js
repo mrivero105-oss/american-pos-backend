@@ -108,6 +108,67 @@ class ProductService {
     }
 
     /**
+     * Normaliza columnas DECIMAL(20,6) devueltas como strings ("12.000000") por PostgreSQL
+     * cuando las consultas fast-path usan raw: true (omitiendo los getters de Sequelize).
+     */
+    normalizeRawProductRecord(p) {
+        if (!p || typeof p !== 'object') return p;
+        const nullableDecimalFields = ['stockUnits'];
+        const decimalFields = [
+            'price', 'priceBs', 'cost', 'minStock', 'margin',
+            'unitsPerBulk', 'bulkCost', 'bulkPrice', 'bulkPriceBs',
+            'unitsPerMidBulk', 'midBulkCost', 'midBulkPrice', 'midBulkPriceBs',
+            'stockQuantity', 'stock'
+        ];
+        for (const field of decimalFields) {
+            if (p[field] !== undefined && p[field] !== null && p[field] !== '') {
+                p[field] = precision.cleanDecimal(p[field]);
+            }
+        }
+        for (const field of nullableDecimalFields) {
+            if (p[field] !== undefined && p[field] !== null && p[field] !== '') {
+                p[field] = precision.cleanDecimal(p[field]);
+            }
+        }
+        if (Array.isArray(p.BranchStocks)) {
+            for (const bs of p.BranchStocks) {
+                if (bs && bs.quantity !== undefined && bs.quantity !== null && bs.quantity !== '') {
+                    bs.quantity = precision.cleanDecimal(bs.quantity);
+                }
+            }
+        }
+        if (Array.isArray(p.Presentations)) {
+            for (const pr of p.Presentations) {
+                if (!pr) continue;
+                if (pr.factorConversion !== undefined && pr.factorConversion !== null && pr.factorConversion !== '') {
+                    pr.factorConversion = precision.cleanDecimal(pr.factorConversion);
+                }
+                if (pr.price !== undefined && pr.price !== null && pr.price !== '') {
+                    pr.price = precision.cleanDecimal(pr.price);
+                }
+                if (pr.cost !== undefined && pr.cost !== null && pr.cost !== '') {
+                    pr.cost = precision.cleanDecimal(pr.cost);
+                }
+                if (pr.marginTarget !== undefined && pr.marginTarget !== null && pr.marginTarget !== '') {
+                    pr.marginTarget = precision.cleanDecimal(pr.marginTarget);
+                }
+            }
+        }
+        if (Array.isArray(p.Variantes)) {
+            for (const v of p.Variantes) {
+                if (!v) continue;
+                if (v.stock !== undefined && v.stock !== null && v.stock !== '') {
+                    v.stock = precision.cleanDecimal(v.stock);
+                }
+                if (v.precio_adicional !== undefined && v.precio_adicional !== null && v.precio_adicional !== '') {
+                    v.precio_adicional = precision.cleanDecimal(v.precio_adicional);
+                }
+            }
+        }
+        return p;
+    }
+
+    /**
      * Remueve campos financieros sensibles (costos y márgenes) para roles sin permiso o nodos LAN no autenticados.
      */
     sanitizeProductForUser(p, allowCosts) {
@@ -257,16 +318,56 @@ class ProductService {
         }
 
         if (search) {
-            const searchTerm = String(search).trim();
-            const safePattern = sequelize.escape(`%${searchTerm}%`);
-            whereClause[Op.or] = [
-                sequelize.literal(`public.immutable_unaccent(lower("Product"."name")) ILIKE public.immutable_unaccent(lower(${safePattern}))`),
-                sequelize.literal(`COALESCE("Product"."barcode", '') ILIKE ${safePattern}`),
-                sequelize.literal(`COALESCE("Product"."bulkBarcode", '') ILIKE ${safePattern}`),
-                sequelize.literal(`COALESCE("Product"."midBulkBarcode", '') ILIKE ${safePattern}`),
-                sequelize.literal(`public.immutable_unaccent(lower(COALESCE("Product"."principio_activo", ''))) ILIKE public.immutable_unaccent(lower(${safePattern}))`),
-                sequelize.literal(`EXISTS (SELECT 1 FROM "product_presentaciones" pp WHERE pp."productId" = "Product"."id" AND COALESCE(pp."barcode", '') ILIKE ${safePattern})`)
-            ];
+            const rawSearch = String(search)
+                .trim()
+                .replace(/[“”″]/g, '"')
+                .replace(/''/g, '"')
+                .replace(/½/g, '1/2')
+                .replace(/¾/g, '3/4')
+                .replace(/¼/g, '1/4')
+                .replace(/⅜/g, '3/8')
+                .replace(/(\d+)\s*(?:pulgadas?|pulgs?|plg)\b/gi, '$1"');
+            const searchTokens = rawSearch.split(/\s+/).filter(Boolean).slice(0, 6);
+            const buildTokenCondition = (token) => {
+                const safePattern = sequelize.escape(`%${token}%`);
+                const compactMeasureMatch = token.match(/^(\d+(?:\.\d+)?)(mm|cm|m|mts|kg|g|gr|lb|l|lt|ml|gal|awg|w|v|hp|a|pulg)$/i);
+                const spacedMeasurePattern = compactMeasureMatch
+                    ? sequelize.escape(`%${compactMeasureMatch[1]} ${compactMeasureMatch[2]}%`)
+                    : null;
+                const noQuotePattern = token.endsWith('"') && token.length > 1
+                    ? sequelize.escape(`%${token.slice(0, -1)}%`)
+                    : null;
+                const orList = [
+                    sequelize.literal(`public.immutable_unaccent(lower("Product"."name")) ILIKE public.immutable_unaccent(lower(${safePattern}))`),
+                    sequelize.literal(`COALESCE("Product"."barcode", '') ILIKE ${safePattern}`),
+                    sequelize.literal(`COALESCE("Product"."bulkBarcode", '') ILIKE ${safePattern}`),
+                    sequelize.literal(`COALESCE("Product"."midBulkBarcode", '') ILIKE ${safePattern}`),
+                    sequelize.literal(`COALESCE("Product"."sku", '') ILIKE ${safePattern}`),
+                    sequelize.literal(`public.immutable_unaccent(lower(COALESCE("Product"."brand", ''))) ILIKE public.immutable_unaccent(lower(${safePattern}))`),
+                    sequelize.literal(`public.immutable_unaccent(lower(COALESCE("Product"."location", ''))) ILIKE public.immutable_unaccent(lower(${safePattern}))`),
+                    sequelize.literal(`public.immutable_unaccent(lower(COALESCE("Product"."specs", ''))) ILIKE public.immutable_unaccent(lower(${safePattern}))`),
+                    sequelize.literal(`public.immutable_unaccent(lower(COALESCE("Product"."principio_activo", ''))) ILIKE public.immutable_unaccent(lower(${safePattern}))`),
+                    sequelize.literal(`EXISTS (SELECT 1 FROM "product_presentaciones" pp WHERE pp."productId" = "Product"."id" AND COALESCE(pp."barcode", '') ILIKE ${safePattern})`),
+                    sequelize.literal(`EXISTS (SELECT 1 FROM "variante_productos" vp WHERE vp."producto_id" = "Product"."id" AND COALESCE(vp."sku_variante", '') ILIKE ${safePattern})`)
+                ];
+                if (spacedMeasurePattern) {
+                    orList.push(sequelize.literal(`public.immutable_unaccent(lower("Product"."name")) ILIKE public.immutable_unaccent(lower(${spacedMeasurePattern}))`));
+                    orList.push(sequelize.literal(`public.immutable_unaccent(lower(COALESCE("Product"."specs", ''))) ILIKE public.immutable_unaccent(lower(${spacedMeasurePattern}))`));
+                }
+                if (noQuotePattern) {
+                    orList.push(sequelize.literal(`public.immutable_unaccent(lower("Product"."name")) ILIKE public.immutable_unaccent(lower(${noQuotePattern}))`));
+                }
+                return { [Op.or]: orList };
+            };
+            if (searchTokens.length <= 1) {
+                const cond = buildTokenCondition(searchTokens[0] || rawSearch);
+                whereClause[Op.or] = cond[Op.or];
+            } else {
+                whereClause[Op.and] = [
+                    ...(whereClause[Op.and] || []),
+                    ...searchTokens.map(buildTokenCondition)
+                ];
+            }
         }
 
         // Master Performance Optimization: Lean payload for high-count inventory loading
@@ -275,11 +376,11 @@ class ProductService {
         const options = {
             where: whereClause,
             attributes: isMinimal ? [
-                'id', 'name', 'price', 'cost', 'stockQuantity', 'stockUnits', 'imageUri', 'category', 'barcode', 'supplierId', 'isSoldByWeight', 'isFractional',
+                'id', 'name', 'price', 'cost', 'stockQuantity', 'stockUnits', 'imageUri', 'category', 'barcode', 'sku', 'brand', 'location', 'specs', 'supplierId', 'isSoldByWeight', 'isFractional',
                 'taxStatus', 'stockUnit', 'minStock', 'bulkUnitName', 'unitsPerBulk', 'bulkPrice', 'bulkPriceBs', 'bulkBarcode', 'midBulkUnitName', 'unitsPerMidBulk', 'midBulkCost', 'midBulkPrice', 'midBulkPriceBs', 'midBulkBarcode', 'allowNegative', 'batchNumber', 'expirationDate', 'es_controlado', 'principio_activo'
             ] : [
-                'id', 'name', 'price', 'priceBs', 'barcode', 'imageUri',
-                'stockQuantity', 'stockUnits', 'stockUnit', 'isSoldByWeight', 'category', 'status',
+                'id', 'name', 'price', 'priceBs', 'barcode', 'sku', 'brand', 'location', 'specs', 'imageUri',
+                'stockQuantity', 'stockUnits', 'stockUnit', 'isSoldByWeight', 'isFractional', 'category', 'status',
                 'supplierId', 'cost', 'minStock', 'bulkUnitName', 'unitsPerBulk', 'bulkPrice', 'bulkPriceBs', 'bulkBarcode', 'midBulkUnitName', 'unitsPerMidBulk', 'midBulkCost', 'midBulkPrice', 'midBulkPriceBs', 'midBulkBarcode',
                 'margin', 'bulkCost', 'taxStatus', 'allowNegative', 'batchNumber', 'expirationDate', 'es_controlado', 'principio_activo'
             ],
@@ -432,6 +533,7 @@ class ProductService {
                         p.BranchStocks = bsMap.get(pid) || [];
                         p.Variantes = varMap.get(pid) || [];
                         p.Presentations = presMap.get(pid) || [];
+                        this.normalizeRawProductRecord(p);
                         if (!isMinimal) {
                             p.Supplier = p.supplierId ? (supMap.get(String(p.supplierId)) || null) : null;
                         }
@@ -443,6 +545,7 @@ class ProductService {
                             const totalBs = hasBs ? precision.add(p.BranchStocks.map(s => Number(s.quantity) || 0)) : 0;
                             p.stockQuantity = Number(hasBs ? totalBs : (p.stockQuantity || p.stock || 0));
                         }
+                        p.stock = p.stockQuantity;
                         if (String(p.category || '').trim().toLowerCase() === 'servicios') {
                             p.isService = true;
                             p.isSoldByWeight = false;
@@ -450,6 +553,7 @@ class ProductService {
                             p.stockUnit = 'un';
                             p.allowNegative = true;
                             p.stockQuantity = 0;
+                            p.stock = 0;
                             p.minStock = 0;
                         }
                         this.sanitizeProductForUser(p, allowCosts);
@@ -589,6 +693,7 @@ class ProductService {
                 p.BranchStocks = bsMap.get(pid) || [];
                 p.Variantes = varMap.get(pid) || [];
                 p.Presentations = presMap.get(pid) || [];
+                this.normalizeRawProductRecord(p);
                 if (!isMinimal) {
                     p.Supplier = p.supplierId ? (supMap.get(String(p.supplierId)) || null) : null;
                 }
@@ -738,6 +843,7 @@ class ProductService {
             this.invalidateCatalogCache(companyId);
             const plainProduct = newProduct.get({ plain: true });
             plainProduct.Presentations = createdPresentations || [];
+            this.normalizeRawProductRecord(plainProduct);
             await this._logAudit(reqUser, 'CREATE_PRODUCT', `Creado producto: ${plainProduct.name}`, productId, null, plainProduct);
             return plainProduct;
         } catch (error) {

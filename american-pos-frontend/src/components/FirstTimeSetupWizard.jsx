@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Store, Pill, Shirt, CheckCircle2, Globe2, Building2, ArrowRight, ArrowLeft, ShieldCheck, Check, Phone, FileText, MapPin } from 'lucide-react';
+import { Store, Pill, Shirt, Wrench, CheckCircle2, Globe2, Building2, ArrowRight, ArrowLeft, ShieldCheck, Check, Phone, FileText, MapPin } from 'lucide-react';
 import api from '../services/api';
 import toast from 'react-hot-toast';
 import { usePos } from '../hooks/PosContext';
@@ -34,6 +34,7 @@ export default function FirstTimeSetupWizard({ onCompleted }) {
             let industry = 'general';
             if (formData.businessMode === 'PHARMACY') industry = 'pharmacy';
             if (formData.businessMode === 'CLOTHING') industry = 'clothing';
+            if (formData.businessMode === 'HARDWARE') industry = 'hardware';
 
             const updatedBusinessInfo = {
                 ...(globalSettings?.businessInfo || {}),
@@ -146,7 +147,7 @@ export default function FirstTimeSetupWizard({ onCompleted }) {
                                 </p>
                             </div>
 
-                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                                 {/* Option 1: Pharmacy */}
                                 <div
                                     onClick={() => handleChange('businessMode', 'PHARMACY')}
@@ -219,7 +220,46 @@ export default function FirstTimeSetupWizard({ onCompleted }) {
                                             </li>
                                             <li className="flex items-start gap-1.5">
                                                 <Check className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-                                                <span>Ideal para minimarkets, ferreterías y repuestos.</span>
+                                                <span>Ideal para abastos, minimarkets y distribuidoras.</span>
+                                            </li>
+                                        </ul>
+                                    </div>
+                                </div>
+
+                                {/* Option 2B: Hardware Store / Ferretería */}
+                                <div
+                                    onClick={() => handleChange('businessMode', 'HARDWARE')}
+                                    className={`p-5 rounded-xl border-2 transition-all cursor-pointer flex flex-col justify-between relative overflow-hidden group ${
+                                        formData.businessMode === 'HARDWARE'
+                                            ? 'bg-slate-850 border-primary-500 shadow-md'
+                                            : 'bg-slate-800/40 border-slate-800 hover:border-slate-700 hover:bg-slate-800/70'
+                                    }`}
+                                >
+                                    {formData.businessMode === 'HARDWARE' && (
+                                        <div className="absolute top-3.5 right-3.5 text-primary-400">
+                                            <CheckCircle2 className="w-5 h-5 fill-primary-500 text-slate-950" />
+                                        </div>
+                                    )}
+                                    <div>
+                                        <div className="w-11 h-11 rounded-lg bg-orange-500/15 border border-orange-500/30 flex items-center justify-center text-orange-400 mb-3">
+                                            <Wrench className="w-6 h-6" />
+                                        </div>
+                                        <h3 className="text-sm font-bold text-white">Ferretería & Materiales</h3>
+                                        <span className="inline-block mt-1 px-2 py-0.5 bg-orange-500/20 text-orange-300 rounded text-[10px] font-semibold border border-orange-500/30">
+                                            Medidas, Cotizaciones & B2B
+                                        </span>
+                                        <ul className="text-xs text-slate-300 space-y-1.5 mt-3">
+                                            <li className="flex items-start gap-1.5">
+                                                <Check className="w-3.5 h-3.5 text-orange-400 shrink-0 mt-0.5" />
+                                                <span>Venta por metro, rollo, galón, saco, caja o fracción.</span>
+                                            </li>
+                                            <li className="flex items-start gap-1.5">
+                                                <Check className="w-3.5 h-3.5 text-orange-400 shrink-0 mt-0.5" />
+                                                <span>SKU, marca, pasillo/estante y búsqueda por medidas (1/2&quot;, 10mm).</span>
+                                            </li>
+                                            <li className="flex items-start gap-1.5">
+                                                <Check className="w-3.5 h-3.5 text-orange-400 shrink-0 mt-0.5" />
+                                                <span>Cotizaciones PDF Carta/WhatsApp y tarifas de contratistas.</span>
                                             </li>
                                         </ul>
                                     </div>

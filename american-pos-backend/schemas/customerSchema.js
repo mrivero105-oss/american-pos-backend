@@ -14,7 +14,9 @@ const customerSchema = z.object({
         notes: z.string().max(1000).nullable().optional(),
         isVip: z.boolean().optional(),
         isActive: z.boolean().optional(),
-        priceTier: z.string().max(50).nullable().optional()
+        priceTier: z.string().max(50).nullable().optional(),
+        priceListId: z.string().trim().max(128).nullable().optional(),
+        customerType: z.enum(['retail', 'contractor', 'company']).optional()
     }).passthrough()
 });
 
@@ -32,7 +34,9 @@ const customerUpdateSchema = z.object({
         notes: z.string().max(1000).nullable().optional(),
         isVip: z.boolean().optional(),
         isActive: z.boolean().optional(),
-        priceTier: z.string().max(50).nullable().optional()
+        priceTier: z.string().max(50).nullable().optional(),
+        priceListId: z.string().trim().max(128).nullable().optional(),
+        customerType: z.enum(['retail', 'contractor', 'company']).optional()
     }).passthrough()
 });
 

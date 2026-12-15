@@ -123,7 +123,8 @@ export default function MobileQuickItemModal({
                     type="button"
                     onClick={() => {
                       const cur = parseFloat(manualItemQty) || 1;
-                      setManualItemQty(String(Math.max(1, cur - 1)));
+                      const step = cur <= 1 ? 0.25 : 1;
+                      setManualItemQty(String(Math.max(0.25, Number((cur - step).toFixed(3)))));
                     }}
                     className={`w-11 h-11 rounded-xl border ${T.btnGhost} font-black text-sm flex items-center justify-center shrink-0 cursor-pointer active:scale-95`}
                   >
@@ -131,10 +132,10 @@ export default function MobileQuickItemModal({
                   </button>
                   <input id="field-mobilequickitemmodal-4" 
                     type="number" 
-                    inputMode="numeric"
+                    inputMode="decimal"
                     enterKeyHint="done"
-                    step="1" 
-                    min="1"
+                    step="any" 
+                    min="0.001"
                     value={manualItemQty}
                     onChange={(e) => setManualItemQty(e.target.value)}
                     placeholder="1"
@@ -143,8 +144,8 @@ export default function MobileQuickItemModal({
                   <button
                     type="button"
                     onClick={() => {
-                      const cur = parseFloat(manualItemQty) || 1;
-                      setManualItemQty(String(cur + 1));
+                      const cur = parseFloat(manualItemQty) || 0;
+                      setManualItemQty(String(Number((cur + 1).toFixed(3))));
                     }}
                     className={`w-11 h-11 rounded-xl border ${T.btnGhost} font-black text-sm flex items-center justify-center shrink-0 cursor-pointer active:scale-95`}
                   >

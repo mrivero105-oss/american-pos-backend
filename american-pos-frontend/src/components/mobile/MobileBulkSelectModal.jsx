@@ -8,7 +8,8 @@ import {
   Layers, 
   Box
 } from 'lucide-react';
-import { getValidDynamicPresentations } from '../../domain/productPresentations';
+import { getDeduplicatedPresentations } from '../../domain/productPresentations';
+import { formatStock, formatStockUnit, isFractionalProduct } from '../../utils/format';
 
 const triggerHaptic = (ms = 12) => {
   try {
@@ -31,121 +32,83 @@ export default function MobileBulkSelectModal({
   onConfirmSelection,
   T = {}
 }) {
-  const [selectedType, setSelectedType] = useState(() => {
-    const validPres = getValidDynamicPresentations(product);
-    if (validPres.length > 0) {
-      return `pres_${validPres[0].id}`;
-    }
-    if (Number(product?.unitsPerBulk) > 1) return 'bulk';
-    if (Number(product?.unitsPerMidBulk) > 1) return 'mid';
+  const resolveInitialType = (prod) => {
+    const dedup = getDeduplicatedPresentations(prod, Number(prod?.price || prod?.precio || 0));
+    if (dedup.length > 0) return dedup[0].key;
     return 'unit';
-  });
+  };
+  const [selectedType, setSelectedType] = useState(() => resolveInitialType(product));
   const [quantity, setQuantity] = useState(1);
 
   useEffect(() => {
     if (product) {
-      const validPres = getValidDynamicPresentations(product);
-      if (validPres.length > 0) {
-        setSelectedType(`pres_${validPres[0].id}`);
-      } else if (Number(product.unitsPerBulk) > 1) {
-        setSelectedType('bulk');
-      } else if (Number(product.unitsPerMidBulk) > 1) {
-        setSelectedType('mid');
-      } else {
-        setSelectedType('unit');
-      }
+      setSelectedType(resolveInitialType(product));
       setQuantity(1);
     }
   }, [product]);
 
   if (!isOpen || !product) return null;
 
-  const validPresentations = getValidDynamicPresentations(product);
-
   const unitPriceUSD = Number(product.price || product.precio || 0);
   const unitPriceBS = Number(product.priceBs) > 0 ? Number(product.priceBs) : (unitPriceUSD * exchangeRate);
-
-  const unitsPerBulk = Number(product.unitsPerBulk) || 1;
-  const bulkPriceUSD = Number(product.bulkPrice) > 0 
-    ? Number(product.bulkPrice) 
-    : (unitPriceUSD * unitsPerBulk);
-  const bulkPriceBS = Number(product.bulkPriceBs) > 0 
-    ? Number(product.bulkPriceBs) 
-    : (bulkPriceUSD * exchangeRate);
-  const bulkUnitName = product.bulkUnitName || 'Caja';
-
-  const unitsPerMid = Number(product.unitsPerMidBulk) || 0;
-  const midBulkPriceUSD = Number(product.midBulkPrice) > 0 
-    ? Number(product.midBulkPrice) 
-    : (unitPriceUSD * (unitsPerMid || 1));
-  const midBulkPriceBS = Number(product.midBulkPriceBs) > 0 
-    ? Number(product.midBulkPriceBs) 
-    : (midBulkPriceUSD * exchangeRate);
-  const midBulkUnitName = product.midBulkUnitName || 'Media Caja';
+  const baseUnitCode = product.stockUnit || 'u';
+  const unitShort = formatStockUnit(baseUnitCode);
+  const isFractionalBase = isFractionalProduct(product);
+  const dedupPresentations = getDeduplicatedPresentations(product, unitPriceUSD);
 
   const totalStockUnits = Number(product.stockQuantity ?? product.stock ?? 0);
-  const maxBoxesAvailable = unitsPerBulk > 1 ? Math.floor(totalStockUnits / unitsPerBulk) : totalStockUnits;
-  const maxMidBoxesAvailable = unitsPerMid > 1 ? Math.floor(totalStockUnits / unitsPerMid) : totalStockUnits;
-
-  // Cálculos de ahorro
-  const regularBulkCost = unitPriceUSD * unitsPerBulk;
-  const bulkSavingsUSD = regularBulkCost > bulkPriceUSD ? (regularBulkCost - bulkPriceUSD) : 0;
-  const bulkUnitPriceEquiv = unitsPerBulk > 0 ? (bulkPriceUSD / unitsPerBulk) : unitPriceUSD;
-
-  const regularMidCost = unitPriceUSD * unitsPerMid;
-  const midSavingsUSD = regularMidCost > midBulkPriceUSD ? (regularMidCost - midBulkPriceUSD) : 0;
-  const midUnitPriceEquiv = unitsPerMid > 0 ? (midBulkPriceUSD / unitsPerMid) : unitPriceUSD;
 
   // Presentación actualmente seleccionada
   let activePriceUSD = unitPriceUSD;
   let activePriceBS = unitPriceBS;
   let activeUnitsToDeductPerPack = 1;
-  let activePackName = 'Unidad';
+  let activePackName = unitShort === 'u' ? 'Unidad' : unitShort;
   let activeMaxQty = totalStockUnits;
-
   let selectedPres = null;
-  if (selectedType.startsWith('pres_')) {
-    const presId = selectedType.replace('pres_', '');
-    selectedPres = validPresentations.find(p => String(p.id) === String(presId));
-    if (selectedPres) {
-      activePriceUSD = Number(selectedPres.price);
-      activePriceBS = activePriceUSD * exchangeRate;
-      activeUnitsToDeductPerPack = Number(selectedPres.factorConversion) || 1;
-      activePackName = `${selectedPres.name} x${activeUnitsToDeductPerPack}`;
-      activeMaxQty = activeUnitsToDeductPerPack > 0 ? Math.floor(totalStockUnits / activeUnitsToDeductPerPack) : totalStockUnits;
+  let isBulkSelected = false;
+  let isMidSelected = false;
+
+  const matchedOption = dedupPresentations.find(opt => opt.key === selectedType);
+  if (matchedOption) {
+    activePriceUSD = Number(matchedOption.priceUSD) || 0;
+    activePriceBS = Number(matchedOption.priceBs) > 0 ? Number(matchedOption.priceBs) : (activePriceUSD * exchangeRate);
+    activeUnitsToDeductPerPack = Number(matchedOption.factorConversion) || 1;
+    activePackName = `${matchedOption.name} (x${formatStock(activeUnitsToDeductPerPack, 3)} ${unitShort})`;
+    activeMaxQty = activeUnitsToDeductPerPack > 0 ? Math.floor((totalStockUnits / activeUnitsToDeductPerPack) + 1e-9) : totalStockUnits;
+    if (matchedOption.source === 'dynamic') {
+      selectedPres = matchedOption.raw;
+    } else if (matchedOption.source === 'bulk') {
+      isBulkSelected = true;
+    } else if (matchedOption.source === 'mid') {
+      isMidSelected = true;
     }
-  } else if (selectedType === 'bulk') {
-    activePriceUSD = bulkPriceUSD;
-    activePriceBS = bulkPriceBS;
-    activeUnitsToDeductPerPack = unitsPerBulk;
-    activePackName = `${bulkUnitName} x${unitsPerBulk}`;
-    activeMaxQty = maxBoxesAvailable;
-  } else if (selectedType === 'mid') {
-    activePriceUSD = midBulkPriceUSD;
-    activePriceBS = midBulkPriceBS;
-    activeUnitsToDeductPerPack = unitsPerMid;
-    activePackName = `${midBulkUnitName} x${unitsPerMid}`;
-    activeMaxQty = maxMidBoxesAvailable;
   }
 
-  const lineTotalUSD = activePriceUSD * quantity;
+  const safeQty = Math.max(0.001, Number(quantity) || 1);
+  const lineTotalUSD = activePriceUSD * safeQty;
   const lineTotalBS = lineTotalUSD * exchangeRate;
-  const totalUnitsDeducted = quantity * activeUnitsToDeductPerPack;
+  const totalUnitsDeducted = safeQty * activeUnitsToDeductPerPack;
+  const primaryPack = dedupPresentations[0] || null;
+  const primaryPackMax = primaryPack && primaryPack.factorConversion > 0
+    ? Math.floor((totalStockUnits / primaryPack.factorConversion) + 1e-9)
+    : 0;
 
   const handleSelectPresentation = (type) => {
     triggerHaptic(10);
     setSelectedType(type);
+    setQuantity(1);
   };
 
   const handleConfirm = () => {
     triggerHaptic(15);
+    const finalQty = Math.max(0.001, Number(quantity) || 1);
     onConfirmSelection?.({
       product,
       type: selectedType, // 'unit' | 'mid' | 'bulk' | 'pres_...'
-      isBulk: selectedType === 'bulk',
-      isMidBulk: selectedType === 'mid',
+      isBulk: isBulkSelected,
+      isMidBulk: isMidSelected,
       presentation: selectedPres || null,
-      quantity,
+      quantity: finalQty,
       priceUSD: activePriceUSD,
       priceBS: activePriceBS,
       unitsMultiplier: activeUnitsToDeductPerPack,
@@ -170,9 +133,9 @@ export default function MobileBulkSelectModal({
                 {product.name || product.nombre}
               </h3>
               <p className={`text-[10px] ${T.textMuted || 'text-slate-400'} flex items-center gap-1.5`}>
-                <span>Stock: <b>{totalStockUnits} un.</b></span>
-                {unitsPerBulk > 1 && (
-                  <span>• <b>{maxBoxesAvailable} {bulkUnitName}s</b> disp.</span>
+                <span>Stock: <b>{formatStock(totalStockUnits, 3)} {unitShort}</b></span>
+                {primaryPack && primaryPack.factorConversion > 1 && (
+                  <span>• <b>{primaryPackMax} {primaryPack.name}</b> disp.</span>
                 )}
               </p>
             </div>
@@ -191,21 +154,21 @@ export default function MobileBulkSelectModal({
             Selecciona la Presentación de Venta:
           </p>
 
-          {/* PRESENTACIONES DINÁMICAS (Tier 4 / N Presentaciones) */}
-          {validPresentations.map((pres) => {
-            const factor = Number(pres.factorConversion) || 1;
-            const pPriceUSD = Number(pres.price) || 0;
-            const pPriceBS = Number(pres.priceBs) > 0 ? Number(pres.priceBs) : (pPriceUSD * exchangeRate);
+          {/* PRESENTACIONES DEDUPLICADAS (Dinámicas + Legacy sin duplicar empaques) */}
+          {dedupPresentations.map((opt) => {
+            const factor = Number(opt.factorConversion) || 1;
+            const pPriceUSD = Number(opt.priceUSD) || 0;
+            const pPriceBS = Number(opt.priceBs) > 0 ? Number(opt.priceBs) : (pPriceUSD * exchangeRate);
             const regCost = unitPriceUSD * factor;
             const savingsUSD = regCost > pPriceUSD ? (regCost - pPriceUSD) : 0;
             const unitEquiv = factor > 0 ? (pPriceUSD / factor) : unitPriceUSD;
-            const maxAvailable = factor > 0 ? Math.floor(totalStockUnits / factor) : totalStockUnits;
-            const isSelected = selectedType === `pres_${pres.id}`;
+            const maxAvailable = factor > 0 ? Math.floor((totalStockUnits / factor) + 1e-9) : totalStockUnits;
+            const isSelected = selectedType === opt.key;
 
             return (
               <div
-                key={`pres-${pres.id}`}
-                onClick={() => handleSelectPresentation(`pres_${pres.id}`)}
+                key={opt.key}
+                onClick={() => handleSelectPresentation(opt.key)}
                 className={`p-3.5 rounded-xl border transition-all cursor-pointer relative overflow-hidden flex items-center justify-between gap-3 ${
                   isSelected
                     ? 'border-indigo-500 bg-indigo-500/15 shadow-sm'
@@ -218,21 +181,21 @@ export default function MobileBulkSelectModal({
                       ? 'bg-indigo-600 text-white shadow-sm' 
                       : 'bg-slate-800 text-indigo-400 border border-slate-700'
                   }`}>
-                    <Layers size={18} />
+                    {opt.source === 'bulk' ? <Package size={18} /> : <Layers size={18} />}
                   </div>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className={`font-bold text-sm ${T.textPrimary || 'text-white'}`}>
-                        {pres.name} (x{factor} un)
+                        {opt.name} (x{formatStock(factor, 3)} {unitShort})
                       </span>
-                      {savingsUSD > 0 && (
+                      {savingsUSD > 0.009 && (
                         <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                           Ahorro -${savingsUSD.toFixed(2)}
                         </span>
                       )}
                     </div>
                     <p className={`text-[10.5px] ${T.textMuted || 'text-slate-400'} mt-0.5`}>
-                      Sale a <b>${unitEquiv.toFixed(2)} c/u</b> • {maxAvailable} disp.
+                      Sale a <b>${unitEquiv.toFixed(2)} / {unitShort}</b> • {formatStock(maxAvailable, 3)} disp.
                     </p>
                   </div>
                 </div>
@@ -249,99 +212,7 @@ export default function MobileBulkSelectModal({
             );
           })}
 
-          {/* 1. OPCIÓN: CAJA COMPLETA / BULTO */}
-          {unitsPerBulk > 1 && (
-            <div
-              onClick={() => handleSelectPresentation('bulk')}
-              className={`p-3.5 rounded-xl border transition-all cursor-pointer relative overflow-hidden flex items-center justify-between gap-3 ${
-                selectedType === 'bulk'
-                  ? 'border-indigo-500 bg-indigo-500/15 shadow-sm'
-                  : `${T.modalSubCard || 'bg-slate-800/60'} border-slate-700/60 hover:border-slate-600`
-              }`}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 font-bold text-xs ${
-                  selectedType === 'bulk' 
-                    ? 'bg-indigo-600 text-white shadow-sm' 
-                    : 'bg-slate-800 text-indigo-400 border border-slate-700'
-                }`}>
-                  <Package size={18} />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className={`font-bold text-sm ${T.textPrimary || 'text-white'}`}>
-                      {bulkUnitName} Completa (x{unitsPerBulk} un)
-                    </span>
-                    {bulkSavingsUSD > 0 && (
-                      <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                        Ahorro -${bulkSavingsUSD.toFixed(2)}
-                      </span>
-                    )}
-                  </div>
-                  <p className={`text-[10.5px] ${T.textMuted || 'text-slate-400'} mt-0.5`}>
-                    Sale a <b>${bulkUnitPriceEquiv.toFixed(2)} c/u</b> • {maxBoxesAvailable} disp.
-                  </p>
-                </div>
-              </div>
-
-              <div className="text-right shrink-0">
-                <span className="font-bold text-base text-emerald-500 dark:text-emerald-400 block leading-tight">
-                  ${bulkPriceUSD.toFixed(2)}
-                </span>
-                <span className={`text-[10px] font-semibold ${T.textSecondary || 'text-slate-400'} block leading-tight`}>
-                  Bs. {bulkPriceBS.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* 2. OPCIÓN: MEDIA CAJA (Si está configurada) */}
-          {unitsPerMid > 1 && (
-            <div
-              onClick={() => handleSelectPresentation('mid')}
-              className={`p-3.5 rounded-xl border transition-all cursor-pointer relative overflow-hidden flex items-center justify-between gap-3 ${
-                selectedType === 'mid'
-                  ? 'border-indigo-500 bg-indigo-500/15 shadow-sm'
-                  : `${T.modalSubCard || 'bg-slate-800/60'} border-slate-700/60 hover:border-slate-600`
-              }`}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 font-bold text-xs ${
-                  selectedType === 'mid' 
-                    ? 'bg-indigo-600 text-white shadow-sm' 
-                    : 'bg-slate-800 text-indigo-400 border border-slate-700'
-                }`}>
-                  <Layers size={18} />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className={`font-bold text-sm ${T.textPrimary || 'text-white'}`}>
-                      {midBulkUnitName} (x{unitsPerMid} un)
-                    </span>
-                    {midSavingsUSD > 0 && (
-                      <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                        Ahorro -${midSavingsUSD.toFixed(2)}
-                      </span>
-                    )}
-                  </div>
-                  <p className={`text-[10.5px] ${T.textMuted || 'text-slate-400'} mt-0.5`}>
-                    Sale a <b>${midUnitPriceEquiv.toFixed(2)} c/u</b> • {maxMidBoxesAvailable} disp.
-                  </p>
-                </div>
-              </div>
-
-              <div className="text-right shrink-0">
-                <span className="font-bold text-base text-emerald-500 dark:text-emerald-400 block leading-tight">
-                  ${midBulkPriceUSD.toFixed(2)}
-                </span>
-                <span className={`text-[10px] font-semibold ${T.textSecondary || 'text-slate-400'} block leading-tight`}>
-                  Bs. {midBulkPriceBS.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* 3. OPCIÓN: UNIDAD SUELTA / DETAL */}
+          {/* OPCIÓN BASE: UNIDAD / MEDIDA INDIVIDUAL (DETAL) */}
           <div
             onClick={() => handleSelectPresentation('unit')}
             className={`p-3.5 rounded-xl border transition-all cursor-pointer relative overflow-hidden flex items-center justify-between gap-3 ${
@@ -360,10 +231,10 @@ export default function MobileBulkSelectModal({
               </div>
               <div className="min-w-0">
                 <span className={`font-bold text-sm ${T.textPrimary || 'text-white'}`}>
-                  Unidad Suelta (Detal)
+                  {unitShort === 'u' ? 'Unidad Suelta (Detal)' : `Por ${unitShort} (Detal)`}
                 </span>
                 <p className={`text-[10.5px] ${T.textMuted || 'text-slate-400'} mt-0.5`}>
-                  1 unidad individual • {totalStockUnits} un. disponibles
+                  1 {unitShort} • {formatStock(totalStockUnits, 3)} {unitShort} disponibles
                 </p>
               </div>
             </div>
@@ -385,10 +256,10 @@ export default function MobileBulkSelectModal({
                 Cantidad a Vender:
               </span>
               <p className={`text-xs font-bold ${T.textPrimary || 'text-white'}`}>
-                {quantity} {quantity === 1 ? activePackName : `${activePackName}s`}
-                {activeUnitsToDeductPerPack > 1 && (
+                {formatStock(safeQty, 3)} {activePackName}
+                {activeUnitsToDeductPerPack !== 1 && (
                   <span className="text-[10px] text-indigo-400 font-semibold ml-1.5">
-                    ({totalUnitsDeducted} un. de inventario)
+                    ({formatStock(totalUnitsDeducted, 3)} {unitShort} de inventario)
                   </span>
                 )}
               </p>
@@ -399,22 +270,45 @@ export default function MobileBulkSelectModal({
                 type="button"
                 onClick={() => {
                   triggerHaptic(10);
-                  setQuantity(prev => Math.max(1, prev - 1));
+                  const step = (selectedType === 'unit' && isFractionalBase) ? 0.5 : 1;
+                  setQuantity(prev => Math.max(step, Number(((Number(prev) || 1) - step).toFixed(3))));
                 }}
                 className={`w-9 h-9 rounded-lg ${T.btnGhost} border ${T.border || 'border-slate-700'} flex items-center justify-center font-bold text-base cursor-pointer active:scale-90`}
               >
                 <Minus size={14} />
               </button>
 
-              <span className={`w-8 text-center font-bold text-base ${T.textPrimary || 'text-white'}`}>
-                {quantity}
-              </span>
+              {selectedType === 'unit' && isFractionalBase ? (
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  min="0.001"
+                  max={activeMaxQty > 0 ? activeMaxQty : undefined}
+                  value={quantity}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === '') { setQuantity(''); return; }
+                    const n = parseFloat(v);
+                    if (!Number.isNaN(n)) setQuantity(activeMaxQty > 0 ? Math.min(activeMaxQty, n) : n);
+                  }}
+                  className={`w-16 h-9 text-center font-mono font-bold text-sm rounded-lg border ${T.border || 'border-slate-700'} bg-slate-900/70 ${T.textPrimary || 'text-white'} outline-none`}
+                />
+              ) : (
+                <span className={`w-8 text-center font-bold text-base ${T.textPrimary || 'text-white'}`}>
+                  {formatStock(quantity, 3)}
+                </span>
+              )}
 
               <button
                 type="button"
                 onClick={() => {
                   triggerHaptic(10);
-                  setQuantity(prev => Math.min(activeMaxQty, prev + 1));
+                  const step = (selectedType === 'unit' && isFractionalBase) ? 0.5 : 1;
+                  setQuantity(prev => {
+                    const next = Number(((Number(prev) || 0) + step).toFixed(3));
+                    return activeMaxQty > 0 ? Math.min(activeMaxQty, next) : next;
+                  });
                 }}
                 className={`w-9 h-9 rounded-lg ${T.btnGhost} border ${T.border || 'border-slate-700'} flex items-center justify-center font-bold text-base cursor-pointer active:scale-90`}
               >
@@ -423,25 +317,29 @@ export default function MobileBulkSelectModal({
             </div>
           </div>
 
-          {/* Botones de Cantidad Rápida */}
+          {/* Botones de Cantidad Rápida (acotados al stock disponible) */}
           <div className="flex items-center gap-1.5 justify-center">
-            {[1, 2, 3, 5, 10].map(n => (
-              <button
-                key={n}
-                type="button"
-                onClick={() => {
-                  triggerHaptic(10);
-                  setQuantity(n);
-                }}
-                className={`flex-1 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  quantity === n
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : `${T.btnGhost} border ${T.border || 'border-slate-800'} ${T.textMuted || 'text-slate-400'}`
-                }`}
-              >
-                {n}
-              </button>
-            ))}
+            {(selectedType === 'unit' && isFractionalBase ? [0.5, 1, 2, 5, 10] : [1, 2, 3, 5, 10]).map(n => {
+              const disabled = activeMaxQty > 0 && n > activeMaxQty;
+              return (
+                <button
+                  key={n}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => {
+                    triggerHaptic(10);
+                    setQuantity(activeMaxQty > 0 ? Math.min(activeMaxQty, n) : n);
+                  }}
+                  className={`flex-1 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer disabled:opacity-35 ${
+                    Number(quantity) === n
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : `${T.btnGhost} border ${T.border || 'border-slate-800'} ${T.textMuted || 'text-slate-400'}`
+                  }`}
+                >
+                  {n}
+                </button>
+              );
+            })}
           </div>
         </div>
 

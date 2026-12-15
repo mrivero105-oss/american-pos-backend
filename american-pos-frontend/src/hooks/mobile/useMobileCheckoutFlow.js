@@ -84,12 +84,15 @@ export function useMobileCheckoutFlow({
   selectedCustomer = null,
   setSelectedCustomer,
   setSelectedTable,
+  orderNotes = '',
   setOrderNotes,
   customerName,
   setCustomerName,
   customerDoc,
   setCustomerDoc,
+  customerPhone = '',
   setCustomerPhone,
+  shareReceiptWhatsApp = null,
   isDollarCountry,
   autoPrint,
   canApplyDiscounts = true,
@@ -488,18 +491,26 @@ export function useMobileCheckoutFlow({
     isSavingQuotationRef.current = true;
     setIsProcessingSale(true);
 
-    const resolvedCustomerId = selectedCustomer?.id
-      || (Array.isArray(customers) ? customers.find(c => c.name === customerName)?.id : null)
+    const resolvedCustomerObj = selectedCustomer
+      || (Array.isArray(customers) ? customers.find(c => c.name === customerName) : null)
       || null;
+    const resolvedCustomerId = resolvedCustomerObj?.id || null;
+    const validUntilIso = new Date(Date.now() + 7 * 86400000).toISOString();
 
     const quotationData = {
       customerId: resolvedCustomerId,
       customerName: customerName || 'Consumidor Final',
       customerDocument: customerDoc || '',
+      customerPhone: customerPhone || resolvedCustomerObj?.phone || '',
+      customerEmail: resolvedCustomerObj?.email || '',
+      notes: orderNotes ? String(orderNotes).trim() : '',
       exchangeRate: effectiveRate,
       items: enrichedCart.map(item => ({
         productId: stripMobileProductSuffix(item.product.productId || item.product.id),
         name: item.product.name || item.product.nombre,
+        sku: item.product.sku || '',
+        stockUnit: item.product.stockUnit || 'u',
+        isFractional: Boolean(item.product.isFractional),
         quantity: Number(item.quantity),
         price: Number(item.product.price || item.product.precio || 0),
         promoDiscount: Number(item.promoDiscount || 0),
@@ -510,16 +521,37 @@ export function useMobileCheckoutFlow({
       discountPercent: Number(cartDiscountPercent) || 0,
       tax: Number(taxUSD.toFixed(2)),
       total: Number(totalUSD.toFixed(2)),
+      validUntil: validUntilIso,
+      expiresAt: validUntilIso,
       status: 'pending',
       date: new Date().toISOString()
     };
 
+    const presentSavedQuotation = (savedQuote) => {
+      const qNum = savedQuote.quotationNumber || savedQuote.id || `COT-${Date.now().toString().slice(-6)}`;
+      primaryDb.put('quotations', { ...savedQuote, id: savedQuote.id || qNum }).catch(() => {});
+      if (typeof shareReceiptWhatsApp === 'function') {
+        shareReceiptWhatsApp({
+          ...savedQuote,
+          documentType: 'cotizacion',
+          quotationNumber: qNum,
+          invoiceNumber: qNum,
+          totalUSD: Number(savedQuote.total ?? totalUSD),
+          totalBS: Number(savedQuote.total ?? totalUSD) * effectiveRate,
+          customerDoc: savedQuote.customerDocument || customerDoc || '',
+          customerPhone: savedQuote.customerPhone || customerPhone || resolvedCustomerObj?.phone || ''
+        });
+      } else {
+        openQuotationWhatsApp(qNum);
+      }
+    };
+
     try {
       const res = await api.post('/quotations', quotationData, { timeout: 4500 });
-      const quote = res.data || {};
-      const quoteId = quote.id || `COT-${Date.now().toString().slice(-6)}`;
-      showToast('✅ Presupuesto guardado en servidor');
-      openQuotationWhatsApp(quoteId);
+      const quote = res.data?.quotation || res.data || {};
+      const mergedQuote = { ...quotationData, ...quote };
+      showToast(`✅ Cotización ${mergedQuote.quotationNumber || ''} guardada`);
+      presentSavedQuotation(mergedQuote);
       resetCheckoutTransientState();
     } catch (err) {
       const httpStatus = err?.response?.status;
@@ -550,18 +582,23 @@ export function useMobileCheckoutFlow({
         return;
       }
 
-      showToast(`⚡ Cotización ${offlineQuoteId} respaldada offline y lista en WhatsApp`);
-      openQuotationWhatsApp(offlineQuoteId);
+      showToast(`⚡ Cotización ${offlineQuoteId} respaldada offline y lista para PDF/WhatsApp`);
+      presentSavedQuotation({
+        ...quotationData,
+        id: offlineQuoteId,
+        quotationNumber: offlineQuoteId,
+        isOffline: true
+      });
       resetCheckoutTransientState();
     } finally {
       isSavingQuotationRef.current = false;
       setIsProcessingSale(false);
     }
   }, [
-    safeCart.length, setIsProcessingSale, selectedCustomer?.id, customers,
-    customerName, customerDoc, effectiveRate, enrichedCart, subtotalUSD,
+    safeCart.length, setIsProcessingSale, selectedCustomer, customers,
+    customerName, customerDoc, customerPhone, orderNotes, effectiveRate, enrichedCart, subtotalUSD,
     cartDiscountAmountUSD, cartDiscountPercent, taxUSD, totalUSD,
-    showToast, openQuotationWhatsApp, resetCheckoutTransientState
+    showToast, shareReceiptWhatsApp, openQuotationWhatsApp, resetCheckoutTransientState
   ]);
 
   const activeCurrencyMode = businessInfo?.currencyMode || localStorage.getItem('pos_currency_mode') || (isDollarCountry ? 'USD' : 'BOTH');
@@ -933,9 +970,12 @@ export function useMobileCheckoutFlow({
       shiftId: activeLocalShiftId,
       offlineDocumentNumber: `MOV-OFF-${persistentTransactionId.slice(-6).toUpperCase()}`,
       customerId: resolvedCustomerId,
+      priceListId: selectedCustomer?.priceListId || null,
       items: enrichedCart.map(item => ({
         productId: stripMobileProductSuffix(item.product.productId || item.product.id),
         name: item.product.name || item.product.nombre,
+        sku: item.product.sku || '',
+        stockUnit: item.product.stockUnit || 'u',
         quantity: Number(item.quantity),
         price: Number(item.product.price || item.product.precio || 0),
         cost: Number(item.product.cost || item.product.costo || 0),
@@ -1253,7 +1293,7 @@ export function useMobileCheckoutFlow({
     totalPaidInUSD, splitPayments, paymentReference, setIsProcessingSale,
     paidBS, paidUSD, splitChangeUSD, splitChangeBS, changeUSD, changeBS, effectiveRate,
     effectiveBinanceRate, effectiveEuroRate, convertBinanceUsdtToUsd, convertEuroToUsd, totalDueBS,
-    selectedCustomer?.id, customers, customerName, customerDoc, enrichedCart,
+    selectedCustomer?.id, selectedCustomer?.priceListId, customers, customerName, customerDoc, enrichedCart,
     rawSubtotalUSD, subtotalUSD, cartDiscountAmountUSD, cartDiscountPercent,
     totalPromoSavings, promoResult.appliedPromotions, discountSupervisorApprovalId,
     taxUSD, isIgtfEnabled, igtfRatePct, totalUSD, currentIgtfUSD, isDollarCountry, baseImponibleUSD, setProducts,

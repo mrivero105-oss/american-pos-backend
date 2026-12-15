@@ -1677,8 +1677,11 @@ export function InventoryList() {
                         </div>
                     </div>
 
-                    {/* Pharmacy Quick Filters Bar */}
+                    {/* Pharmacy Quick Filters Bar (oculta en modo Ferretería/Ropa salvo alerta de sin costo) */}
+                    {(String(localStorage.getItem('pos_business_mode') || '').toUpperCase() !== 'HARDWARE' || missingCostOnly) && (
                     <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                        {String(localStorage.getItem('pos_business_mode') || '').toUpperCase() !== 'HARDWARE' && (
+                        <>
                         <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mr-1 flex items-center gap-1.5">
                             <Pill size={13} className="text-slate-400 shrink-0" /> Modo Farmacia:
                         </span>
@@ -1713,6 +1716,8 @@ export function InventoryList() {
                                 <span>Quitar filtro</span>
                             </button>
                         )}
+                        </>
+                        )}
                         {missingCostOnly && (
                             <button
                                 type="button"
@@ -1726,6 +1731,7 @@ export function InventoryList() {
                             </button>
                         )}
                     </div>
+                    )}
 
                     {/* Bottom Row: Advanced Filters */}
                     {showFilters && (

@@ -450,12 +450,15 @@ export default function MobilePOSSimulator() {
     selectedCustomer: quickForms.selectedCustomer,
     setSelectedCustomer: quickForms.setSelectedCustomer,
     setSelectedTable: (v) => setCheckoutField('selectedTable', v),
+    orderNotes: checkoutUi.orderNotes,
     setOrderNotes: (v) => setCheckoutField('orderNotes', v),
     customerName: quickForms.customerName,
     setCustomerName: quickForms.setCustomerName,
     customerDoc: quickForms.customerDoc,
     setCustomerDoc: quickForms.setCustomerDoc,
+    customerPhone: quickForms.customerPhone,
     setCustomerPhone: quickForms.setCustomerPhone,
+    shareReceiptWhatsApp: quickForms.shareReceiptWhatsApp,
     isDollarCountry,
     autoPrint: checkoutUi.autoPrint,
     canApplyDiscounts: canApplyDiscountsMobile,
@@ -744,6 +747,37 @@ export default function MobilePOSSimulator() {
               loadProducts={syncDomain.loadProducts}
               setPrintedReceipt={modalSetters.setPrintedReceipt}
               shareReceiptWhatsApp={quickForms.shareReceiptWhatsApp}
+              onLoadQuotationToCart={(quote) => {
+                const items = Array.isArray(quote?.items) ? quote.items : [];
+                if (items.length === 0) {
+                  showToast('La cotización no tiene productos');
+                  return;
+                }
+                const mapped = items.map((it) => {
+                  const baseId = String(it.productId || it.id || '').trim();
+                  const liveProd = cartDomain.productsMap?.get(baseId);
+                  return {
+                    product: liveProd
+                      ? { ...liveProd, price: Number(it.price ?? liveProd.price ?? 0) }
+                      : {
+                          id: baseId || `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                          name: it.name || 'Artículo',
+                          price: Number(it.price || 0),
+                          stockUnit: it.stockUnit || 'u',
+                          sku: it.sku || '',
+                          isCustom: !baseId
+                        },
+                    quantity: Number(it.quantity) || 1
+                  };
+                });
+                setCart(mapped);
+                if (quote.customerName) quickForms.setCustomerName(quote.customerName);
+                if (quote.customerDocument) quickForms.setCustomerDoc(quote.customerDocument);
+                if (quote.customerPhone) quickForms.setCustomerPhone(quote.customerPhone);
+                setActiveModule('pos');
+                modalSetters.setIsMobileCartOpen(true);
+                showToast(`📋 Cotización ${quote.quotationNumber || ''} cargada al POS`);
+              }}
               handlePrintBluetoothReceipt={checkoutFlow.handlePrintBluetoothReceipt}
               setSelectedCustomer={quickForms.setSelectedCustomer}
               setCustomerName={quickForms.setCustomerName}
@@ -834,6 +868,10 @@ export default function MobilePOSSimulator() {
                 totalUSD={checkoutFlow.totalUSD}
                 totalBS={checkoutFlow.totalBS}
                 handleHoldSale={heldFlow.handleHoldSale}
+                handleSendPreSaleToMainRegister={heldFlow.handleSendPreSaleToMainRegister}
+                onSaveQuotation={checkoutFlow.handleSaveQuotation}
+                orderNotes={checkoutUi.orderNotes}
+                setOrderNotes={(v) => setCheckoutField('orderNotes', v)}
                 onProceedToCheckout={() => {
                   checkoutFlow.handleSelectPaymentMethod('Efectivo USD');
                   modalSetters.setIsCheckoutOpen(true);
@@ -920,8 +958,10 @@ export default function MobilePOSSimulator() {
         totalBS={checkoutFlow.totalBS}
         handleHoldSale={heldFlow.handleHoldSale}
         handleSendPreSaleToMainRegister={heldFlow.handleSendPreSaleToMainRegister}
+        onSaveQuotation={checkoutFlow.handleSaveQuotation}
         selectedTable={checkoutUi.selectedTable}
         orderNotes={checkoutUi.orderNotes}
+        setOrderNotes={(v) => setCheckoutField('orderNotes', v)}
         isRestaurantBusiness={isRestaurantBusiness}
         onOpenTableSelect={() => modalSetters.setIsTableSelectModalOpen(true)}
         onProceedToCheckout={() => {

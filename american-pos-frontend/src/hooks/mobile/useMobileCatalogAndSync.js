@@ -38,9 +38,9 @@ export const getCleanProductId = (rawId) =>
 export const getProductUnitsMultiplier = (prod) => {
   if (!prod) return 1;
   const explicitFactor = Number(prod.factorConversion || prod.unitsMultiplier || 0);
-  if (explicitFactor > 1) return explicitFactor;
-  if (prod.isBulk) return Math.max(1, Number(prod.unitsPerBulk || prod.unidadesPorBulto) || 1);
-  if (prod.isMidBulk) return Math.max(1, Number(prod.unitsPerMidBulk || prod.unidadesPorEmpaque) || 1);
+  if (explicitFactor > 0 && explicitFactor !== 1) return explicitFactor;
+  if (prod.isBulk) return Math.max(0.001, Number(prod.unitsPerBulk || prod.unidadesPorBulto) || 1);
+  if (prod.isMidBulk) return Math.max(0.001, Number(prod.unitsPerMidBulk || prod.unidadesPorEmpaque) || 1);
   return 1;
 };
 

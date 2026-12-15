@@ -8,6 +8,7 @@ import { getCleanProductId, getProductUnitsMultiplier } from '../../hooks/mobile
 const MobileInventoryView = lazy(() => import('./MobileInventoryView'));
 const CatalogImporter = lazy(() => import('../../pages/CatalogImporter'));
 const MobileSalesView = lazy(() => import('./MobileSalesView'));
+const MobileQuotationsView = lazy(() => import('./MobileQuotationsView'));
 const MobileCustomersView = lazy(() => import('./MobileCustomersView'));
 const MobileCashView = lazy(() => import('./MobileCashView'));
 const MobileExpensesView = lazy(() => import('./MobileExpensesView'));
@@ -72,6 +73,7 @@ export default function MobileEmbeddedModuleHost({
   loadProducts,
   setPrintedReceipt,
   shareReceiptWhatsApp,
+  onLoadQuotationToCart = null,
   handlePrintBluetoothReceipt,
   setSelectedCustomer,
   setCustomerName,
@@ -191,6 +193,23 @@ export default function MobileEmbeddedModuleHost({
           onProductUpdated={(upd) => setProducts((prev) => prev.map((p) => (String(p.id) === String(upd.id) ? { ...p, ...upd } : p)))}
           onProductCreated={(newProd) => setProducts((prev) => [newProd, ...prev])}
           onProductDeleted={(delId) => setProducts((prev) => prev.filter((p) => String(p.id) !== String(delId)))}
+          showToast={showToast}
+        />
+      </NativeViewContainer>
+    );
+  }
+
+  if (activeModule === 'quotations') {
+    return (
+      <NativeViewContainer moduleKey={activeModule} loadingLabel="Cargando cotizaciones...">
+        <MobileQuotationsView
+          T={T}
+          isLight={isLight}
+          exchangeRate={exchangeRate}
+          businessInfo={businessInfo}
+          onBackToPOS={() => setActiveModule('pos')}
+          onLoadQuotationToCart={onLoadQuotationToCart}
+          onShareQuotationWhatsApp={(quote) => shareReceiptWhatsApp(quote)}
           showToast={showToast}
         />
       </NativeViewContainer>

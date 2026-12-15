@@ -622,7 +622,7 @@ export default function ProductPricingDetail({
                                             </label>
                                             <input
                                                 type="text"
-                                                placeholder={isWeightProduct ? 'Ej. Peine, Horma, Pieza...' : 'Ej. Bulto x 24, Caja, Fardo...'}
+                                                placeholder={isWeightProduct ? 'Ej. Peine, Horma, Pieza...' : 'Ej. Rollo 100m, Caja x100, 1/4 Galón, Bulto...'}
                                                 value={pres.name}
                                                 onChange={(e) => handleUpdatePresentation(index, 'name', e.target.value)}
                                                 className="w-full h-9 px-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
@@ -631,7 +631,7 @@ export default function ProductPricingDetail({
 
                                         <div>
                                             <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1 text-center">
-                                                {isWeightProduct ? 'Peso prom. (kg)' : 'Contenido (unid.)'}
+                                                {isWeightProduct ? 'Peso prom. (kg)' : `Contenido (${formData.stockUnit || 'und'})`}
                                             </label>
                                             <div className="relative">
                                                 <input
@@ -644,13 +644,13 @@ export default function ProductPricingDetail({
                                                         if (!parsed || parsed <= 0) {
                                                             handleUpdatePresentation(index, 'factorConversion', 1);
                                                         } else {
-                                                            handleUpdatePresentation(index, 'factorConversion', isWeightProduct ? parsed : Math.max(1, Math.round(parsed)));
+                                                            handleUpdatePresentation(index, 'factorConversion', Math.round(parsed * 10000) / 10000);
                                                         }
                                                     }}
                                                     className="w-full h-9 pl-3 pr-9 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold font-mono text-slate-900 dark:text-white outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 text-center"
                                                 />
                                                 <span className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 text-[11px] font-medium pointer-events-none">
-                                                    {isWeightProduct ? 'kg' : 'und'}
+                                                    {isWeightProduct ? 'kg' : (formData.stockUnit || 'und')}
                                                 </span>
                                             </div>
                                         </div>

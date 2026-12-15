@@ -104,6 +104,10 @@ export const useFuzzySearch = (data, searchTerm, options = {}) => {
                     String(a.id) !== String(b.id) ||
                     a.name !== b.name ||
                     a.barcode !== b.barcode ||
+                    a.sku !== b.sku ||
+                    a.brand !== b.brand ||
+                    a.location !== b.location ||
+                    a.specs !== b.specs ||
                     a.category !== b.category ||
                     a.bulkBarcode !== b.bulkBarcode ||
                     a.midBulkBarcode !== b.midBulkBarcode

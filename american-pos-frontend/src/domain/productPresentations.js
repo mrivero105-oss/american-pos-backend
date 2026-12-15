@@ -23,7 +23,80 @@ export function getValidDynamicPresentations(product) {
       isDefaultSale: Boolean(p.isDefaultSale),
       orderIndex: p.orderIndex !== undefined ? Number(p.orderIndex) : idx
     }))
-    .filter((p) => p.factorConversion > 1 && p.name.length > 0);
+    .filter((p) => p.factorConversion > 0 && Math.abs(p.factorConversion - 1) > 0.0001 && p.name.length > 0);
+}
+
+/**
+ * Devuelve la lista unificada y SIN DUPLICADOS de presentaciones (dinámicas + legacy bulk/midBulk)
+ * evitando que un mismo empaque guardado tanto en Presentations[] como en unitsPerBulk aparezca 2 veces.
+ */
+export function getDeduplicatedPresentations(product, unitPriceUSD = 0) {
+  if (!product || typeof product !== 'object') return [];
+  const dynamicList = getValidDynamicPresentations(product);
+  const seenKeys = new Set();
+  const result = [];
+
+  const normKey = (name, factor) => `${String(name || '').trim().toLowerCase()}__${Number(factor).toFixed(4)}`;
+
+  for (const p of dynamicList) {
+    const key = normKey(p.name, p.factorConversion);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    result.push({
+      ...p,
+      key: `pres_${p.id}`,
+      type: `pres_${p.id}`,
+      source: 'dynamic',
+      raw: p,
+      priceUSD: p.price > 0 ? p.price : Number((unitPriceUSD * p.factorConversion).toFixed(4))
+    });
+  }
+
+  const unitsPerBulk = Number(product.unitsPerBulk) || 0;
+  if (unitsPerBulk > 1) {
+    const bulkName = String(product.bulkUnitName || '').trim() || 'Bulto';
+    const hasFactorMatch = result.some((r) => Math.abs(r.factorConversion - unitsPerBulk) < 0.0001);
+    if (!hasFactorMatch) {
+      const bulkPrice = Number(product.bulkPrice) || 0;
+      result.push({
+        id: 'legacy_bulk',
+        key: 'bulk',
+        type: 'bulk',
+        source: 'bulk',
+        raw: null,
+        name: bulkName,
+        factorConversion: unitsPerBulk,
+        price: bulkPrice,
+        priceBs: Number(product.bulkPriceBs) || 0,
+        priceUSD: bulkPrice > 0 ? bulkPrice : Number((unitPriceUSD * unitsPerBulk).toFixed(4)),
+        barcode: product.bulkBarcode || null
+      });
+    }
+  }
+
+  const unitsPerMid = Number(product.unitsPerMidBulk) || 0;
+  if (unitsPerMid > 0 && Math.abs(unitsPerMid - 1) > 0.0001) {
+    const midName = String(product.midBulkUnitName || '').trim() || 'Media Caja';
+    const hasFactorMatch = result.some((r) => Math.abs(r.factorConversion - unitsPerMid) < 0.0001);
+    if (!hasFactorMatch) {
+      const midPrice = Number(product.midBulkPrice) || 0;
+      result.push({
+        id: 'legacy_mid',
+        key: 'mid',
+        type: 'mid',
+        source: 'mid',
+        raw: null,
+        name: midName,
+        factorConversion: unitsPerMid,
+        price: midPrice,
+        priceBs: Number(product.midBulkPriceBs) || 0,
+        priceUSD: midPrice > 0 ? midPrice : Number((unitPriceUSD * unitsPerMid).toFixed(4)),
+        barcode: product.midBulkBarcode || null
+      });
+    }
+  }
+
+  return result.sort((a, b) => a.factorConversion - b.factorConversion);
 }
 
 /**
@@ -286,7 +359,7 @@ export function buildPresentationPayload(formData = {}, { price = 0, cost = 0, e
     if (!extra || typeof extra !== 'object') continue;
     const factor = parseFloat(extra.factorConversion) || 0;
     const name = String(extra.name || '').trim();
-    if (factor <= 1 || !name) continue;
+    if (factor <= 0 || Math.abs(factor - 1) < 0.0001 || !name) continue;
     const ePrice = parseFloat(extra.price) || (safePrice > 0 ? Number((safePrice * factor).toFixed(2)) : 0);
     const eCost = parseFloat(extra.cost) || Number((safeCost * factor).toFixed(4));
     presentations.push({

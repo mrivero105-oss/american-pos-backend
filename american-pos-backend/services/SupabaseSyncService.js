@@ -1252,7 +1252,11 @@ class SupabaseSyncService {
                 const rawImg = String(product.imageUri || product.imageUrl || product.imagen_url || '');
                 return rawImg.startsWith('data:image/') ? '' : rawImg;
             })(),
-            estado: String(product.status || product.estado || 'active')
+            estado: String(product.status || product.estado || 'active'),
+            ...(product.sku ? { sku: String(product.sku).slice(0, 128) } : {}),
+            ...(product.brand ? { marca: String(product.brand).slice(0, 160) } : {}),
+            ...(product.location ? { ubicacion: String(product.location).slice(0, 160) } : {}),
+            ...(product.specs ? { especificaciones: String(product.specs).slice(0, 1000) } : {})
         };
     }
 

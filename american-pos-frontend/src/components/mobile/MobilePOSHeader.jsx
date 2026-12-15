@@ -15,6 +15,7 @@ import {
 import IsaacWebLogo from '../IsaacWebLogo';
 import { triggerHaptic } from '../../utils/haptics';
 import { VoiceMicButton } from '../../utils/voiceSearch';
+import { getBusinessMode } from '../../utils/format';
 
 export default function MobilePOSHeader({
     T,
@@ -188,7 +189,12 @@ export default function MobilePOSHeader({
                                 if (activeModule !== 'pos') setActiveModule('pos');
                                 setSearchQuery(e.target.value);
                             }}
-                            placeholder="Buscar producto, principio activo o código..."
+                            placeholder={(() => {
+                                const bm = getBusinessMode();
+                                if (bm === 'HARDWARE') return 'Buscar medida (1/2", 10mm), marca, SKU o ubicación...';
+                                if (bm === 'PHARMACY') return 'Buscar medicamento, principio activo o código...';
+                                return 'Buscar producto, marca o código...';
+                            })()}
                             className={`w-full h-9 rounded-xl pl-8 pr-14 text-xs font-semibold transition-colors outline-none select-text border ${
                                 isLight
                                     ? 'bg-[#f4f6f9] border-[#dce1e8] text-[#0a0d12] placeholder-[#64748b] focus:bg-white focus:border-emerald-600'

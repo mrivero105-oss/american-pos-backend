@@ -4,6 +4,7 @@ import { consolidateLooseUnitsToWholesale } from '../utils/productFamilies';
 import { playScanSound, playErrorSound, playDeleteSound } from '../utils/sounds';
 import { speakAI } from '../utils/tts';
 import { hapticTap } from '../utils/haptics';
+import { isFractionalProduct, formatStockUnit, isScaleWeighedProduct } from '../utils/format';
 
 /**
  * useCartManager - Enterprise Modular Cart Controller
@@ -102,8 +103,8 @@ export function useCartManager({
             return;
         }
 
-        // Weight Support
-        if ((product.isSoldByWeight || product.stockUnit === 'kg') && !isFromPrompt) {
+        // Weight / Fractional Measure Support (kg, m, gal, l, m², isFractional)
+        if (isFractionalProduct(product) && !isFromPrompt) {
             const currentCartRef = localCartRef?.current || [];
             const alreadyInCartUnits = currentCartRef
                 .filter(it => (it.productId === product.id || it.id === product.id || String(it.id).startsWith(`${product.id}__`)) && !it.isCustom)
@@ -310,10 +311,10 @@ export function useCartManager({
             return consolidateLooseUnitsToWholesale(mapped, product);
         });
 
-        const isWeighed = Boolean(product?.isSoldByWeight || product?.stockUnit === 'kg');
+        const isFractional = isFractionalProduct(product);
         if (product && !product.isCustom) {
-            const presName = item.isBulk ? (product.bulkUnitName || 'paquetes') : (item.isMidBulk ? (product.midBulkUnitName || 'medias') : 'unidades');
-            speakAI(isWeighed ? `Actualizado a ${quantity} kilos` : `Actualizado a ${quantity} ${presName}`);
+            const unitLabel = isFractional ? formatStockUnit(product.stockUnit, isScaleWeighedProduct(product)) : (item.isBulk ? (product.bulkUnitName || 'paquetes') : (item.isMidBulk ? (product.midBulkUnitName || 'medias') : 'unidades'));
+            speakAI(`Actualizado a ${quantity} ${unitLabel}`);
         }
     }, [allProducts, showNotification, addToCartOptimistic]);
 

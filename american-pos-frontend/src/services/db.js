@@ -11,15 +11,15 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { ensureStoragePersistence } from './storagePersistence';
 
 const UNIFIED_DB_NAME = 'IsaacPosUnifiedDB';
-const UNIFIED_DB_VERSION = 1;
+const UNIFIED_DB_VERSION = 2;
 const LEGACY_DB_NAMES = ['IsaacPosDB', 'IsaacPOSPharmacyDB'];
 const LEGACY_CLEANUP_FLAG = 'isaac_pos_legacy_idb_purged_v1';
 const LEGACY_NATIVE_MIGRATION_FLAG = 'isaac_pos_legacy_idb_to_sqlite_v1';
 const NATIVE_SQLITE_WRITE_CHUNK = 300;
 const NATIVE_SQLITE_READ_PAGE = 250;
-const CRITICAL_PERSISTENCE_STORES = new Set(['sales', 'syncQueue', 'expenses', 'cashShifts']);
-const FAST_MIRROR_STORES = new Set(['products', 'customers', 'categories', 'promotions', 'suppliers', 'variants']);
-const PII_REDACT_SEARCH_STORES = new Set(['customers', 'suppliers', 'sales', 'expenses', 'cashShifts']);
+const CRITICAL_PERSISTENCE_STORES = new Set(['sales', 'syncQueue', 'expenses', 'cashShifts', 'quotations']);
+const FAST_MIRROR_STORES = new Set(['products', 'customers', 'categories', 'promotions', 'suppliers', 'variants', 'branches']);
+const PII_REDACT_SEARCH_STORES = new Set(['customers', 'suppliers', 'sales', 'expenses', 'cashShifts', 'quotations']);
 const hydratedStores = new Set();
 const inFlightGetAll = new Map();
 const storeWriteGeneration = new Map();
@@ -90,6 +90,8 @@ const STORE_KEY_PATHS = {
     categories: 'name',
     metadata: 'key',
     sales: 'id',
+    quotations: 'id',
+    branches: 'id',
     syncQueue: 'id',
     imageCache: 'uri',
     promotions: 'id',
@@ -136,7 +138,7 @@ const buildSearchText = (storeName, item) => {
         return '';
     }
     if (storeName === 'products') {
-        return `${item.name || item.nombre || ''} ${item.barcode || item.codigo_barras || ''} ${item.category || item.categoria || ''}`.trim();
+        return `${item.name || item.nombre || ''} ${item.barcode || item.codigo_barras || ''} ${item.sku || ''} ${item.brand || ''} ${item.location || ''} ${item.category || item.categoria || ''}`.trim();
     }
     return String(item.name || item.key || item.id || '');
 };
@@ -246,6 +248,14 @@ const createAllStores = (db) => {
     if (!db.objectStoreNames.contains('cashShifts')) {
         const shiftStore = db.createObjectStore('cashShifts', { keyPath: 'id' });
         shiftStore.createIndex('status', 'status', { unique: false });
+    }
+    if (!db.objectStoreNames.contains('quotations')) {
+        const quoteStore = db.createObjectStore('quotations', { keyPath: 'id' });
+        quoteStore.createIndex('status', 'status', { unique: false });
+        quoteStore.createIndex('date', 'date', { unique: false });
+    }
+    if (!db.objectStoreNames.contains('branches')) {
+        db.createObjectStore('branches', { keyPath: 'id' });
     }
 };
 

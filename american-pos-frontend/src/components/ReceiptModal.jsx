@@ -1,6 +1,7 @@
 import { useRef, useState, useEffect } from 'react';
-import { X, Printer, CheckCircle2, MessageCircle, Mail, Loader2, Copy, Download, ExternalLink, Phone, Check, CornerUpLeft, Share2 } from 'lucide-react';
-import { formatMoney as utilFormatMoney, formatBs, formatUSD, formatEUR, formatCOP, formatStock, isDollarOnlyCountry, isSingleCurrencyCountry, isUsdOnlyMode, getTaxIdLabel, getCustomerDocLabel, getTaxLabel, getDefaultTaxRate, getRegionConfig } from '../utils/format';
+import { X, Printer, CheckCircle2, MessageCircle, Mail, Loader2, Copy, Download, ExternalLink, Phone, Check, CornerUpLeft, Share2, FileDown } from 'lucide-react';
+import { formatMoney as utilFormatMoney, formatBs, formatUSD, formatEUR, formatCOP, formatStock, formatStockUnit, isDollarOnlyCountry, isSingleCurrencyCountry, isUsdOnlyMode, getTaxIdLabel, getCustomerDocLabel, getTaxLabel, getDefaultTaxRate, getRegionConfig } from '../utils/format';
+import { downloadFormalDocumentPdf } from '../utils/mobilePdfReceipt';
 import BaseModal from './BaseModal';
 import { formatSaleToEscPos } from '../utils/escposFormatter';
 import { escapeHtml } from '../utils/escapeHtml';
@@ -57,7 +58,9 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
     const userInteractedRef = useRef(false);
     const [autoClosePaused, setAutoClosePaused] = useState(false);
     const dailyTicketNum = sale?.dailyTicketNumber || sale?.taxInfo?.dailyTicketNumber || null;
-    const receiptNum = String(sale?.id || '').split('-')[0].toUpperCase();
+    const isQuotation = sale?.documentType === 'cotizacion' || sale?.documentType === 'presupuesto';
+    const receiptNum = String(sale?.quotationNumber || sale?.id || '').split('-')[0].toUpperCase();
+    const displayDocNum = sale?.quotationNumber || receiptNum;
 
     const pauseAutoClose = () => {
         if (!userInteractedRef.current) {
@@ -907,13 +910,13 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
             if (blob) {
                 const blobUrl = URL.createObjectURL(blob);
                 const link = document.createElement('a');
-                link.download = `Factura_${receiptNum}.png`;
+                link.download = `${isQuotation ? 'Cotizacion' : 'Factura'}_${displayDocNum}.png`;
                 link.href = blobUrl;
                 document.body.appendChild(link);
                 link.click();
                 document.body.removeChild(link);
                 setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
-                toast.success('💾 Factura descargada en el dispositivo');
+                toast.success(isQuotation ? '💾 Cotización descargada en el dispositivo' : '💾 Factura descargada en el dispositivo');
                 return;
             }
         } catch (err) {
@@ -922,7 +925,7 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
 
         if (whatsappImageDataUrl) {
             const link = document.createElement('a');
-            link.download = `Factura_${receiptNum}.png`;
+            link.download = `${isQuotation ? 'Cotizacion' : 'Factura'}_${displayDocNum}.png`;
             link.href = whatsappImageDataUrl;
             document.body.appendChild(link);
             link.click();
@@ -1124,8 +1127,8 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
                             </div>
 
                             <div className="flex justify-between items-center">
-                                <span className="text-slate-500 font-semibold">NRO RECIBO:</span>
-                                <span className="text-right text-slate-950 font-black font-mono">{dailyTicketNum ? `#${dailyTicketNum} (${receiptNum})` : `#${receiptNum}`}</span>
+                                <span className="text-slate-500 font-semibold">{isQuotation ? 'NRO COTIZACIÓN:' : 'NRO RECIBO:'}</span>
+                                <span className="text-right text-slate-950 font-black font-mono">{sale?.quotationNumber ? sale.quotationNumber : (dailyTicketNum ? `#${dailyTicketNum} (${receiptNum})` : `#${receiptNum}`)}</span>
                             </div>
 
                             <div className="flex justify-between items-center">
@@ -1210,8 +1213,8 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
                                     <div key={idx} className="flex flex-col gap-0.5 text-xs pb-2 border-b border-slate-100 last:border-b-0">
                                         {/* Fila principal del ítem */}
                                         <div className="flex justify-between items-start gap-1">
-                                            <span className="w-10 font-bold text-slate-700 text-xs">
-                                                {formatStock(item.quantity)}x
+                                            <span className="w-12 font-bold text-slate-700 text-xs">
+                                                {formatStock(item.quantity, 3)}{item.stockUnit && item.stockUnit !== 'u' && item.stockUnit !== 'unid' ? ` ${formatStockUnit(item.stockUnit)}` : 'x'}
                                             </span>
                                             <div className="flex-1">
                                                 <span className="font-bold text-slate-950 uppercase leading-snug text-xs">
@@ -1309,7 +1312,7 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
 
                             {/* TOTAL GENERAL */}
                             <div className="flex justify-between items-baseline text-base sm:text-lg font-black text-slate-950 pt-2.5 mt-2 border-t-2 border-slate-950">
-                                <span>TOTAL A PAGAR:</span>
+                                <span>{isQuotation ? 'TOTAL COTIZADO:' : 'TOTAL A PAGAR:'}</span>
                                 <span className="tracking-tight text-right font-black">
                                     {renderFormatMoney(sale.total, (!isSingleMode && currencyMode === 'BOTH') ? 'VES' : regionCfg.currencyCode)}
                                 </span>
@@ -1326,7 +1329,22 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
 
                         <div className="border-b border-dashed border-slate-300 my-3"></div>
 
-                        {/* 6. Desglose de Formas de Pago y Vuelto */}
+                        {/* 6. Desglose de Formas de Pago y Vuelto (oculto en cotizaciones/presupuestos) */}
+                        {isQuotation ? (
+                            <div className="bg-amber-50/90 p-3 rounded-xl border border-amber-200/80 text-[11px] font-semibold text-amber-900 mb-3 space-y-1">
+                                <span className="block text-[10px] text-amber-700 uppercase tracking-wider font-bold">
+                                    CONDICIONES DEL PRESUPUESTO:
+                                </span>
+                                {sale.projectName && (
+                                    <p className="text-[11px] font-bold">Obra / Ref.: {sale.projectName}</p>
+                                )}
+                                <p className="text-[10.5px]">
+                                    Validez hasta: {sale.validUntil || sale.expiresAt ? new Date(sale.validUntil || sale.expiresAt).toLocaleDateString() : '7 días'}.
+                                    Precios sujetos a variación de mercado y disponibilidad de stock.
+                                </p>
+                                {sale.notes && <p className="text-[10.5px] italic">Nota: {sale.notes}</p>}
+                            </div>
+                        ) : (
                         <div className="bg-slate-50/90 p-3 rounded-xl border border-slate-200/80 text-[11px] font-semibold text-slate-700 mb-3">
                             <span className="block text-[10px] text-slate-400 uppercase tracking-wider font-bold mb-1.5">
                                 DETALLE DE PAGO / FORMA DE PAGO:
@@ -1390,10 +1408,15 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
                                 </div>
                             )}
                         </div>
+                        )}
 
                         {/* 7. Pie de Página y Agradecimiento */}
                         <div className="text-center px-1 pt-1">
-                            {businessSettings.receiptFooter ? (
+                            {isQuotation ? (
+                                <p className="text-xs font-black text-slate-950 uppercase tracking-wider">
+                                    PRESUPUESTO — NO VÁLIDO COMO FACTURA
+                                </p>
+                            ) : businessSettings.receiptFooter ? (
                                 <div className="text-[11px] font-black text-slate-900 uppercase leading-snug">
                                     {parseTemplateLines(businessSettings.receiptFooter, templateVariables).map((line, idx) => (
                                         <p key={`ftr-${idx}`} className="my-0.5">{line}</p>
@@ -1490,6 +1513,26 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
                             <Printer size={14} className="text-white shrink-0" /> Imprimir
                         </button>
                         <button
+                            type="button"
+                            onClick={async () => {
+                                pauseAutoClose();
+                                const prefix = isQuotation ? 'Cotizacion' : (sale?.documentType === 'nota_entrega' ? 'NotaEntrega' : 'Comprobante');
+                                const ok = await downloadFormalDocumentPdf({
+                                    documentData: sale,
+                                    businessSettings,
+                                    exchangeRate: effectiveRate,
+                                    currencyMode,
+                                    filename: `${prefix}_${displayDocNum}.pdf`
+                                });
+                                if (ok) toast.success('PDF tamaño Carta (A4) descargado');
+                                else toast.error('No se pudo generar el PDF Carta');
+                            }}
+                            className="flex-1 min-w-[95px] min-h-[36px] flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 rounded-lg font-bold transition-colors text-[11px] border border-indigo-500/30 cursor-pointer"
+                            title="Descargar documento formal tamaño Carta / A4"
+                        >
+                            <FileDown size={14} className="text-white shrink-0" /> PDF Carta
+                        </button>
+                        <button
                             onClick={handleWhatsAppShare}
                             disabled={capturingImage}
                             className="flex-1 min-w-[85px] min-h-[36px] flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white px-3 py-1.5 rounded-lg font-bold transition-colors text-[11px] border border-emerald-500/30 cursor-pointer"
@@ -1536,8 +1579,12 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
                                         <MessageCircle size={18} />
                                     </div>
                                     <div>
-                                        <h3 className="text-sm font-bold uppercase tracking-tight">Enviar Factura por WhatsApp</h3>
-                                        <p className="text-[11px] text-slate-400 font-medium">Recibo #{receiptNum}</p>
+                                        <h3 className="text-sm font-bold uppercase tracking-tight">
+                                            {isQuotation ? 'Enviar Cotización por WhatsApp' : 'Enviar Factura por WhatsApp'}
+                                        </h3>
+                                        <p className="text-[11px] text-slate-400 font-medium">
+                                            {isQuotation ? `Presupuesto ${displayDocNum}` : `Recibo #${receiptNum}`}
+                                        </p>
                                     </div>
                                 </div>
                                 <button

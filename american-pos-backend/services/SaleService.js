@@ -329,6 +329,45 @@ class SaleService {
         const dbProducts = await Product.findAll({ where: { id: itemIds, ...companyCondition }, include: [{ model: ProductPresentation, as: 'Presentations' }] });
         const dbProductMap = new Map(dbProducts.map(p => [String(p.id), p]));
 
+        // Listas de Precio (Contratistas / Mayoristas / Constructoras): resolver tarifa oficial del cliente
+        let activePriceList = null;
+        let priceListEntriesByProduct = new Map();
+        try {
+            let targetPriceListId = saleData.priceListId ? String(saleData.priceListId).trim() : null;
+            if (!targetPriceListId && saleData.customerId && typeof Customer?.findOne === 'function') {
+                const custForTier = await Customer.findOne({
+                    where: { id: String(saleData.customerId), ...companyCondition },
+                    attributes: ['id', 'priceListId'],
+                    raw: true
+                }).catch(() => null);
+                if (custForTier?.priceListId) {
+                    targetPriceListId = String(custForTier.priceListId).trim();
+                }
+            }
+            const PriceListModel = sequelize.models?.PriceList;
+            const ProductPriceModel = sequelize.models?.ProductPrice;
+            if (targetPriceListId && PriceListModel && typeof PriceListModel.findOne === 'function') {
+                activePriceList = await PriceListModel.findOne({
+                    where: { id: targetPriceListId, companyId, isActive: true },
+                    raw: true
+                }).catch(() => null);
+                if (activePriceList && ProductPriceModel && itemIds.length > 0 && typeof ProductPriceModel.findAll === 'function') {
+                    const ppRows = await ProductPriceModel.findAll({
+                        where: { priceListId: activePriceList.id, productId: { [Op.in]: itemIds }, companyId },
+                        order: [['minQuantity', 'DESC']],
+                        raw: true
+                    }).catch(() => []);
+                    for (const row of (ppRows || [])) {
+                        const k = String(row.productId);
+                        if (!priceListEntriesByProduct.has(k)) priceListEntriesByProduct.set(k, []);
+                        priceListEntriesByProduct.get(k).push(row);
+                    }
+                }
+            }
+        } catch (_plErr) {
+            activePriceList = null;
+        }
+
         const isOfflineSync = Boolean(options.isOfflineSync);
         const rawClientSaleDate = saleData.date || saleData.timestamp || null;
         let parsedOfflineSaleDate = null;
@@ -436,6 +475,20 @@ class SaleService {
                         : precision.multiply(Number(dbProd.price) || 0, Number(dbProd.unitsPerMidBulk) || 1);
                 } else {
                     officialPrice = Number(dbProd.price) || 0;
+                    // Aplicar tarifa oficial de Lista de Precios del cliente (ej. Contratista / Mayorista)
+                    if (activePriceList) {
+                        const entries = priceListEntriesByProduct.get(String(dbProd.id)) || [];
+                        const matchingEntry = entries.find((e) => itemQty >= (Number(e.minQuantity) || 1));
+                        if (matchingEntry && Number(matchingEntry.fixedPrice) > 0) {
+                            officialPrice = precision.round(Number(matchingEntry.fixedPrice), 6);
+                        } else if (matchingEntry && Number(matchingEntry.customPercentage) !== 0 && !Number.isNaN(Number(matchingEntry.customPercentage))) {
+                            const pct = Number(matchingEntry.customPercentage);
+                            officialPrice = precision.round(precision.multiply(officialPrice, 1 + (pct / 100)), 4);
+                        } else if (Number(activePriceList.defaultPercentage) !== 0 && !Number.isNaN(Number(activePriceList.defaultPercentage))) {
+                            const pct = Number(activePriceList.defaultPercentage);
+                            officialPrice = precision.round(precision.multiply(officialPrice, 1 + (pct / 100)), 4);
+                        }
+                    }
                 }
             } else {
                 officialPrice = Number(item.price) || 0;
@@ -1185,7 +1238,14 @@ class SaleService {
                     category = product.category || category;
                 }
 
-                if (product && !isServiceItem) {
+                const isVirtualKitParent = Boolean(
+                    product &&
+                    kitProductIdsSet &&
+                    kitProductIdsSet.has(String(pId)) &&
+                    Number(product.stockQuantity ?? product.stock ?? 0) <= 0
+                );
+
+                if (product && !isServiceItem && !isVirtualKitParent) {
                     const itemQty = Number(item.quantity) || 0;
                     const unitsMultiplier = Number(item.factorConversion) > 0 
                         ? Number(item.factorConversion)
@@ -1246,8 +1306,9 @@ class SaleService {
                     // VALIDACIÓN FÍSICA Y RESOLUCIÓN INTELIGENTE DE SOBREGIRO OFFLINE
                     if (stockAfter < 0) {
                         const overdraft = Math.abs(stockAfter);
+                        const unitLabel = String(product.stockUnit || 'un').trim() || 'un';
                         if (!product.allowNegative && !options.bypassStockCheck) {
-                            throw new Error(`STOCK_ERROR: Inventario insuficiente para "${product.name}". Requerido: ${unitsToDeduct} un, Disponible: ${stockBefore} un.`);
+                            throw new Error(`STOCK_ERROR: Inventario insuficiente para "${product.name}". Requerido: ${unitsToDeduct} ${unitLabel}, Disponible: ${stockBefore} ${unitLabel}.`);
                         }
                         if (options.bypassStockCheck && sequelize.getDialect() === 'postgres') {
                             await sequelize.query("SET LOCAL app.bypass_stock_trigger = 'true';", { transaction: t });
@@ -1351,7 +1412,7 @@ class SaleService {
                         } else if (piecesToDeduct > 0) {
                             const nextUnits = Math.max(0, Math.round((Number(product.stockUnits) - piecesToDeduct) * 100) / 100);
                             await product.update({ stockUnits: nextUnits }, { transaction: t });
-                        } else if ((product.isSoldByWeight || product.stockUnit === 'kg') && unitsToDeduct > 0) {
+                        } else if ((product.isSoldByWeight || product.isFractional || ['kg', 'g', 'gr', 'lb', 'm', 'mts', 'l', 'lt', 'gal', 'ft', 'm2', 'm3'].includes(String(product.stockUnit || '').toLowerCase())) && unitsToDeduct > 0) {
                             const avgPieceWeight = (Number(product.unitsPerBulk) > 0 && Number(product.unitsPerBulk) !== 1)
                                 ? Number(product.unitsPerBulk)
                                 : (stockBefore > 0 ? (stockBefore / Number(product.stockUnits)) : 0);
@@ -1496,7 +1557,8 @@ class SaleService {
                     try {
                         await runInSavepoint('sp_kit_bom_deduction', () =>
                             ProductionService.processKitSaleDeduction(createdSaleItem, t, companyId, {
-                                bypassStockCheck: Boolean(options.bypassStockCheck)
+                                bypassStockCheck: Boolean(options.bypassStockCheck),
+                                branchId
                             })
                         );
                     } catch (kitErr) {

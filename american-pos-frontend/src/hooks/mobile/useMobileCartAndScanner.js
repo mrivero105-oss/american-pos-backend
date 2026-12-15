@@ -3,6 +3,7 @@ import { playScanSound, playErrorSound, playDeleteSound } from '../../utils/soun
 import { triggerHaptic } from '../../utils/haptics';
 import useScanner from '../useScanner';
 import { getCleanProductId, getProductUnitsMultiplier } from './useMobileCatalogAndSync';
+import { formatStock, formatStockUnit, isFractionalProduct } from '../../utils/format';
 
 /**
  * Hook de dominio de Carrito, Escáner (Cámara + HID) e Ítem Manual para Isaac POS Mobile.
@@ -178,22 +179,32 @@ export function useMobileCartAndScanner({
         .reduce((sum, it) => sum + ((Number(it.quantity) || 0) * getProductUnitsMultiplier(it.product)), 0);
 
       const availableToCommit = Math.max(0, maxStock - alreadyCommittedUnits);
-      if (forcedQty > availableToCommit) {
+      const isFrac = isFractionalProduct(latestProd);
+      const effectiveQtyToAdd = (isFrac && forcedQty === 1 && availableToCommit > 0 && availableToCommit < 1)
+        ? Number(availableToCommit.toFixed(3))
+        : forcedQty;
+      if (effectiveQtyToAdd > availableToCommit + 1e-9) {
         triggerHaptic(30);
         playErrorSound();
+        const uLabel = formatStockUnit(latestProd.stockUnit || 'u');
         showToast(availableToCommit > 0
-          ? `⚠️ Solo quedan ${availableToCommit} disponibles (${alreadyCommittedUnits} en ticket)`
-          : `⚠️ Stock agotado: ya tienes las ${maxStock} unidades en el ticket`);
+          ? `⚠️ Solo quedan ${formatStock(availableToCommit, 3)} ${uLabel} disp. (${formatStock(alreadyCommittedUnits, 3)} en ticket)`
+          : `⚠️ Stock agotado: ya tienes ${formatStock(maxStock, 3)} ${uLabel} en el ticket`);
         return;
       }
+      forcedQty = effectiveQtyToAdd;
     }
+
+    const isFracProd = isFractionalProduct(latestProd);
+    const alreadyInCart = (cartRef.current || []).some((it) => String(it.product.id) === String(product.id));
 
     triggerHaptic(12);
     playScanSound();
     setCart((prev) => {
       const existing = prev.find((item) => String(item.product.id) === String(product.id));
       if (existing) {
-        const nextQty = unlimited ? (existing.quantity + forcedQty) : Math.min(maxStock, existing.quantity + forcedQty);
+        const rawNext = Number((Number(existing.quantity) + forcedQty).toFixed(3));
+        const nextQty = unlimited ? rawNext : Math.min(maxStock, rawNext);
         return prev.map((item) =>
           String(item.product.id) === String(product.id) ? { ...item, product: latestProd, quantity: nextQty } : item
         );
@@ -201,8 +212,14 @@ export function useMobileCartAndScanner({
       const initialQty = unlimited ? forcedQty : Math.min(maxStock, forcedQty);
       return [...prev, { product: latestProd, quantity: initialQty }];
     });
-    showToast(`+${forcedQty} ${product.name || product.nombre}`);
-  }, [businessMode, isUnlimitedStockProduct, setCart, setSelectedProductForVariant, setSelectedProductForControlledMed, showToast]);
+    const unitTag = formatStockUnit(latestProd.stockUnit || 'u');
+    showToast(`+${formatStock(forcedQty, 3)}${unitTag !== 'u' ? ` ${unitTag}` : ''} ${product.name || product.nombre}`);
+    // Si es un producto por medida/fracción recién agregado al toque, abrir el teclado táctil para ingresar la medida exacta
+    if (isFracProd && !alreadyInCart && forcedQty === 1 && typeof setQuantityModalItem === 'function' && typeof setIsQuantityModalOpen === 'function') {
+      setQuantityModalItem({ product: latestProd, quantity: forcedQty });
+      setIsQuantityModalOpen(true);
+    }
+  }, [businessMode, isUnlimitedStockProduct, setCart, setSelectedProductForVariant, setSelectedProductForControlledMed, setQuantityModalItem, setIsQuantityModalOpen, showToast]);
 
   const decrementFromCard = useCallback((product) => {
     if (!product) return;
@@ -330,6 +347,26 @@ export function useMobileCartAndScanner({
       triggerHaptic(25);
       playScanSound();
       showToast(`✅ Código asignado al producto: ${code}`);
+      return;
+    }
+
+    if (scannerTarget === 'product_bulk_barcode') {
+      setProductFormData((prev) => ({ ...prev, bulkBarcode: String(code).trim() }));
+      setIsScannerOpen(false);
+      setScannerTarget('cart');
+      triggerHaptic(25);
+      playScanSound();
+      showToast(`✅ Código asignado al empaque: ${code}`);
+      return;
+    }
+
+    if (scannerTarget === 'product_mid_bulk_barcode') {
+      setProductFormData((prev) => ({ ...prev, midBulkBarcode: String(code).trim() }));
+      setIsScannerOpen(false);
+      setScannerTarget('cart');
+      triggerHaptic(25);
+      playScanSound();
+      showToast(`✅ Código asignado a media presentación: ${code}`);
       return;
     }
 
@@ -475,36 +512,43 @@ export function useMobileCartAndScanner({
     }, 0);
     const remainingBaseStock = Math.max(0, baseStock - otherUnitsUsed);
     const mult = getProductUnitsMultiplier(targetProd);
-    return mult > 1 ? Math.floor(remainingBaseStock / mult) : remainingBaseStock;
+    const isPack = Boolean(targetProd?.isBulk || targetProd?.isMidBulk || targetProd?.presentationId || (mult > 0 && mult !== 1));
+    return isPack && mult > 0 ? Math.floor((remainingBaseStock / mult) + 1e-9) : remainingBaseStock;
   }, [products, cart]);
 
   const updateQuantity = useCallback((productId, delta) => {
     const targetItem = cart.find((item) => String(item.product.id) === String(productId));
     if (!targetItem) return;
 
-    if (delta > 0 && !isUnlimitedStockProduct(targetItem.product)) {
+    const isPack = Boolean(targetItem.product?.isBulk || targetItem.product?.isMidBulk || targetItem.product?.presentationId);
+    const isFrac = !isPack && isFractionalProduct(targetItem.product);
+    const effectiveDelta = (isFrac && delta === -1 && Number(targetItem.quantity) <= 1 && Number(targetItem.quantity) > 0.25)
+      ? -0.25
+      : delta;
+
+    if (effectiveDelta > 0 && !isUnlimitedStockProduct(targetItem.product)) {
       const cleanProdId = getCleanProductId(targetItem.product.productId || productId);
       const maxPacksStock = getAvailablePacksExcludingItem(cleanProdId, productId, targetItem.product);
-      if (targetItem.quantity + delta > maxPacksStock) {
+      if (targetItem.quantity + effectiveDelta > maxPacksStock + 1e-9) {
         triggerHaptic(30);
         playErrorSound();
         if (targetItem.quantity > maxPacksStock && maxPacksStock > 0) {
           setCart((prev) => prev.map((it) =>
             String(it.product.id) === String(productId) ? { ...it, quantity: maxPacksStock } : it
           ));
-          showToast(`⚠️ Cantidad ajustada a las existencias disponibles (${maxPacksStock} disp.)`);
+          showToast(`⚠️ Cantidad ajustada a las existencias disponibles (${formatStock(maxPacksStock, 3)} disp.)`);
         } else {
-          showToast(`⚠️ Stock insuficiente: solo quedan ${maxPacksStock} ${targetItem.product.isBulk ? 'cajas' : 'disp.'}`);
+          showToast(`⚠️ Stock insuficiente: solo quedan ${formatStock(maxPacksStock, 3)} ${targetItem.product.isBulk ? 'cajas' : formatStockUnit(targetItem.product.stockUnit || 'u')}`);
         }
         return;
       }
     }
 
     triggerHaptic(10);
-    if (delta > 0) playScanSound();
+    if (effectiveDelta > 0) playScanSound();
     setCart((prev) => prev.map((item) => {
       if (String(item.product.id) === String(productId)) {
-        const newQty = item.quantity + delta;
+        const newQty = Number((Number(item.quantity) + effectiveDelta).toFixed(3));
         if (newQty <= 0) {
           playDeleteSound();
           return null;

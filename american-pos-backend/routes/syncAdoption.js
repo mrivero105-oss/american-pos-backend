@@ -39,7 +39,7 @@ function registerSyncAdoptionRoutes(app, deps = {}) {
     // Initial Adoption Sync for Mobile Devices (Requires terminal license and authorized sync/token)
     app.get(['/api/sync/initial-adoption', '/sync/initial-adoption'], waitForDb, verifySyncOrToken, verifyLicense, async (req, res) => {
         try {
-            const { Product, Customer, Supplier, User, BranchStock, VarianteProducto, ProductPresentation, Sale, SaleItem } = require('../database/models');
+            const { Product, Customer, Supplier, User, Branch, BranchStock, VarianteProducto, ProductPresentation, Sale, SaleItem } = require('../database/models');
             const { SETTINGS_FILE } = require('../config/paths');
             const { readJsonAsync } = require('../utils/helpers');
             const { isVenezuelaCountry, getRegionConfig, buildPublicRegionMetadata } = require('../constants/regionPresets');
@@ -58,7 +58,7 @@ function registerSyncAdoptionRoutes(app, deps = {}) {
                 : null;
             const canViewCosts = userRole === 'superadmin' || userRole === 'admin' || userRole === 'owner' || userRole === 'dueño' || req.user?.permissions?.canViewCosts === true;
             const baseProductAttributes = [
-                'id', 'name', 'price', 'stockQuantity', 'stock', 'stockUnits', 'category', 'barcode', 'imageUri',
+                'id', 'name', 'price', 'stockQuantity', 'stock', 'stockUnits', 'category', 'barcode', 'sku', 'brand', 'location', 'specs', 'imageUri',
                 'minStock', 'priceBs', 'allowNegative', 'isSoldByWeight', 'isFractional', 'stockUnit', 'taxStatus',
                 'bulkUnitName', 'unitsPerBulk', 'bulkPrice', 'bulkPriceBs', 'bulkBarcode',
                 'midBulkUnitName', 'unitsPerMidBulk', 'midBulkPrice', 'midBulkPriceBs', 'midBulkBarcode',
@@ -95,7 +95,7 @@ function registerSyncAdoptionRoutes(app, deps = {}) {
             };
 
             // Fast-Path Sin Producto Cartesiano ORM: consultas planas (raw: true) en paralelo + ensamblado O(N)
-            const [rawProducts, customers, suppliers, cashiers, rawSettings, rawRecentSales] = await Promise.all([
+            const [rawProducts, customers, suppliers, cashiers, rawSettings, rawRecentSales, rawBranches] = await Promise.all([
                 Product.findAll({
                     where: { status: 'active', companyId },
                     attributes: productAttributes,
@@ -137,7 +137,12 @@ function registerSyncAdoptionRoutes(app, deps = {}) {
                         limit: 100,
                         raw: true
                     }).catch(() => [])
-                    : Promise.resolve([])
+                    : Promise.resolve([]),
+                Branch.findAll({
+                    where: { companyId },
+                    attributes: ['id', 'name', 'isMain', 'isActive'],
+                    raw: true
+                }).catch(() => [])
             ]);
 
             let sales = Array.isArray(rawRecentSales) ? rawRecentSales : [];
@@ -362,7 +367,8 @@ function registerSyncAdoptionRoutes(app, deps = {}) {
                 suppliers,
                 cashiers,
                 sales,
-                settings
+                settings,
+                branches: Array.isArray(rawBranches) ? rawBranches : []
             });
         } catch (err) {
             console.error('[Sync] Error in initial-adoption route:', err);

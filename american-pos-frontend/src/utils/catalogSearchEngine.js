@@ -7,7 +7,36 @@ export const normalizeText = (text) => {
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
+        .replace(/[“”″]/g, '"')
+        .replace(/''/g, '"')
+        .replace(/½/g, '1/2')
+        .replace(/¾/g, '3/4')
+        .replace(/¼/g, '1/4')
+        .replace(/⅜/g, '3/8')
+        .replace(/⅝/g, '5/8')
+        .replace(/⅞/g, '7/8')
+        .replace(/(\d+(?:\/\d+)?)\s*(?:pulgadas?|pulgs?|plg)\b/g, '$1"')
+        .replace(/(\d+(?:\.\d+)?)\s+(mm|cm|m|mts|kg|g|gr|lb|l|lt|ml|gal|awg|w|v|hp)\b/g, '$1$2')
+        .replace(/\s+/g, ' ')
         .trim();
+};
+
+const expandMeasureTokens = (normalizedStr) => {
+    if (!normalizedStr) return [];
+    const baseTokens = normalizedStr.split(/\s+/).filter(Boolean);
+    const expanded = new Set(baseTokens);
+    for (const tk of baseTokens) {
+        if (tk.endsWith('"') && tk.length > 1) {
+            expanded.add(tk.slice(0, -1));
+        }
+        const dimParts = tk.match(/^(\d+(?:\/\d+|\.\d+)?)["']?x(\d+(?:\/\d+|\.\d+)?)["']?$/);
+        if (dimParts) {
+            expanded.add(dimParts[1]);
+            expanded.add(dimParts[2]);
+            expanded.add(`${dimParts[1]}x${dimParts[2]}`);
+        }
+    }
+    return Array.from(expanded);
 };
 
 export const isWildcardCategory = (category) => {
@@ -56,11 +85,15 @@ export function createCatalogIndex(products) {
         const allBarcodes = [primaryBarcode, bulkBarcode, midBulkBarcode, ...presBarcodes, ...variantCodes].filter(Boolean);
         const barcode = allBarcodes.join(' ');
         const sku = normalizeText(item.sku || item.code);
+        const brand = normalizeText(item.brand);
+        const location = normalizeText(item.location);
+        const specs = normalizeText(item.specs || item.description);
         const category = normalizeText(item.category || item.categoria || 'general');
         const activePrinciple = normalizeText(item.principio_activo);
         const supplier = normalizeText(item.Supplier?.name || item.supplierName);
         const batchNumber = normalizeText(item.batchNumber);
-        const words = name ? name.split(/\s+/).filter(Boolean) : [];
+        const searchableBlob = `${name} ${brand} ${location} ${specs}`.trim();
+        const words = expandMeasureTokens(searchableBlob);
 
         const entry = {
             original: item,
@@ -68,6 +101,9 @@ export function createCatalogIndex(products) {
             barcode,
             allBarcodes,
             sku,
+            brand,
+            location,
+            specs,
             category,
             activePrinciple,
             supplier,
@@ -217,20 +253,33 @@ export function searchCatalogIndex(index, searchTerm, optionsOrMaxResults = {}) 
             } else if (item.words.some(w => w.startsWith(cleanSearch))) {
                 score = 700;
             } else if (searchTokens.length > 1) {
-                const allTokensMatch = searchTokens.every(tok =>
-                    item.name.includes(tok) ||
-                    item.barcode.includes(tok) ||
-                    item.sku.includes(tok) ||
-                    (item.category && item.category.includes(tok)) ||
-                    (item.activePrinciple && item.activePrinciple.includes(tok))
-                );
-                if (allTokensMatch) {
+                const tokenMatchesEntry = (tok) => {
+                    const bareTok = tok.endsWith('"') && tok.length > 1 ? tok.slice(0, -1) : tok;
+                    return (
+                        item.name.includes(tok) ||
+                        (bareTok !== tok && item.words.includes(bareTok)) ||
+                        item.barcode.includes(tok) ||
+                        item.sku.includes(tok) ||
+                        (item.brand && item.brand.includes(tok)) ||
+                        (item.location && item.location.includes(tok)) ||
+                        (item.specs && item.specs.includes(tok)) ||
+                        (item.category && item.category.includes(tok)) ||
+                        (item.activePrinciple && item.activePrinciple.includes(tok))
+                    );
+                };
+                if (searchTokens.every(tokenMatchesEntry)) {
                     score = 650;
                 }
             } else if (item.barcode.includes(cleanSearch) || item.sku.includes(cleanSearch)) {
                 score = 600;
             } else if (item.name.includes(cleanSearch)) {
                 score = 500;
+            } else if (item.brand && item.brand.includes(cleanSearch)) {
+                score = 460;
+            } else if (item.location && item.location.includes(cleanSearch)) {
+                score = 440;
+            } else if (item.specs && item.specs.includes(cleanSearch)) {
+                score = 420;
             } else if (item.activePrinciple && item.activePrinciple.includes(cleanSearch)) {
                 score = 400;
             } else if (item.supplier && item.supplier.includes(cleanSearch)) {
@@ -250,12 +299,20 @@ export function searchCatalogIndex(index, searchTerm, optionsOrMaxResults = {}) 
         }
     }
 
-    // 2. Levenshtein Typo Tolerance Fallback (if 0 matches and query >= 3 chars)
+    // 2. Levenshtein Typo Tolerance Fallback (if 0 matches and query >= 3 chars, soporta 1 o múltiples palabras)
     if (matchesWithScore.length === 0 && cleanSearch.length >= 3) {
         const typoLimit = Math.min(25, maxResults);
         for (let i = 0; i < pool.length; i++) {
             const item = pool[i];
-            if (item.words.some(w => isSimilarWord(w, cleanSearch))) {
+            const matchedTypo = searchTokens.length <= 1
+                ? item.words.some(w => isSimilarWord(w, cleanSearch))
+                : searchTokens.every(tok =>
+                    item.name.includes(tok) ||
+                    (item.brand && item.brand.includes(tok)) ||
+                    (item.location && item.location.includes(tok)) ||
+                    (tok.length >= 3 && item.words.some(w => isSimilarWord(w, tok)))
+                );
+            if (matchedTypo) {
                 matchesWithScore.push({ item: item.original, score: 250 });
                 if (matchesWithScore.length >= typoLimit) break;
             }

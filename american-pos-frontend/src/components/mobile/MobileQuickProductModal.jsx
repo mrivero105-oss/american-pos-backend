@@ -15,6 +15,15 @@ import {
 } from 'lucide-react';
 import CachedImage from '../CachedImage';
 import { useMobileKeyboardViewport } from '../../hooks/useMobileKeyboardViewport';
+import {
+  getStockUnitsForBusinessMode,
+  isHardwareBusinessMode,
+  isWeightUnit,
+  isLengthUnit,
+  isVolumeUnit,
+  isAreaUnit,
+  formatStock
+} from '../../utils/format';
 
 /**
  * Modal táctil completo de Creación / Edición de Producto para POS Móvil.
@@ -59,22 +68,26 @@ export default function MobileQuickProductModal({
 
   const isBulkEnabled = productFormData.enableBulk !== undefined
     ? Boolean(productFormData.enableBulk)
-    : Number(productFormData.unitsPerBulk) > 1;
+    : (Number(productFormData.unitsPerBulk) > 0 && Number(productFormData.unitsPerBulk) !== 1);
   const extraPresentations = Array.isArray(productFormData.extraPresentations)
     ? productFormData.extraPresentations
     : [];
   const hasBulkConfig = Boolean(
-    (isBulkEnabled && Number(productFormData.unitsPerBulk) > 1) ||
-    (productFormData.enableMidBulk && Number(productFormData.unitsPerMidBulk) > 1) ||
+    (isBulkEnabled && Number(productFormData.unitsPerBulk) > 0 && Number(productFormData.unitsPerBulk) !== 1) ||
+    (productFormData.enableMidBulk && Number(productFormData.unitsPerMidBulk) > 0 && Number(productFormData.unitsPerMidBulk) !== 1) ||
     extraPresentations.length > 0
   );
   const hasAdvancedConfig = Boolean(
-    productFormData.isSoldByWeight || 
-    productFormData.batchNumber || 
-    productFormData.expirationDate || 
+    productFormData.isFractional ||
+    productFormData.isSoldByWeight ||
+    productFormData.specs ||
+    productFormData.batchNumber ||
+    productFormData.expirationDate ||
     productFormData.es_controlado ||
     productFormData.principio_activo
   );
+  const isHardwareMode = isHardwareBusinessMode();
+  const allowedStockUnits = getStockUnitsForBusinessMode(undefined, productFormData.stockUnit);
 
   const handleToggleBulk = (checked) => {
     triggerHaptic(12);
@@ -328,9 +341,49 @@ export default function MobileQuickProductModal({
                   required
                   value={productFormData.name}
                   onChange={(e) => setProductFormData(p => ({ ...p, name: e.target.value }))}
-                  placeholder="Ej: Harina PAN 1kg"
+                  placeholder={isHardwareMode ? 'Ej: Tubo PVC 1/2" x 6m Pavco' : 'Ej: Harina PAN 1kg'}
                   className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-3 text-base sm:text-sm font-semibold outline-none`}
                 />
+              </div>
+
+              {/* SKU, Marca y Ubicación en pasillo/estante */}
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label htmlFor="field-mobilequickproduct-sku" className={`text-[10.5px] font-semibold ${T.textSecondary} block mb-1`}>SKU / Fab.</label>
+                  <input
+                    id="field-mobilequickproduct-sku"
+                    type="text"
+                    enterKeyHint="next"
+                    value={productFormData.sku || ''}
+                    onChange={(e) => setProductFormData(p => ({ ...p, sku: e.target.value }))}
+                    placeholder="Ej: TRUP-14"
+                    className={`w-full min-h-[38px] ${T.inputBg} border rounded-lg px-2 text-xs font-mono font-semibold outline-none`}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="field-mobilequickproduct-brand" className={`text-[10.5px] font-semibold ${T.textSecondary} block mb-1`}>Marca</label>
+                  <input
+                    id="field-mobilequickproduct-brand"
+                    type="text"
+                    enterKeyHint="next"
+                    value={productFormData.brand || ''}
+                    onChange={(e) => setProductFormData(p => ({ ...p, brand: e.target.value }))}
+                    placeholder="Ej: Truper"
+                    className={`w-full min-h-[38px] ${T.inputBg} border rounded-lg px-2 text-xs font-semibold outline-none`}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="field-mobilequickproduct-location" className={`text-[10.5px] font-semibold ${T.textSecondary} block mb-1`}>Ubicación</label>
+                  <input
+                    id="field-mobilequickproduct-location"
+                    type="text"
+                    enterKeyHint="next"
+                    value={productFormData.location || ''}
+                    onChange={(e) => setProductFormData(p => ({ ...p, location: e.target.value }))}
+                    placeholder="Ej: P2-E4"
+                    className={`w-full min-h-[38px] ${T.inputBg} border rounded-lg px-2 text-xs font-mono font-semibold outline-none`}
+                  />
+                </div>
               </div>
 
               {/* Código de Barras y Categoría */}
@@ -697,20 +750,20 @@ export default function MobileQuickProductModal({
                         />
                       </div>
                       <div>
-                        <label htmlFor="field-mobilequickproductmoda-9" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidades por empaque</label>
+                        <label htmlFor="field-mobilequickproductmoda-9" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidades / Factor por empaque</label>
                         <input id="field-mobilequickproductmoda-9" 
                           type="number" 
-                          inputMode="numeric"
+                          inputMode="decimal"
                           enterKeyHint="next"
                           aria-label="Unidades por empaque"
-                          step="1"
-                          min="2"
+                          step="any"
+                          min="0.01"
                           value={productFormData.unitsPerBulk ?? ''}
                           onChange={(e) => {
                             const val = e.target.value;
                             const unitsNum = parseFloat(val) || 0;
                             setProductFormData(p => {
-                              if (unitsNum <= 1) {
+                              if (unitsNum <= 0 || unitsNum === 1) {
                                 return {
                                   ...p,
                                   unitsPerBulk: val,
@@ -720,7 +773,7 @@ export default function MobileQuickProductModal({
                               }
                               const priceNum = parseFloat(p.priceUSD) || 0;
                               // Si no hay precio de caja o está vacío, sugerir automáticamente precio x unidades
-                              const suggestedPrice = (unitsNum > 1 && priceNum > 0 && !p.bulkPrice) 
+                              const suggestedPrice = (unitsNum > 0 && unitsNum !== 1 && priceNum > 0 && !p.bulkPrice) 
                                 ? (unitsNum * priceNum).toFixed(2) 
                                 : p.bulkPrice;
                               return {
@@ -731,7 +784,7 @@ export default function MobileQuickProductModal({
                               };
                             });
                           }}
-                          placeholder="Ej: 12 ó 24"
+                          placeholder="Ej: 12, 100 ó 0.25"
                           className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-2.5 text-base sm:text-sm font-bold outline-none`}
                         />
                       </div>
@@ -868,16 +921,16 @@ export default function MobileQuickProductModal({
                         />
                       </div>
                       <div>
-                        <label htmlFor="field-mobilequickproductmoda-14" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidades</label>
+                        <label htmlFor="field-mobilequickproductmoda-14" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidades / Factor</label>
                         <input id="field-mobilequickproductmoda-14" 
                           type="number" 
-                          inputMode="numeric"
+                          inputMode="decimal"
                           enterKeyHint="next"
-                          step="1"
-                          min="2"
+                          step="any"
+                          min="0.01"
                           value={productFormData.unitsPerMidBulk ?? ''}
                           onChange={(e) => setProductFormData(p => ({ ...p, unitsPerMidBulk: e.target.value }))}
-                          placeholder="Ej: 6"
+                          placeholder="Ej: 6 ó 0.25"
                           className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-2.5 text-base sm:text-sm font-bold outline-none`}
                         />
                       </div>
@@ -910,14 +963,28 @@ export default function MobileQuickProductModal({
                       </div>
                       <div>
                         <label htmlFor="field-mobilequickproductmoda-16" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Código de barras</label>
-                        <input id="field-mobilequickproductmoda-16" 
-                          type="text" 
-                          enterKeyHint="done"
-                          value={productFormData.midBulkBarcode ?? ''}
-                          onChange={(e) => setProductFormData(p => ({ ...p, midBulkBarcode: e.target.value }))}
-                          placeholder="Código opcional"
-                          className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-2.5 text-base sm:text-sm font-mono font-semibold outline-none`}
-                        />
+                        <div className="relative flex items-center">
+                          <input id="field-mobilequickproductmoda-16" 
+                            type="text" 
+                            enterKeyHint="done"
+                            value={productFormData.midBulkBarcode ?? ''}
+                            onChange={(e) => setProductFormData(p => ({ ...p, midBulkBarcode: e.target.value }))}
+                            placeholder="Código opcional"
+                            className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg pl-2.5 pr-8 text-base sm:text-sm font-mono font-semibold outline-none`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic(15);
+                              setScannerTarget('product_mid_bulk_barcode');
+                              setIsScannerOpen(true);
+                            }}
+                            title="Escanear código de media presentación"
+                            className={`absolute right-1.5 p-1.5 rounded-md ${T.textMuted} hover:opacity-100 cursor-pointer flex items-center justify-center`}
+                          >
+                            <ScanBarcode size={15} />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -943,7 +1010,7 @@ export default function MobileQuickProductModal({
                       >
                         <div className="min-w-0">
                           <p className={`text-xs font-bold truncate ${T.textPrimary}`}>
-                            {pres.name} <span className={`font-mono ${T.textMuted}`}>(x{pres.factorConversion}u)</span>
+                            {pres.name} <span className={`font-mono ${T.textMuted}`}>(x{formatStock(pres.factorConversion, 3)})</span>
                           </p>
                           <p className="text-[10.5px] font-mono font-semibold text-emerald-500">
                             ${Number(pres.price || 0).toFixed(2)}
@@ -976,30 +1043,30 @@ export default function MobileQuickProductModal({
               <div className={`p-3 rounded-xl border ${isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-900/50 border-slate-800'}`}>
                 <div className="flex items-center gap-1.5 mb-2.5">
                   <Scale size={14} className="text-blue-500" />
-                  <span className="text-xs font-bold">Unidad de Medida & Balanza</span>
+                  <span className="text-xs font-bold">Unidad de Medida & Venta Fraccionada</span>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5 mb-2.5">
                   <div>
                     <label htmlFor="field-mobilequickproductmoda-17" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>Unidad de medida</label>
                     <select id="field-mobilequickproductmoda-17"
-                      value={productFormData.stockUnit || 'und'}
+                      value={productFormData.stockUnit || 'u'}
                       onChange={(e) => {
                         const val = e.target.value;
+                        const weightUnit = isWeightUnit(val);
+                        const continuousUnit = weightUnit || isLengthUnit(val) || isVolumeUnit(val) || isAreaUnit(val);
                         setProductFormData(p => ({
                           ...p,
                           stockUnit: val,
-                          isSoldByWeight: val === 'kg' || val === 'gr' ? true : p.isSoldByWeight
+                          isFractional: continuousUnit ? true : p.isFractional,
+                          isSoldByWeight: weightUnit ? true : (continuousUnit ? false : p.isSoldByWeight)
                         }));
                       }}
                       className={`w-full min-h-[42px] ${T.inputBg} border rounded-lg px-2.5 text-base sm:text-sm font-semibold outline-none cursor-pointer`}
                     >
-                      <option value="und">Unidades (und)</option>
-                      <option value="kg">Kilogramos (kg)</option>
-                      <option value="gr">Gramos (gr)</option>
-                      <option value="lt">Litros (lt)</option>
-                      <option value="tab">Tabletas / Blíster (tab)</option>
-                      <option value="mts">Metros (mts)</option>
+                      {allowedStockUnits.map(u => (
+                        <option key={u.value} value={u.value}>{u.label}</option>
+                      ))}
                     </select>
                   </div>
 
@@ -1018,13 +1085,40 @@ export default function MobileQuickProductModal({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-1">
-                  <span className="text-[11px] font-semibold">¿Vender por peso (Balanza digital)?</span>
-                  <input 
-                    type="checkbox"
-                    checked={Boolean(productFormData.isSoldByWeight)}
-                    onChange={(e) => setProductFormData(p => ({ ...p, isSoldByWeight: e.target.checked }))}
-                    className="w-4 h-4 rounded text-blue-600 cursor-pointer"
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold">¿Venta fraccionada / por medida (decimales)?</span>
+                    <input 
+                      type="checkbox"
+                      checked={Boolean(productFormData.isFractional)}
+                      onChange={(e) => setProductFormData(p => ({ ...p, isFractional: e.target.checked }))}
+                      className="w-4 h-4 rounded text-blue-600 cursor-pointer"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold">¿Requiere balanza digital / peso?</span>
+                    <input 
+                      type="checkbox"
+                      checked={Boolean(productFormData.isSoldByWeight)}
+                      onChange={(e) => setProductFormData(p => ({ ...p, isSoldByWeight: e.target.checked, isFractional: e.target.checked ? true : p.isFractional }))}
+                      className="w-4 h-4 rounded text-blue-600 cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                {/* Especificaciones técnicas / medidas */}
+                <div className="mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                  <label htmlFor="field-mobilequickproduct-specs" className={`text-[11px] font-semibold ${T.textSecondary} block mb-1`}>
+                    Especificaciones / Medidas / Calibre
+                  </label>
+                  <input
+                    id="field-mobilequickproduct-specs"
+                    type="text"
+                    enterKeyHint="next"
+                    value={productFormData.specs || ''}
+                    onChange={(e) => setProductFormData(p => ({ ...p, specs: e.target.value }))}
+                    placeholder='Ej: 1/2" x 6m, Calibre 12 AWG, 110V, Acero inoxidable...'
+                    className={`w-full min-h-[40px] ${T.inputBg} border rounded-lg px-2.5 text-xs font-semibold outline-none`}
                   />
                 </div>
               </div>
@@ -1061,7 +1155,8 @@ export default function MobileQuickProductModal({
                 </div>
               </div>
 
-              {/* Farmacia y Control */}
+              {/* Farmacia y Control (oculto en modo ferretería salvo si el producto ya trae datos médicos) */}
+              {(!isHardwareMode || productFormData.principio_activo || productFormData.es_controlado) && (
               <div className={`p-3 rounded-xl border ${isLight ? 'bg-indigo-50/50 border-indigo-200/80' : 'bg-indigo-950/20 border-indigo-900/40'}`}>
                 <div className="flex items-center gap-1.5 mb-2.5">
                   <ShieldAlert size={14} className="text-indigo-500" />
@@ -1099,6 +1194,7 @@ export default function MobileQuickProductModal({
                   />
                 </div>
               </div>
+              )}
             </div>
           )}
 

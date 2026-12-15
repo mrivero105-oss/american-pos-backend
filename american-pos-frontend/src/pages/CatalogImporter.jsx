@@ -173,12 +173,14 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
 
     const detectUnitsFromName = (name) => {
         if (!name) return 1;
+        const looksLikeDimension = /\b\d+(?:\.\d+|\/\d+)?\s*[xX]\s*\d+(?:\.\d+|\/\d+)?\s*(?:"|pulg|plg|mm|cm|m|ft|pie)\b/i.test(name);
         const patterns = [
-            /\b\d{1,2}\s*[xX]\s*(\d{1,4})\b/,
+            ...(looksLikeDimension ? [] : [/\b1\s*[xX]\s*(\d{2,4})\b/]),
             /\b(\d{1,4})\s*uni(?:d|dades)?\b/i,
             /\b(\d{1,4})\s*und\b/i,
-            /\bcaja\s*(?:de\s*|x\s*)?(\d{1,4})\b/i,
+            /\b(?:caja|cja)\s*(?:de\s*|x\s*)?(\d{1,4})\b/i,
             /\bbulto\s*(?:de\s*|x\s*)?(\d{1,4})\b/i,
+            /\b(?:rollo|rlo)\s*(?:de\s*|x\s*)?(\d{2,4})\s*(?:m|mt|mts|metros?)?\b/i,
             /\bdisplay\s*(?:de\s*|x\s*)?(\d{1,4})\b/i
         ];
         for (const pattern of patterns) {
@@ -188,6 +190,9 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                 if (val > 1 && val < 2000) return val;
             }
         }
+        if (/\bmillar\b/i.test(name)) return 1000;
+        if (/\bciento\b/i.test(name)) return 100;
+        if (/\bdocena\b/i.test(name)) return 12;
         return 1;
     };
 
@@ -1100,6 +1105,11 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                 return {
                     externalName: i.externalName,
                     barcode: i.barcode || null,
+                    sku: i.sku || i.supplierCode || null,
+                    brand: i.brand || null,
+                    location: i.location || null,
+                    stockUnit: i.stockUnit || (i.unit ? String(i.unit).toLowerCase() : null),
+                    category: i.category || null,
                     localProductId: (i.isNew || !i.matchedProduct) ? null : i.matchedProduct.id,
                     isNew: Boolean(i.isNew),
                     price: safeBulkPrice,

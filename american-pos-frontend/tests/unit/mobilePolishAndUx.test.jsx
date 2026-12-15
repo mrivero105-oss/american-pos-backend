@@ -62,7 +62,7 @@ describe('Pulido Integral App Móvil (Ramas 1 a 5)', () => {
 
     expect(descInput.className).toContain('text-base');
     expect(usdInput).toHaveAttribute('inputmode', 'decimal');
-    expect(qtyInput).toHaveAttribute('inputmode', 'numeric');
+    expect(qtyInput).toHaveAttribute('inputmode', 'decimal');
 
     descInput.focus();
     fireEvent.keyDown(descInput, { key: 'Enter', code: 'Enter', keyCode: 13 });

@@ -198,7 +198,12 @@ class PDFService {
         let docTaxAmount = null;
         let docTotal = null;
 
-        const units = ['CAJA', 'UND', 'UNID', 'BULT', 'BULTO', 'PAQ', 'PAC', 'KILO', 'KG', 'UNI', 'DIS', 'DS', 'LAT', 'LITRO', 'BT', 'PCS', 'CTN', 'FDO', 'FARDO', 'TIRA'];
+        const units = [
+            'CAJA', 'CJA', 'UND', 'UNID', 'BULT', 'BULTO', 'PAQ', 'PAC', 'KILO', 'KG', 'UNI',
+            'DIS', 'DS', 'LAT', 'LITRO', 'LT', 'BT', 'PCS', 'CTN', 'FDO', 'FARDO', 'TIRA',
+            'MTR', 'MT', 'MTS', 'PZA', 'PZ', 'JGO', 'RLO', 'ROLLO', 'SCO', 'SACO',
+            'GLN', 'GAL', 'LAM', 'FT', 'PIE', 'M2', 'M3', 'PAR', 'VAR', 'BOL', 'DOC', 'CTO'
+        ];
         const unitRegex = new RegExp(`\\s(${units.join('|')})\\s`, 'i');
         const priceRegex = /(?:(?:USD|US\$|Bs\.?|VES|\$)\s*)?(?:\d{1,3}(?:[.,]\d{3})+|\d+)[.,]\d{2,4}/gi;
 
@@ -235,17 +240,21 @@ class PDFService {
             let price = 0;
             let suggestedQuantity = 1;
             let purchasedQuantity = isInvoiceDoc ? 1 : 0;
+            let supplierCode = null;
+            let detectedUnit = null;
 
-            // Detectar unidades por bulto/empaque ej "1x12", "x 24", "Caja 12", "(6 UND)"
-            const sqMatch = line.match(/(?:\b1?\s*[xX]\s*(\d{2,4})\b|\b[xX]\s*(\d{1,4})\b|caja\s*(?:de\s*|x\s*)?(\d+)|bulto\s*(?:de\s*|x\s*)?(\d+)|\(\s*0?(\d{1,3})\s*(?:und|unid|uni|pcs)\s*\))/i);
-            if (sqMatch) {
-                const qtyVal = parseInt(sqMatch[1] || sqMatch[2] || sqMatch[3] || sqMatch[4] || sqMatch[5], 10);
+            // Detectar unidades por bulto/empaque ej "1x12", "Caja 12", "(6 UND)", "Rollo 100m" (sin confundir medidas 2x4")
+            const looksLikeDim = /\b\d+(?:\.\d+|\/\d+)?\s*[xX]\s*\d+(?:\.\d+|\/\d+)?\s*(?:"|pulg|mm|cm|m|ft)\b/i.test(line);
+            const sqMatch = line.match(/(?:\b1\s*[xX]\s*(\d{2,4})\b|caja\s*(?:de\s*|x\s*)?(\d+)|cja\s*(?:de\s*|x\s*)?(\d+)|bulto\s*(?:de\s*|x\s*)?(\d+)|rollo\s*(?:de\s*|x\s*)?(\d{2,4})\s*(?:m|mts?)?|\(\s*0?(\d{1,3})\s*(?:und|unid|uni|pcs|pza)\s*\))/i);
+            if (!looksLikeDim && sqMatch) {
+                const qtyVal = parseInt(sqMatch[1] || sqMatch[2] || sqMatch[3] || sqMatch[4] || sqMatch[5] || sqMatch[6], 10);
                 if (qtyVal > 1 && qtyVal < 5000) suggestedQuantity = qtyVal;
             }
 
             // ESTRATEGIA 1: ANCLA POR UNIDAD COMERCIAL
             const unitMatch = line.match(unitRegex);
             if (unitMatch) {
+                detectedUnit = unitMatch[1] ? unitMatch[1].toUpperCase() : null;
                 const unitIndex = unitMatch.index;
                 const afterUnit = line.substring(unitIndex + unitMatch[0].length).trim();
                 const beforeUnit = line.substring(0, unitIndex).trim();
@@ -269,12 +278,17 @@ class PDFService {
                     const leadingQtyOnly = !leadingQtyAndCode ? cleanBefore.match(/^(\d+)\s+([A-Za-zÁÉÍÓÚÑáéíóúñ].+)/) : null;
                     if (isInvoiceDoc && leadingQtyAndCode) {
                         purchasedQuantity = parseInt(leadingQtyAndCode[1], 10) || 1;
+                        supplierCode = leadingQtyAndCode[2].trim();
                         cleanBefore = leadingQtyAndCode[3].trim();
                     } else if (isInvoiceDoc && leadingQtyOnly) {
                         purchasedQuantity = parseInt(leadingQtyOnly[1], 10) || 1;
                         cleanBefore = leadingQtyOnly[2].trim();
                     } else {
-                        cleanBefore = cleanBefore.replace(/^(?=[A-Z0-9-]*\d)[A-Z0-9-]{2,14}\s+/i, '').trim();
+                        const leadingCodeMatch = cleanBefore.match(/^((?=[A-Z0-9-]*\d)[A-Z0-9-]{2,14})\s+/i);
+                        if (leadingCodeMatch) {
+                            supplierCode = leadingCodeMatch[1].trim();
+                            cleanBefore = cleanBefore.slice(leadingCodeMatch[0].length).trim();
+                        }
                     }
                     name = cleanBefore;
                 }
@@ -336,6 +350,8 @@ class PDFService {
                     seenKeys.add(dedupeKey);
                     extractedItems.push({
                         externalName: cleanName,
+                        supplierCode: supplierCode || null,
+                        unit: detectedUnit || null,
                         purchasedQuantity: isInvoiceDoc ? purchasedQuantity : 0,
                         price: price,
                         suggestedQuantity: suggestedQuantity,

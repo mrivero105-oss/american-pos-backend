@@ -116,7 +116,12 @@ function extractProductFormData(prod, rate, isPharmacy) {
             ? 'kg'
             : (prod.stockUnit || 'und'),
         isSoldByWeight: !!prod.isSoldByWeight,
-        barcode: prod.barcode || prod.sku || '',
+        isFractional: Boolean(prod.isFractional),
+        barcode: prod.barcode || '',
+        sku: prod.sku || '',
+        brand: prod.brand || '',
+        location: prod.location || '',
+        specs: prod.specs || '',
         imageUrl: prod.imageUri || prod.imageUrl || '',
         supplierId: prod.supplierId || '',
         bulkUnitName: prod.bulkUnitName || (isPharmacy ? 'Caja' : 'Bulto'),
@@ -204,6 +209,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product = null, 
     const isVenezuela = !isUsdOnly && !isDollarCountry && ((effectiveCountry.toLowerCase() === 'venezuela' || effectiveCountry.toLowerCase() === 've') || !effectiveCountry);
 
     const isPharmacy = (businessSettings?.industry || '').toLowerCase() === 'pharmacy';
+    const isHardware = String(businessSettings?.businessMode || localStorage.getItem('pos_business_mode') || '').toUpperCase() === 'HARDWARE';
 
     // Estados para familia multivariante (50g, 100g, 200g, etc.)
     const [familyVariants, setFamilyVariants] = useState([]);
@@ -465,11 +471,27 @@ export default function ProductModal({ isOpen, onClose, onSave, product = null, 
                 setFormData(prev => ({
                     ...prev,
                     isSoldByWeight: checked,
-                    stockUnit: checked ? 'kg' : (prev.stockUnit === 'kg' ? (isPharmacy ? 'tab' : 'und') : prev.stockUnit)
+                    isFractional: checked ? true : prev.isFractional,
+                    stockUnit: checked
+                        ? (['m', 'cm', 'ft', 'pulg', 'm2', 'm3', 'l', 'lt', 'ml', 'gal'].includes(String(prev.stockUnit || '').toLowerCase()) ? prev.stockUnit : 'kg')
+                        : (prev.stockUnit === 'kg' ? (isPharmacy ? 'tab' : 'und') : prev.stockUnit)
                 }));
                 return;
             }
             setFormData(prev => ({ ...prev, [name]: checked }));
+            return;
+        }
+
+        if (name === 'stockUnit') {
+            const unitLower = String(value || '').trim().toLowerCase();
+            const isAutoFractional = ['m', 'cm', 'ft', 'pulg', 'm2', 'm3', 'kg', 'g', 'lb', 'l', 'lt', 'gal'].includes(unitLower);
+            const isAutoWeight = ['kg', 'g', 'lb'].includes(unitLower);
+            setFormData(prev => ({
+                ...prev,
+                stockUnit: value,
+                isFractional: isAutoFractional ? true : prev.isFractional,
+                isSoldByWeight: isAutoWeight ? prev.isSoldByWeight : (['m', 'cm', 'ft', 'pulg', 'm2', 'm3', 'l', 'lt', 'ml', 'gal'].includes(unitLower) ? false : prev.isSoldByWeight)
+            }));
             return;
         }
 
@@ -974,7 +996,12 @@ export default function ProductModal({ isOpen, onClose, onSave, product = null, 
             batchNumber: formData.batchNumber || null,
             expirationDate: formData.expirationDate || null,
             es_controlado: !!formData.es_controlado,
-            principio_activo: formData.principio_activo || null
+            principio_activo: formData.principio_activo || null,
+            isFractional: Boolean(formData.isFractional || formData.isSoldByWeight),
+            sku: formData.sku ? String(formData.sku).trim() : null,
+            brand: formData.brand ? String(formData.brand).trim() : null,
+            location: formData.location ? String(formData.location).trim() : null,
+            specs: formData.specs ? String(formData.specs).trim() : null
         };
 
         delete payload.costBs;
@@ -1300,7 +1327,7 @@ export default function ProductModal({ isOpen, onClose, onSave, product = null, 
                                             data-lpignore="true"
                                             data-form-type="other"
                                             className="w-full h-11 px-3.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-bold text-slate-900 dark:text-white focus:border-blue-600 dark:focus:border-blue-400 focus:ring-2 focus:ring-blue-500/15 outline-none transition-all placeholder:text-slate-400"
-                                            placeholder="Ej: Harina PAN 1kg, Arroz Mary 1kg..."
+                                            placeholder={isHardware ? 'Ej: Cable THW #12 Negro, Tubo PVC 1/2", Llave Mixta 10mm...' : 'Ej: Harina PAN 1kg, Arroz Mary 1kg...'}
                                             disabled={loading}
                                         />
                                     </div>

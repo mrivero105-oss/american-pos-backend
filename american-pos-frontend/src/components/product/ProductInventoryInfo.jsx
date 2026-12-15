@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { BarChart3, Weight, Scan, Calendar } from 'lucide-react';
+import { BarChart3, Weight, Scan, Calendar, Ruler, ChevronDown, ChevronUp } from 'lucide-react';
+import { getStockUnitsForBusinessMode, isScaleWeighedProduct, isHardwareBusinessMode } from '../../utils/format';
 
 export default function ProductInventoryInfo({
     formData,
@@ -10,7 +11,10 @@ export default function ProductInventoryInfo({
     setScannerMode,
     setIsBarcodeScannerOpen
 }) {
-    const isWeightProduct = Boolean(formData?.isSoldByWeight || formData?.stockUnit === 'kg');
+    const isHardware = isHardwareBusinessMode();
+    const isWeightProduct = isScaleWeighedProduct(formData) && !isHardware;
+    const unitOptions = getStockUnitsForBusinessMode(null, formData?.stockUnit);
+    const [showLotSection, setShowLotSection] = useState(() => !isHardware || Boolean(formData?.batchNumber || formData?.expirationDate));
     const presentations = Array.isArray(formData?.presentations) ? formData.presentations : [];
     const primaryPresIndex = presentations.findIndex(p => p.isDefaultPurchase) >= 0
         ? presentations.findIndex(p => p.isDefaultPurchase)
@@ -169,12 +173,9 @@ export default function ProductInventoryInfo({
                             className="w-full h-10 px-3 bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-750 rounded-lg text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition-all cursor-pointer"
                             disabled={loading}
                         >
-                            <option value="und">Unidad (und)</option>
-                            <option value="kg">Kilogramo (kg)</option>
-                            <option value="g">Gramo (g)</option>
-                            <option value="lt">Litro (lt)</option>
-                            <option value="ml">Mililitro (ml)</option>
-                            <option value="tab">Tabletas / Blíster</option>
+                            {unitOptions.map((u) => (
+                                <option key={u.value} value={u.value}>{u.label}</option>
+                            ))}
                         </select>
                     </div>
                 </div>
@@ -261,7 +262,21 @@ export default function ProductInventoryInfo({
                         />
                     </div>
 
-                    <div className="pt-5">
+                    <div className="pt-5 space-y-2">
+                        <label htmlFor="field-productinventoryinfo-frac" className="flex items-center gap-2.5 p-2 rounded-lg bg-slate-50 dark:bg-slate-850/60 border border-slate-200/80 dark:border-slate-750 cursor-pointer select-none hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
+                            <input id="field-productinventoryinfo-frac"
+                                type="checkbox"
+                                name="isFractional"
+                                checked={Boolean(formData.isFractional)}
+                                onChange={handleChange}
+                                className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500 border-slate-300 dark:border-slate-700 cursor-pointer"
+                                disabled={loading}
+                            />
+                            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                                <Ruler size={14} className="text-slate-500" />
+                                Venta fraccionada / por medida
+                            </span>
+                        </label>
                         <label htmlFor="field-productinventoryinfo-4" className="flex items-center gap-2.5 p-2 rounded-lg bg-slate-50 dark:bg-slate-850/60 border border-slate-200/80 dark:border-slate-750 cursor-pointer select-none hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
                             <input id="field-productinventoryinfo-4"
                                 type="checkbox"
@@ -282,23 +297,31 @@ export default function ProductInventoryInfo({
                 {/* Fila 3: Trazabilidad (Lote y Vencimiento) */}
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
                     <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                            <Calendar size={13} className="text-slate-400" />
-                            Lote y vencimiento
-                        </span>
                         <button
                             type="button"
-                            onClick={() => {
-                                setScannerMode('OCR');
-                                setIsBarcodeScannerOpen(true);
-                            }}
-                            className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+                            onClick={() => setShowLotSection(v => !v)}
+                            className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 cursor-pointer"
                         >
-                            <Scan size={12} />
-                            Escanear con cámara
+                            <Calendar size={13} className="text-slate-400" />
+                            Lote y vencimiento {isHardware ? '(opcional: pinturas/químicos)' : ''}
+                            {showLotSection ? <ChevronUp size={13} className="text-slate-400" /> : <ChevronDown size={13} className="text-slate-400" />}
                         </button>
+                        {showLotSection && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setScannerMode('OCR');
+                                    setIsBarcodeScannerOpen(true);
+                                }}
+                                className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+                            >
+                                <Scan size={12} />
+                                Escanear con cámara
+                            </button>
+                        )}
                     </div>
 
+                    {showLotSection && (
                     <div className="grid grid-cols-2 gap-3">
                         <div>
                             <input
@@ -322,6 +345,7 @@ export default function ProductInventoryInfo({
                             />
                         </div>
                     </div>
+                    )}
                 </div>
             </div>
         </div>

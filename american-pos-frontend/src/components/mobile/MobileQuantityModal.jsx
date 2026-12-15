@@ -1,6 +1,13 @@
 import { useState, useEffect } from 'react';
-import { X, Check, Scale, Box } from 'lucide-react';
+import { X, Check, Scale, Box, Ruler } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import {
+  formatStock,
+  formatStockUnit,
+  isFractionalProduct,
+  isScaleWeighedProduct,
+  getUnitQuickPresets
+} from '../../utils/format';
 
 const triggerHaptic = (ms = 12) => {
   try {
@@ -42,24 +49,38 @@ export default function MobileQuantityModal({
     String(product.id || '').startsWith('manual_')
   );
   const baseStock = isUnlimited ? Infinity : Math.max(0, Number(product.stockQuantity ?? product.stock ?? 0));
-  const mult = product.isBulk ? (Number(product.unitsPerBulk) || 1) : (product.isMidBulk ? (Number(product.unitsPerMidBulk) || 1) : 1);
-  const maxStock = isUnlimited ? Infinity : (mult > 1 ? Math.floor(baseStock / mult) : baseStock);
+  const explicitFactor = Number(product.factorConversion || product.unitsMultiplier || 0);
+  const mult = explicitFactor > 0
+    ? explicitFactor
+    : (product.isBulk ? (Number(product.unitsPerBulk) || 1) : (product.isMidBulk ? (Number(product.unitsPerMidBulk) || 1) : 1));
+  const isPackPresentation = Boolean(product.isBulk || product.isMidBulk || product.presentationId || (explicitFactor > 0 && explicitFactor !== 1));
+  const maxStock = isUnlimited
+    ? Infinity
+    : (isPackPresentation && mult > 0 ? Math.floor((baseStock / mult) + 1e-9) : baseStock);
   const currentNum = parseFloat(valStr) || 0;
   const exceedsStock = !isUnlimited && currentNum > maxStock;
   const effectiveNum = exceedsStock ? maxStock : currentNum;
   const subtotal = (effectiveNum * price).toFixed(2);
 
-  // Determinar si es producto pesado / a granel por categoría o nombre
-  const isBulkProduct = Boolean(
-    product.aGranel || 
-    product.unidad_medida === 'KG' || 
-    product.unit === 'KG' || 
-    /kg|kilo|peso|gramo|pesable|queso|carne|pollo|jamon|fruta|verdura/i.test(product.name || product.nombre || '') ||
-    /kg|peso/i.test(product.category || product.categoria || '')
+  // Determinar si es producto fraccionable (metros, galones, kg, litros, etc.) vs entero
+  const isFractional = !isPackPresentation && (
+    isFractionalProduct(product) ||
+    Boolean(product.aGranel)
   );
+  const isScaleWeighed = isFractional && isScaleWeighedProduct(product);
+  const baseUnitCode = product.stockUnit || (product.aGranel ? 'kg' : 'u');
+  const unitLabelShort = formatStockUnit(baseUnitCode);
+  const displayUnitBadge = product.presentationName
+    ? product.presentationName.toUpperCase()
+    : product.isBulk
+      ? (product.bulkUnitName || 'EMPAQUE').toUpperCase()
+      : product.isMidBulk
+        ? (product.midBulkUnitName || 'MEDIA').toUpperCase()
+        : unitLabelShort.toUpperCase();
+  const quickPresets = isFractional ? getUnitQuickPresets(baseUnitCode, isScaleWeighed) : [];
 
   const formatQtyValue = (val) => {
-    return isBulkProduct || String(val).includes('.')
+    return isFractional || String(val).includes('.')
       ? Number(val).toFixed(3).replace(/\.?0+$/, '')
       : String(Math.round(val));
   };
@@ -80,8 +101,8 @@ export default function MobileQuantityModal({
           const parts = prev.split('.');
           if (parts[1] && parts[1].length >= 3) return prev;
         }
-        // Limitar longitud total
-        if (prev.replace('.', '').length >= 5) return prev;
+        // Limitar longitud total (hasta 7 dígitos para ventas grandes de metros/tornillos con decimales)
+        if (prev.replace('.', '').length >= 7) return prev;
         nextStr = prev + digit;
       }
 
@@ -131,7 +152,7 @@ export default function MobileQuantityModal({
     } else {
       const clamped = !isUnlimited ? Math.min(maxStock, finalQty) : finalQty;
       // Si es entero, redondear; si es decimal, hasta 3 decimales
-      const sanitized = isBulkProduct ? Number(clamped.toFixed(3)) : Math.round(clamped * 1000) / 1000;
+      const sanitized = isFractional ? Number(clamped.toFixed(3)) : Math.round(clamped * 1000) / 1000;
       onApplyQuantity(product.id, sanitized);
     }
     onClose();
@@ -154,15 +175,15 @@ export default function MobileQuantityModal({
           <div className="p-3.5 border-b border-slate-800/80 flex items-center justify-between shrink-0 bg-slate-950/40">
             <div className="flex items-center gap-2 min-w-0">
               <div className="p-2 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/20 shrink-0">
-                {isBulkProduct ? <Scale size={18} /> : <Box size={18} />}
+                {isScaleWeighed ? <Scale size={18} /> : (isFractional ? <Ruler size={18} /> : <Box size={18} />)}
               </div>
               <div className="min-w-0">
                 <h3 className="font-bold text-xs sm:text-sm truncate leading-tight">
                   {product.name || product.nombre || 'Ajustar Cantidad'}
                 </h3>
                 <p className="text-[10px] text-slate-400 truncate mt-0.5">
-                  Precio: <b className="text-emerald-400">${price.toFixed(2)}</b> c/u
-                  {!isUnlimited ? ` • Stock disp: ${maxStock}` : (isBulkProduct ? ' • (Pesaje a granel)' : ' • (Unidades)')}
+                  Precio: <b className="text-emerald-400">${price.toFixed(2)}</b> / {isPackPresentation ? displayUnitBadge.toLowerCase() : unitLabelShort}
+                  {!isUnlimited ? ` • Disp: ${formatStock(maxStock, 3)} ${isPackPresentation ? '' : unitLabelShort}`.trim() : (isFractional ? ` • (Por ${unitLabelShort})` : ' • (Unidades)')}
                 </p>
               </div>
             </div>
@@ -181,7 +202,7 @@ export default function MobileQuantityModal({
                 {valStr}
               </span>
               <span className="text-xs font-black uppercase text-emerald-400 tracking-wider">
-                {product.isBulk ? (product.bulkUnitName || 'CAJAS') : product.isMidBulk ? (product.midBulkUnitName || 'MEDIAS') : (isBulkProduct ? 'KG' : 'UND')}
+                {displayUnitBadge}
               </span>
             </div>
             <div className="mt-1 flex items-center justify-center gap-2 text-xs">
@@ -191,7 +212,7 @@ export default function MobileQuantityModal({
               </span>
               {!isUnlimited && currentNum >= maxStock && (
                 <span className="text-[10px] font-bold text-amber-400 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded">
-                  Máx: {maxStock}
+                  Máx: {formatStock(maxStock, 3)}
                 </span>
               )}
             </div>
@@ -199,28 +220,28 @@ export default function MobileQuantityModal({
 
           {/* Fila de Chips de Incremento Rápido */}
           <div className="p-2 px-3 border-b border-slate-800/40 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 bg-slate-950/20">
-            {isBulkProduct ? (
+            {isFractional ? (
               <>
-                {[0.100, 0.250, 0.500, 1.000].map(delta => (
+                {quickPresets.map(preset => (
                   <button
-                    key={delta}
+                    key={`exact-${preset.val}`}
+                    type="button"
+                    disabled={!isUnlimited && preset.val > maxStock}
+                    onClick={() => handleSetExactPreset(preset.val)}
+                    className="px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 disabled:opacity-35 text-blue-300 border border-blue-500/30 font-bold text-[11px] whitespace-nowrap active:scale-95 cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                {[0.25, 0.5, 1].map(delta => (
+                  <button
+                    key={`add-${delta}`}
                     type="button"
                     disabled={!isUnlimited && currentNum >= maxStock}
                     onClick={() => handleAddPreset(delta)}
                     className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-emerald-400 border border-slate-700/60 font-bold text-[11px] whitespace-nowrap active:scale-95 cursor-pointer"
                   >
-                    +{delta.toFixed(3)} kg
-                  </button>
-                ))}
-                {[0.250, 0.500, 1.000].map(exact => (
-                  <button
-                    key={`exact-${exact}`}
-                    type="button"
-                    disabled={!isUnlimited && exact > maxStock}
-                    onClick={() => handleSetExactPreset(exact)}
-                    className="px-2.5 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 disabled:opacity-35 text-blue-300 border border-blue-500/30 font-bold text-[11px] whitespace-nowrap active:scale-95 cursor-pointer"
-                  >
-                    {exact.toFixed(3)} kg
+                    +{delta} {unitLabelShort}
                   </button>
                 ))}
               </>

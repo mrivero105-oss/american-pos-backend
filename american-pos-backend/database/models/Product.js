@@ -141,6 +141,10 @@ const Product = sequelize.define('Product', {
     expirationDate: { type: DataTypes.STRING },
     es_controlado: { type: DataTypes.BOOLEAN, defaultValue: false },
     principio_activo: { type: DataTypes.STRING, allowNull: true },
+    sku: { type: DataTypes.STRING, allowNull: true },
+    brand: { type: DataTypes.STRING, allowNull: true },
+    location: { type: DataTypes.STRING, allowNull: true },
+    specs: { type: DataTypes.TEXT, allowNull: true },
     stockUnits: {
         type: DataTypes.DECIMAL(20, 6),
         allowNull: true,

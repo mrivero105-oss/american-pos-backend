@@ -13,8 +13,10 @@ import {
   Trash2, 
   Camera, 
   Package,
-  Clock
+  Clock,
+  MapPin
 } from 'lucide-react';
+import { formatStock, formatStockUnit } from '../../utils/format';
 import api, { isRemotePublicUrl } from '../../services/api';
 import { db as primaryDb } from '../../services/db';
 import localDb from '../../db/localDb';
@@ -207,6 +209,10 @@ export default function MobileInventoryView({
       isNew: true,
       name: '',
       barcode: `750${Math.floor(100000000 + Math.random() * 900000000)}`,
+      sku: '',
+      brand: '',
+      location: '',
+      specs: '',
       category: selectedCat !== 'Todos' ? selectedCat : 'General',
       costUSD: '',
       margin: '30',
@@ -216,8 +222,9 @@ export default function MobileInventoryView({
       minStock: '2',
       taxStatus: 'gravable',
       imageUri: '',
-      // Pestaña Avanzado (balanza, trazabilidad y farmacia)
-      stockUnit: 'und',
+      // Pestaña Avanzado (unidad, fracción, balanza, trazabilidad y farmacia)
+      stockUnit: 'u',
+      isFractional: false,
       isSoldByWeight: false,
       batchNumber: '',
       expirationDate: '',
@@ -247,6 +254,10 @@ export default function MobileInventoryView({
       id: p.id,
       name: p.name || p.nombre || '',
       barcode: p.barcode || p.codigo_barras || '',
+      sku: p.sku || '',
+      brand: p.brand || '',
+      location: p.location || '',
+      specs: p.specs || '',
       category: p.category || p.categoria || 'General',
       costUSD: costU > 0 ? String(costU) : '',
       margin: computedMargin,
@@ -256,8 +267,9 @@ export default function MobileInventoryView({
       minStock: String(p.minStock ?? 2),
       taxStatus: p.taxStatus || 'gravable',
       imageUri: p.imageUrl || p.imageUri || p.image || '',
-      // Pestaña Avanzado (balanza, trazabilidad y farmacia)
-      stockUnit: p.stockUnit || p.unit || 'und',
+      // Pestaña Avanzado (unidad, fracción, balanza, trazabilidad y farmacia)
+      stockUnit: p.stockUnit || p.unit || 'u',
+      isFractional: Boolean(p.isFractional),
       isSoldByWeight: Boolean(p.isSoldByWeight || p.isWeighable || p.stockUnit === 'kg' || p.stockUnit === 'gr'),
       batchNumber: p.batchNumber || p.lote || '',
       expirationDate: p.expirationDate ? String(p.expirationDate).split('T')[0] : '',
@@ -370,6 +382,10 @@ export default function MobileInventoryView({
       name,
       nombre: name,
       barcode,
+      sku: String(productFormData.sku || '').trim() || null,
+      brand: String(productFormData.brand || '').trim() || null,
+      location: String(productFormData.location || '').trim() || null,
+      specs: String(productFormData.specs || '').trim() || null,
       category: productFormData.category || 'General',
       categoria: productFormData.category || 'General',
       price,
@@ -382,8 +398,9 @@ export default function MobileInventoryView({
       taxStatus: productFormData.taxStatus,
       imageUri: productFormData.imageUri || null,
       imageUrl: productFormData.imageUri || null,
-      // Pestaña Avanzado (balanza, trazabilidad y farmacia)
-      stockUnit: productFormData.stockUnit || 'und',
+      // Pestaña Avanzado (unidad, fracción, balanza, trazabilidad y farmacia)
+      stockUnit: productFormData.stockUnit || 'u',
+      isFractional: Boolean(productFormData.isFractional),
       isSoldByWeight: Boolean(productFormData.isSoldByWeight),
       batchNumber: String(productFormData.batchNumber || '').trim() || null,
       expirationDate: String(productFormData.expirationDate || '').trim() || null,
@@ -550,19 +567,41 @@ export default function MobileInventoryView({
     }
   };
 
-  // Registrar escaneo en Modo Conteo Físico (soporta lector manual, pistola BT y cámara en ráfaga)
+  // Registrar escaneo en Modo Conteo Físico (soporta unidad, SKU, empaque y presentaciones con multiplicador real)
   const processAuditBarcode = useCallback((rawCode) => {
     const query = String(rawCode || '').trim();
     if (!query) return false;
     const qLower = query.toLowerCase();
 
-    const found = products.find(p => 
-      (p.barcode && String(p.barcode).toLowerCase() === qLower) ||
-      (p.codigo_barras && String(p.codigo_barras).toLowerCase() === qLower) ||
-      (p.bulkBarcode && String(p.bulkBarcode).toLowerCase() === qLower) ||
-      (p.name && p.name.toLowerCase() === qLower) ||
-      (p.nombre && p.nombre.toLowerCase() === qLower)
-    ) || products.find(p =>
+    let incrementFactor = 1;
+    let packNote = '';
+    let found = products.find(p => {
+      if (Array.isArray(p.Presentations)) {
+        const matchedPres = p.Presentations.find(pr => pr?.barcode && String(pr.barcode).trim().toLowerCase() === qLower);
+        if (matchedPres) {
+          incrementFactor = Number(matchedPres.factorConversion) > 0 ? Number(matchedPres.factorConversion) : 1;
+          packNote = matchedPres.name ? ` (${matchedPres.name})` : '';
+          return true;
+        }
+      }
+      if (p.bulkBarcode && String(p.bulkBarcode).trim().toLowerCase() === qLower) {
+        incrementFactor = Number(p.unitsPerBulk) > 0 ? Number(p.unitsPerBulk) : 1;
+        packNote = p.bulkUnitName ? ` (${p.bulkUnitName})` : ' (Empaque)';
+        return true;
+      }
+      if (p.midBulkBarcode && String(p.midBulkBarcode).trim().toLowerCase() === qLower) {
+        incrementFactor = Number(p.unitsPerMidBulk) > 0 ? Number(p.unitsPerMidBulk) : 1;
+        packNote = p.midBulkUnitName ? ` (${p.midBulkUnitName})` : ' (Media)';
+        return true;
+      }
+      return (
+        (p.barcode && String(p.barcode).trim().toLowerCase() === qLower) ||
+        (p.codigo_barras && String(p.codigo_barras).trim().toLowerCase() === qLower) ||
+        (p.sku && String(p.sku).trim().toLowerCase() === qLower) ||
+        (p.name && p.name.toLowerCase() === qLower) ||
+        (p.nombre && p.nombre.toLowerCase() === qLower)
+      );
+    }) || products.find(p =>
       (p.name && p.name.toLowerCase().includes(qLower)) ||
       (p.nombre && p.nombre.toLowerCase().includes(qLower))
     );
@@ -571,11 +610,12 @@ export default function MobileInventoryView({
       triggerHaptic(25);
       const prodId = String(found.id);
       const currentTheoretical = Number(found.stockQuantity ?? found.stock ?? 0);
+      const unitTag = formatStockUnit(found.stockUnit || 'u');
       setAuditCounts((prev) => {
-        // Conteo físico ciego real: inicia siempre desde 0 (1er escaneo = 1), nunca desde el stock teórico
+        // Conteo físico ciego real: inicia siempre desde 0, sumando el factor real del código escaneado
         const currentCount = prev[prodId] !== undefined ? Number(prev[prodId]) : 0;
-        const nextCount = currentCount + 1;
-        showToast?.(`+1 ${found.name || found.nombre} (Contado: ${nextCount} | Teórico: ${currentTheoretical})`);
+        const nextCount = Number((currentCount + incrementFactor).toFixed(3));
+        showToast?.(`+${formatStock(incrementFactor, 3)} ${unitTag}${packNote} ${found.name || found.nombre} (Contado: ${formatStock(nextCount, 3)} | Sist.: ${formatStock(currentTheoretical, 3)})`);
         return {
           ...prev,
           [prodId]: nextCount
@@ -1026,14 +1066,24 @@ export default function MobileInventoryView({
                             ? 'bg-amber-500/20 text-amber-500' 
                             : 'bg-emerald-500/20 text-emerald-500'
                         }`}>
-                          {isExhausted ? 'Agotado' : `${theoreticalStock.toFixed(0)} en sistema`}
+                          {isExhausted ? 'Agotado' : `${formatStock(theoreticalStock, 3)} ${formatStockUnit(p.stockUnit || 'u')}`}
                         </span>
                         <span className={`text-[10px] ${T.textMuted} truncate`}>
                           {p.category || p.categoria || 'General'}
                         </span>
-                        {p.barcode && (
+                        {p.location && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-slate-500/15 text-slate-600 dark:text-slate-300 font-bold text-[9px] inline-flex items-center gap-0.5">
+                            <MapPin size={9} /> {p.location}
+                          </span>
+                        )}
+                        {p.brand && (
+                          <span className={`text-[9.5px] font-semibold ${T.textMuted} truncate`}>
+                            {p.brand}
+                          </span>
+                        )}
+                        {(p.sku || p.barcode) && (
                           <span className={`text-[9.5px] font-mono ${T.textMuted} truncate`}>
-                            #{p.barcode}
+                            #{p.sku || p.barcode}
                           </span>
                         )}
                         {(() => {
@@ -1087,30 +1137,33 @@ export default function MobileInventoryView({
                         </button>
                         <input 
                           type="number"
+                          inputMode="decimal"
+                          step="any"
+                          min="0"
                           value={physicalStock}
                           onChange={(e) => handleSetAuditCount(prodId, e.target.value)}
-                          className="w-14 h-11 text-center text-xs font-black bg-slate-900 border border-slate-700 rounded-lg text-white"
+                          className="w-16 h-11 text-center text-xs font-black bg-slate-900 border border-slate-700 rounded-lg text-white font-mono"
                         />
                         <button
                           type="button"
-                          onClick={() => handleSetAuditCount(prodId, physicalStock + 1)}
+                          onClick={() => handleSetAuditCount(prodId, Number((physicalStock + 1).toFixed(3)))}
                           className="w-11 h-11 rounded-lg bg-slate-800 text-white font-black text-sm flex items-center justify-center hover:bg-slate-700 cursor-pointer active:scale-95"
                         >
                           +
                         </button>
                       </div>
 
-                      {difference === 0 ? (
+                      {Math.abs(difference) < 0.0005 ? (
                         <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-400 text-[10px] font-bold">
                           Exacto (0)
                         </span>
                       ) : difference > 0 ? (
                         <span className="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-400 text-[10px] font-bold">
-                          +{difference} Sobrante
+                          +{formatStock(difference, 3)} Sobrante
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-400 text-[10px] font-bold">
-                          {difference} Faltante
+                          {formatStock(difference, 3)} Faltante
                         </span>
                       )}
                     </div>

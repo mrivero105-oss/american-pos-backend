@@ -465,8 +465,11 @@ class ProductionService {
             if (!bom || !bom.Items || bom.Items.length === 0) return false;
 
             const saleQty = precision.parseNumericInput(saleItem.quantity) || 1;
+            const factorConv = precision.parseNumericInput(saleItem.factorConversion) || 1;
+            const effectiveSaleQty = precision.multiply(saleQty, factorConv > 0 ? factorConv : 1);
             const yieldQty = precision.parseNumericInput(bom.yieldQuantity) || 1;
-            const mult = precision.divide(saleQty, yieldQty);
+            const mult = precision.divide(effectiveSaleQty, yieldQty);
+            const branchId = options?.branchId || null;
 
             for (const item of bom.Items) {
                 const compProduct = await Product.findByPk(item.componentProductId, {
@@ -477,18 +480,48 @@ class ProductionService {
                     throw new Error(`BOM_ERROR: Componente de combo no encontrado (${item.componentProductId}).`);
                 }
 
-                const qtyToDeduct = precision.round(precision.multiply(item.quantityRequired || 0, mult), 4);
+                const wastePct = Math.max(0, precision.parseNumericInput(item.wastePercentage) || 0);
+                const wasteMult = 1 + (wastePct / 100);
+                const qtyToDeduct = precision.round(precision.multiply(precision.multiply(item.quantityRequired || 0, mult), wasteMult), 4);
                 const currentStock = precision.parseNumericInput(compProduct.stockQuantity);
                 const newStock = precision.round(precision.subtract(currentStock, qtyToDeduct), 4);
 
                 if (newStock < 0 && !compProduct.allowNegative && !options.bypassStockCheck) {
-                    throw new Error(`STOCK_ERROR: Insumo "${compProduct.name}" insuficiente para el combo "${bom.recipeName}". Requerido: ${qtyToDeduct}, Disponible: ${currentStock}.`);
+                    const compUnit = String(compProduct.stockUnit || 'un').trim() || 'un';
+                    throw new Error(`STOCK_ERROR: Insumo "${compProduct.name}" insuficiente para el combo "${bom.recipeName}". Requerido: ${qtyToDeduct} ${compUnit}, Disponible: ${currentStock} ${compUnit}.`);
                 }
 
                 await compProduct.update({
                     stockQuantity: newStock,
                     stock: newStock
                 }, { transaction });
+
+                const hasRealTx = !transaction || (typeof transaction.commit === 'function' && Boolean(transaction.connection));
+
+                if (branchId && BranchStock && hasRealTx) {
+                    const bs = await BranchStock.findOne({
+                        where: { productId: compProduct.id, branchId, companyId },
+                        transaction,
+                        lock: transaction?.LOCK?.UPDATE
+                    });
+                    if (bs) {
+                        const nextBsQty = precision.round(precision.subtract(Number(bs.quantity || 0), qtyToDeduct), 4);
+                        await bs.update({ quantity: nextBsQty }, { transaction });
+                    }
+                }
+
+                if (WarehouseStock && hasRealTx) {
+                    const ws = await WarehouseStock.findOne({
+                        where: { productId: compProduct.id, companyId },
+                        order: [['quantity', 'DESC']],
+                        transaction,
+                        lock: transaction?.LOCK?.UPDATE
+                    }).catch(() => null);
+                    if (ws) {
+                        const nextWsQty = precision.round(precision.subtract(Number(ws.quantity || 0), qtyToDeduct), 4);
+                        await ws.update({ quantity: nextWsQty }, { transaction });
+                    }
+                }
 
                 await StockMovement.create({
                     id: generateRobustId(),
@@ -509,6 +542,82 @@ class ProductionService {
             console.error('[Production] Error al procesar descuento de Kit en POS:', err.message);
             throw err;
         }
+    }
+
+    /**
+     * Reversa atómica de componentes de Kit / Combo BOM cuando se anula o devuelve una venta.
+     */
+    static async revertKitSaleDeduction(productId, returnQty, transaction, companyId = 'default', options = {}) {
+        const precision = require('../utils/VortexMathEngine');
+        if (!productId || !(Number(returnQty) > 0)) return false;
+        const hasRealTx = !transaction || (typeof transaction.commit === 'function' && Boolean(transaction.connection));
+        if (!hasRealTx) return false;
+        const bom = await BillOfMaterials.findOne({
+            where: { targetProductId: productId, isKit: true, isActive: true, companyId },
+            include: [{ model: BillOfMaterialsItem, as: 'Items' }],
+            transaction
+        });
+        if (!bom || !bom.Items || bom.Items.length === 0) return false;
+
+        const yieldQty = precision.parseNumericInput(bom.yieldQuantity) || 1;
+        const mult = precision.divide(precision.parseNumericInput(returnQty), yieldQty);
+        const branchId = options?.branchId || null;
+
+        for (const item of bom.Items) {
+            const compProduct = await Product.findByPk(item.componentProductId, {
+                transaction,
+                lock: transaction?.LOCK?.UPDATE
+            });
+            if (!compProduct) continue;
+
+            const wastePct = Math.max(0, precision.parseNumericInput(item.wastePercentage) || 0);
+            const wasteMult = 1 + (wastePct / 100);
+            const qtyToRestore = precision.round(precision.multiply(precision.multiply(item.quantityRequired || 0, mult), wasteMult), 4);
+            const currentStock = precision.parseNumericInput(compProduct.stockQuantity);
+            const newStock = precision.round(precision.add([currentStock, qtyToRestore]), 4);
+
+            await compProduct.update({ stockQuantity: newStock, stock: newStock }, { transaction });
+
+            if (branchId && BranchStock) {
+                const bs = await BranchStock.findOne({
+                    where: { productId: compProduct.id, branchId, companyId },
+                    transaction,
+                    lock: transaction?.LOCK?.UPDATE
+                });
+                if (bs) {
+                    const nextBsQty = precision.round(precision.add([Number(bs.quantity || 0), qtyToRestore]), 4);
+                    await bs.update({ quantity: nextBsQty }, { transaction });
+                }
+            }
+
+            if (WarehouseStock) {
+                const ws = await WarehouseStock.findOne({
+                    where: { productId: compProduct.id, companyId },
+                    order: [['quantity', 'DESC']],
+                    transaction,
+                    lock: transaction?.LOCK?.UPDATE
+                }).catch(() => null);
+                if (ws) {
+                    const nextWsQty = precision.round(precision.add([Number(ws.quantity || 0), qtyToRestore]), 4);
+                    await ws.update({ quantity: nextWsQty }, { transaction });
+                }
+            }
+
+            await StockMovement.create({
+                id: generateRobustId(),
+                productId: compProduct.id,
+                type: 'IN',
+                quantity: qtyToRestore,
+                stockBefore: String(currentStock),
+                stockAfter: String(newStock),
+                referenceId: options?.referenceId || productId,
+                reason: `Reposición automática por devolución de combo: ${bom.recipeName}`,
+                date: new Date().toISOString(),
+                companyId
+            }, { transaction });
+        }
+
+        return true;
     }
 }
 

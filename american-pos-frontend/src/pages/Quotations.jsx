@@ -2,8 +2,9 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api from '../services/api';
-import { FileText, Plus, Search, Trash2, ExternalLink, Calendar, CheckCircle, Clock, Eye, Printer, X } from 'lucide-react';
-import { formatMoney, fetchGlobalSettings, formatStock } from '../utils/format';
+import { FileText, Plus, Search, Trash2, ExternalLink, Calendar, CheckCircle, Clock, Eye, Printer, X, FileDown, MessageCircle, AlertTriangle } from 'lucide-react';
+import { formatMoney, fetchGlobalSettings, formatStock, formatStockUnit } from '../utils/format';
+import { downloadFormalDocumentPdf } from '../utils/mobilePdfReceipt';
 import ConfirmModal from '../components/ConfirmModal';
 import ReceiptModal from '../components/ReceiptModal';
 
@@ -80,10 +81,81 @@ export default function Quotations() {
         });
     };
 
-    const handleConvertToSale = (quote) => {
-        // We'll pass the quote data to POS via state or localStorage
-        // For a seamless experience, we'll use navigation state
+    const handleConvertToSale = async (quote) => {
+        try {
+            const { data } = await api.post(`/quotations/${quote.id}/convert`, { useCurrentPrices: false });
+            const priceChanges = Array.isArray(data?.priceChanges) ? data.priceChanges : [];
+            const stockWarnings = Array.isArray(data?.stockWarnings) ? data.stockWarnings : [];
+
+            if (priceChanges.length > 0 || stockWarnings.length > 0) {
+                const warnings = [];
+                if (priceChanges.length > 0) {
+                    warnings.push(`${priceChanges.length} artículo(s) cambiaron de precio desde que se cotizó.`);
+                }
+                if (stockWarnings.length > 0) {
+                    warnings.push(`${stockWarnings.length} artículo(s) presentan stock insuficiente (${stockWarnings.slice(0, 2).map(w => w.name).join(', ')}).`);
+                }
+                setConfirmConfig({
+                    isOpen: true,
+                    title: 'Verificar Precios y Stock de Cotización',
+                    message: `${warnings.join(' ')} ¿Deseas cargarla al POS actualizando los precios al catálogo vigente?`,
+                    variant: 'warning',
+                    confirmText: 'Cargar con precios actuales',
+                    action: () => {
+                        const updatedItems = Array.isArray(data?.updatedItems) && data.updatedItems.length > 0
+                            ? data.updatedItems
+                            : (quote.items || []);
+                        navigate('/pos', { state: { fromQuote: { ...quote, items: updatedItems } } });
+                    }
+                });
+                return;
+            }
+        } catch (err) {
+            console.warn('[Quotations] Verificación previa de conversión omitida:', err?.message);
+        }
         navigate('/pos', { state: { fromQuote: quote } });
+    };
+
+    const handleDownloadA4Pdf = async (quote) => {
+        try {
+            const num = quote.quotationNumber || `COT-${String(quote.id || '').slice(-6).toUpperCase()}`;
+            const ok = await downloadFormalDocumentPdf({
+                documentData: { ...quote, documentType: 'cotizacion', quotationNumber: num },
+                businessSettings,
+                exchangeRate: quote.exchangeRate || settings.rate || 1,
+                currencyMode: settings.currencyMode || 'BOTH',
+                filename: `${num}.pdf`
+            });
+            if (ok) toast.success(`PDF Carta ${num} descargado`);
+        } catch (err) {
+            console.error('[Quotations] Error generando PDF Carta:', err);
+            toast.error('No se pudo generar el PDF Carta');
+        }
+    };
+
+    const handleQuickWhatsApp = (quote) => {
+        const phone = String(quote.customerPhone || '').replace(/[^0-9]/g, '');
+        if (!phone) {
+            handlePrint(quote);
+            return;
+        }
+        const num = quote.quotationNumber || `#${String(quote.id || '').slice(-6).toUpperCase()}`;
+        const itemsText = (Array.isArray(quote.items) ? quote.items : [])
+            .slice(0, 12)
+            .map(it => `• ${formatStock(it.quantity, 3)} ${formatStockUnit(it.stockUnit || 'u')} x ${it.name} — ${formatMoney(it.subtotal || (Number(it.price) * Number(it.quantity)))}`)
+            .join('\n');
+        const msg = [
+            `*PRESUPUESTO ${num}*`,
+            businessSettings?.name ? `Empresa: ${businessSettings.name}` : null,
+            quote.customerName ? `Cliente: ${quote.customerName}` : null,
+            quote.projectName ? `Obra / Referencia: ${quote.projectName}` : null,
+            '',
+            itemsText,
+            '',
+            `*TOTAL COTIZADO: ${formatMoney(quote.total)}*`,
+            quote.validUntil || quote.expiresAt ? `Validez hasta: ${new Date(quote.validUntil || quote.expiresAt).toLocaleDateString()}` : null
+        ].filter(Boolean).join('\n');
+        window.open(`https://wa.me/${phone}?text=${encodeURIComponent(msg)}`, '_blank');
     };
 
     const handleViewDetails = (quote) => {
@@ -100,11 +172,16 @@ export default function Quotations() {
         setIsReceiptModalOpen(true);
     };
 
-    const filtered = (Array.isArray(quotations) ? quotations : []).filter(q =>
-        q.customerName?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        q.customerDocument?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        q.id.toLowerCase().includes(searchTerm.toLowerCase())
-    );
+    const filtered = (Array.isArray(quotations) ? quotations : []).filter(q => {
+        const term = searchTerm.toLowerCase();
+        return (
+            q.customerName?.toLowerCase().includes(term) ||
+            q.customerDocument?.toLowerCase().includes(term) ||
+            q.quotationNumber?.toLowerCase().includes(term) ||
+            q.projectName?.toLowerCase().includes(term) ||
+            q.id?.toLowerCase().includes(term)
+        );
+    });
 
     return (
         <div className="space-y-6 pb-safe">
@@ -164,16 +241,26 @@ export default function Quotations() {
                                     <tr key={quote.id} className="hover:bg-slate-50 dark:hover:bg-slate-800 dark:bg-slate-800/50 transition-colors group">
                                         <td className="px-6 py-4">
                                             <div className="flex flex-col">
-                                                <span className="font-bold text-slate-800 dark:text-white uppercase">#{quote.id.slice(-6)}</span>
+                                                <span className="font-bold text-slate-800 dark:text-white uppercase font-mono">
+                                                    {quote.quotationNumber || `#${String(quote.id || '').slice(-6)}`}
+                                                </span>
                                                 <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1">
                                                     <Calendar size={10} /> {new Date(quote.date).toLocaleDateString()}
+                                                    {(quote.validUntil || quote.expiresAt) && (
+                                                        <span>• Vence {new Date(quote.validUntil || quote.expiresAt).toLocaleDateString()}</span>
+                                                    )}
                                                 </span>
                                             </div>
                                         </td>
                                         <td className="px-6 py-4 text-slate-700 dark:text-slate-200">
                                             <div className="font-medium">{quote.customerName || 'Cliente General'}</div>
-                                            {quote.customerDocument && (
-                                                <div className="text-[10px] text-slate-500 font-medium">{quote.customerDocument}</div>
+                                            {quote.projectName && (
+                                                <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold">Obra: {quote.projectName}</div>
+                                            )}
+                                            {(quote.customerDocument || quote.customerPhone) && (
+                                                <div className="text-[10px] text-slate-500 font-medium">
+                                                    {[quote.customerDocument, quote.customerPhone].filter(Boolean).join(' • ')}
+                                                </div>
                                             )}
                                         </td>
                                         <td className="px-6 py-4 font-bold text-slate-900 dark:text-white">
@@ -182,7 +269,11 @@ export default function Quotations() {
                                         <td className="px-6 py-4">
                                             {quote.status === 'converted' ? (
                                                 <span className="px-2.5 py-1 bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 rounded-lg text-[10px] font-bold uppercase flex items-center gap-1 w-fit">
-                                                    <CheckCircle size={10} /> Vendida
+                                                    <CheckCircle size={10} /> Convertida
+                                                </span>
+                                            ) : (quote.isExpired || quote.effectiveStatus === 'expired') ? (
+                                                <span className="px-2.5 py-1 bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400 rounded-lg text-[10px] font-bold uppercase flex items-center gap-1 w-fit">
+                                                    <AlertTriangle size={10} /> Vencida
                                                 </span>
                                             ) : (
                                                 <span className="px-2.5 py-1 bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400 rounded-lg text-[10px] font-bold uppercase flex items-center gap-1 w-fit">
@@ -191,34 +282,48 @@ export default function Quotations() {
                                             )}
                                         </td>
                                         <td className="px-6 py-4">
-                                            <div className="flex items-center justify-center gap-2">
+                                            <div className="flex items-center justify-center gap-1.5">
                                                 <button
                                                     onClick={() => handleConvertToSale(quote)}
-                                                    className="w-9 h-9 min-w-[36px] min-h-[36px] sm:w-10 sm:h-10 flex items-center justify-center text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 rounded-lg transition-colors cursor-pointer"
+                                                    className="w-9 h-9 min-w-[36px] min-h-[36px] sm:w-9 sm:h-9 flex items-center justify-center text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 rounded-lg transition-colors cursor-pointer"
                                                     title="Convertir a Venta"
                                                 >
-                                                    <ExternalLink size={18} />
+                                                    <ExternalLink size={17} />
+                                                </button>
+                                                <button
+                                                    onClick={() => handleDownloadA4Pdf(quote)}
+                                                    className="w-9 h-9 min-w-[36px] min-h-[36px] sm:w-9 sm:h-9 flex items-center justify-center text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-lg transition-colors cursor-pointer"
+                                                    title="Descargar PDF Carta (A4)"
+                                                >
+                                                    <FileDown size={17} />
+                                                </button>
+                                                <button
+                                                    onClick={() => handleQuickWhatsApp(quote)}
+                                                    className="w-9 h-9 min-w-[36px] min-h-[36px] sm:w-9 sm:h-9 flex items-center justify-center text-slate-400 hover:text-green-600 hover:bg-green-50 dark:hover:bg-green-900/20 rounded-lg transition-colors cursor-pointer"
+                                                    title="Enviar por WhatsApp"
+                                                >
+                                                    <MessageCircle size={17} />
                                                 </button>
                                                 <button
                                                     onClick={() => handleViewDetails(quote)}
-                                                    className="w-9 h-9 min-w-[36px] min-h-[36px] sm:w-10 sm:h-10 flex items-center justify-center text-slate-400 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-colors cursor-pointer"
+                                                    className="w-9 h-9 min-w-[36px] min-h-[36px] sm:w-9 sm:h-9 flex items-center justify-center text-slate-400 hover:text-primary-600 hover:bg-primary-50 dark:hover:bg-primary-900/20 rounded-lg transition-colors cursor-pointer"
                                                     title="Ver Detalles"
                                                 >
-                                                    <Eye size={18} />
+                                                    <Eye size={17} />
                                                 </button>
                                                 <button
                                                     onClick={() => handlePrint(quote)}
-                                                    className="w-9 h-9 min-w-[36px] min-h-[36px] sm:w-10 sm:h-10 flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-50 dark:hover:bg-slate-900/20 rounded-lg transition-colors cursor-pointer"
-                                                    title="Imprimir Cotización"
+                                                    className="w-9 h-9 min-w-[36px] min-h-[36px] sm:w-9 sm:h-9 flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-50 dark:hover:bg-slate-900/20 rounded-lg transition-colors cursor-pointer"
+                                                    title="Imprimir / Ver Ticket"
                                                 >
-                                                    <Printer size={18} />
+                                                    <Printer size={17} />
                                                 </button>
                                                 <button
                                                     onClick={() => handleDelete(quote.id)}
-                                                    className="w-9 h-9 min-w-[36px] min-h-[36px] sm:w-10 sm:h-10 flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors cursor-pointer"
+                                                    className="w-9 h-9 min-w-[36px] min-h-[36px] sm:w-9 sm:h-9 flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors cursor-pointer"
                                                     title="Eliminar"
                                                 >
-                                                    <Trash2 size={18} />
+                                                    <Trash2 size={17} />
                                                 </button>
                                             </div>
                                         </td>
@@ -263,8 +368,13 @@ export default function Quotations() {
                                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
                                         {Array.isArray(selectedQuote.items) && selectedQuote.items.map((item, idx) => (
                                             <tr key={idx} className="hover:bg-slate-50/30 dark:hover:bg-slate-800 dark:bg-slate-800/30">
-                                                <td className="py-2 px-4 font-medium">{item.name}</td>
-                                                <td className="py-2 px-4 text-center font-bold">{formatStock(item.quantity)}</td>
+                                                <td className="py-2 px-4 font-medium">
+                                                    <div>{item.name}</div>
+                                                    {item.sku && <div className="text-[10px] font-mono text-slate-400">SKU: {item.sku}</div>}
+                                                </td>
+                                                <td className="py-2 px-4 text-center font-bold">
+                                                    {formatStock(item.quantity, 3)} {item.stockUnit && item.stockUnit !== 'u' && item.stockUnit !== 'unid' ? formatStockUnit(item.stockUnit) : ''}
+                                                </td>
                                                 <td className="py-2 px-4 text-right">{formatMoney(item.price)}</td>
                                                 <td className="py-2 px-4 text-right font-black text-slate-900 dark:text-white">{formatMoney(item.subtotal || (item.price * item.quantity))}</td>
                                             </tr>
@@ -287,18 +397,24 @@ export default function Quotations() {
                                 </div>
                             </div>
                         </div>
-                        <div className="px-6 py-4 border-t dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 flex flex-col sm:flex-row justify-end gap-3 shrink-0">
+                        <div className="px-6 py-4 border-t dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 flex flex-col sm:flex-row justify-end gap-2.5 shrink-0">
+                            <button
+                                onClick={() => handleDownloadA4Pdf(selectedQuote)}
+                                className="min-h-[44px] px-4 py-2 font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-xl hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                            >
+                                <FileDown size={16} /> PDF Carta (A4)
+                            </button>
                             <button
                                 onClick={() => handlePrint(selectedQuote)}
-                                className="min-h-[48px] px-5 py-2.5 font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-850 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer flex items-center justify-center"
+                                className="min-h-[44px] px-4 py-2 font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-850 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                             >
-                                Imprimir Comprobante
+                                <Printer size={16} /> Imprimir / WhatsApp
                             </button>
                             <button
                                 onClick={() => { setIsModalOpen(false); handleConvertToSale(selectedQuote); }}
-                                className="min-h-[48px] px-5 py-2.5 font-bold text-white bg-primary-600 rounded-xl hover:bg-primary-700 transition-colors shadow-lg shadow-primary-500/20 cursor-pointer flex items-center justify-center"
+                                className="min-h-[44px] px-5 py-2 font-bold text-white bg-primary-600 rounded-xl hover:bg-primary-700 transition-colors shadow-lg shadow-primary-500/20 cursor-pointer flex items-center justify-center gap-1.5"
                             >
-                                Convertir a Venta
+                                <ExternalLink size={16} /> Convertir a Venta
                             </button>
                         </div>
                     </div>

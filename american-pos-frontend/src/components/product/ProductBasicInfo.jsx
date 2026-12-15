@@ -353,6 +353,95 @@ export default function ProductBasicInfo({
                         </button>
                     </div>
                 </div>
+
+                {/* Datos Técnicos y Logística (SKU, Marca, Pasillo/Estante, Especificaciones) */}
+                <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                            <label htmlFor="field-productbasicinfo-sku" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                SKU / Ref. Fábrica
+                            </label>
+                            <input
+                                id="field-productbasicinfo-sku"
+                                type="text"
+                                name="sku"
+                                value={formData.sku || ''}
+                                onChange={handleChange}
+                                placeholder="Ej: TRUP-14231, THW-12"
+                                className="w-full h-9 px-3 bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-750 rounded-lg text-xs font-mono font-semibold text-slate-900 dark:text-white outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-500 transition-all placeholder:font-sans placeholder:text-slate-400"
+                                disabled={loading}
+                            />
+                        </div>
+                        <div>
+                            <label htmlFor="field-productbasicinfo-brand" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                Marca
+                            </label>
+                            <input
+                                id="field-productbasicinfo-brand"
+                                type="text"
+                                name="brand"
+                                value={formData.brand || ''}
+                                onChange={handleChange}
+                                placeholder="Ej: Truper, Stanley, Pavco..."
+                                className="w-full h-9 px-3 bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-750 rounded-lg text-xs font-medium text-slate-900 dark:text-white outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-500 transition-all placeholder:text-slate-400"
+                                disabled={loading}
+                            />
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                            <label htmlFor="field-productbasicinfo-location" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                Ubicación (Pasillo / Estante)
+                            </label>
+                            <input
+                                id="field-productbasicinfo-location"
+                                type="text"
+                                name="location"
+                                value={formData.location || ''}
+                                onChange={handleChange}
+                                placeholder="Ej: P2-E4-G12, Patio"
+                                className="w-full h-9 px-3 bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-750 rounded-lg text-xs font-medium text-slate-900 dark:text-white outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-500 transition-all placeholder:text-slate-400"
+                                disabled={loading}
+                            />
+                        </div>
+                        <div>
+                            <label htmlFor="field-productbasicinfo-specs" className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                Medidas / Especificaciones
+                            </label>
+                            <input
+                                id="field-productbasicinfo-specs"
+                                type="text"
+                                name="specs"
+                                value={formData.specs || ''}
+                                onChange={handleChange}
+                                placeholder='Ej: 1/2" x 3", Calibre 12 AWG, 110V'
+                                className="w-full h-9 px-3 bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-750 rounded-lg text-xs font-medium text-slate-900 dark:text-white outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-500 transition-all placeholder:text-slate-400"
+                                disabled={loading}
+                            />
+                        </div>
+                    </div>
+
+                    <label htmlFor="field-productbasicinfo-service" className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-850/60 border border-slate-200/80 dark:border-slate-750 cursor-pointer select-none hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
+                        <input
+                            id="field-productbasicinfo-service"
+                            type="checkbox"
+                            checked={String(formData.category || '').trim().toLowerCase() === 'servicios'}
+                            onChange={(e) => {
+                                const isSrv = e.target.checked;
+                                setFormData((prev) => ({
+                                    ...prev,
+                                    category: isSrv ? 'Servicios' : (String(prev.category || '').toLowerCase() === 'servicios' ? 'General' : prev.category)
+                                }));
+                            }}
+                            className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500 border-slate-300 dark:border-slate-700 cursor-pointer"
+                            disabled={loading}
+                        />
+                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            Es un servicio / mano de obra (sin descuento de stock)
+                        </span>
+                    </label>
+                </div>
             </div>
         </div>
     );

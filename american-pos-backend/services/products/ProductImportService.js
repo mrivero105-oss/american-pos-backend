@@ -18,27 +18,45 @@ function tokenizeForCatalogMatch(rawName) {
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
+        .replace(/[“”″]/g, '"')
+        .replace(/''/g, '"')
+        .replace(/½/g, '1/2')
+        .replace(/¾/g, '3/4')
+        .replace(/¼/g, '1/4')
+        .replace(/⅜/g, '3/8')
         .replace(/(\d+),(\d+)/g, '$1.$2')
+        .replace(/\b(\d+\/\d+)\s*(?:"|pulgadas?\b|pulgs?\b|plg\b)?/g, ' frac_$1_in ')
+        .replace(/\b(\d+(?:\.\d+)?)\s*(?:"|pulgadas?\b|pulgs?\b|plg\b)/g, ' $1in ')
+        .replace(/\b(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*(?:"|pulg\b|mm\b|cm\b|m\b|ft\b)?/g, ' dim_$1x$2 ')
         .replace(/\b1000\s*(?:grs?|gr|g)\b/g, '1kg')
         .replace(/\b1000\s*(?:ml|cc)\b/g, '1l')
         .replace(/\b(\d+(?:\.\d+)?)\s*(?:kilos?|kgs?|kg)\b/g, '$1kg')
         .replace(/\b(\d+(?:\.\d+)?)\s*(?:gramos?|grs?|gr|g)\b/g, '$1g')
         .replace(/\b(\d+(?:\.\d+)?)\s*(?:litros?|lts?|lt|l)\b/g, '$1l')
         .replace(/\b(\d+(?:\.\d+)?)\s*(?:mililitros?|ml|cc)\b/g, '$1ml')
+        .replace(/\b(\d+(?:\.\d+)?)\s*(?:galones?|gal|gln)\b/g, '$1gal')
+        .replace(/\b(\d+(?:\.\d+)?)\s*(?:metros?|mts?|mtrs?|m)\b/g, '$1m')
+        .replace(/\b(\d+(?:\.\d+)?)\s*(?:milimetros?|mm)\b/g, '$1mm')
+        .replace(/\b(\d+(?:\.\d+)?)\s*(?:centimetros?|cm)\b/g, '$1cm')
+        .replace(/\b(\d+(?:\.\d+)?)\s*(?:pies?|ft)\b/g, '$1ft')
+        .replace(/\b(\d+(?:\.\d+)?)\s*(?:awg)\b/g, '$1awg')
         .replace(/\b(\d+(?:\.\d+)?)\s*(?:onzas?|oz)\b/g, '$1oz')
-        .replace(/\b1?\s*x\s*\d{1,4}\b/g, ' ')
-        .replace(/[^a-z0-9.]+/g, ' ')
+        .replace(/\b(\d+(?:\.\d+)?)\s*(?:watts?|w)\b/g, '$1w')
+        .replace(/\b(\d+(?:\.\d+)?)\s*(?:volts?|voltios?|v)\b/g, '$1v')
+        .replace(/\b1\s*x\s*\d{2,4}\b/g, ' ')
+        .replace(/[^a-z0-9._/]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 
     const stopWords = new Set([
         'de', 'del', 'la', 'el', 'los', 'las', 'con', 'sin', 'para', 'por', 'en', 'un', 'una',
-        'caja', 'bulto', 'bult', 'und', 'unid', 'unidad', 'unidades', 'paq', 'paquete', 'pac',
+        'caja', 'cja', 'bulto', 'bult', 'und', 'unid', 'unidad', 'unidades', 'paq', 'paquete', 'pac',
         'display', 'disp', 'dis', 'tira', 'fardo', 'fdo', 'pack', 'pcs', 'ctn', 'pet', 'env',
+        'pza', 'pieza', 'jgo', 'juego', 'rlo', 'rollo', 'sco', 'saco',
         'gravable', 'exento'
     ]);
 
-    const measureRegex = /^\d+(?:\.\d+)?(?:kg|g|l|ml|oz)$/;
+    const measureRegex = /^(?:frac_\d+\/\d+_in|dim_\d+(?:\.\d+)?x\d+(?:\.\d+)?|\d+(?:\.\d+)?(?:kg|g|l|ml|oz|gal|m|mm|cm|in|ft|awg|w|v))$/;
     const rawTokens = normalized.split(' ').filter(Boolean);
     const measures = [];
     const tokens = [];
@@ -166,12 +184,12 @@ async function processCatalogImport(productService, reqUser, extractedItems, sup
                 as: 'Product',
                 where: { companyId },
                 required: true,
-                attributes: ['id', 'name', 'cost', 'price', 'barcode', 'unitsPerBulk', 'margin', 'taxStatus', 'stockQuantity']
+                attributes: ['id', 'name', 'cost', 'price', 'barcode', 'sku', 'brand', 'location', 'stockUnit', 'unitsPerBulk', 'margin', 'taxStatus', 'stockQuantity']
             }]
         }),
         Product.findAll({
             where: { companyId },
-            attributes: ['id', 'name', 'cost', 'price', 'barcode', 'unitsPerBulk', 'margin', 'taxStatus', 'stockQuantity'],
+            attributes: ['id', 'name', 'cost', 'price', 'barcode', 'sku', 'brand', 'location', 'stockUnit', 'unitsPerBulk', 'margin', 'taxStatus', 'stockQuantity'],
             raw: true
         })
     ]);
@@ -191,11 +209,15 @@ async function processCatalogImport(productService, reqUser, extractedItems, sup
     });
 
     const barcodeIndex = new Map();
+    const skuIndex = new Map();
     const exactNormIndex = new Map();
     const indexedCatalog = companyProducts.map(prod => {
         const parsed = productService._tokenizeForCatalogMatch(prod.name);
         if (prod.barcode) {
             barcodeIndex.set(String(prod.barcode).trim(), prod);
+        }
+        if (prod.sku) {
+            skuIndex.set(String(prod.sku).trim().toLowerCase(), prod);
         }
         if (parsed.normalized && !exactNormIndex.has(parsed.normalized)) {
             exactNormIndex.set(parsed.normalized, prod);
@@ -216,6 +238,10 @@ async function processCatalogImport(productService, reqUser, extractedItems, sup
         currentCost: Number(p.cost || 0),
         price: Number(p.price || 0),
         barcode: p.barcode || null,
+        sku: p.sku || null,
+        brand: p.brand || null,
+        location: p.location || null,
+        stockUnit: p.stockUnit || 'und',
         unitsPerBulk: Number(p.unitsPerBulk || 1),
         margin: Number(p.margin || 0),
         taxStatus: p.taxStatus || 'gravable',
@@ -245,6 +271,9 @@ async function processCatalogImport(productService, reqUser, extractedItems, sup
         const baseItemData = {
             externalName: nameToMatch,
             barcode: item.barcode || null,
+            sku: item.supplierCode || item.sku || null,
+            supplierCode: item.supplierCode || item.sku || null,
+            unit: item.unit || null,
             purchasedQuantity,
             price: basePriceUsd,
             basePrice: basePriceUsd,
@@ -277,12 +306,14 @@ async function processCatalogImport(productService, reqUser, extractedItems, sup
 
         const itemTokens = productService._tokenizeForCatalogMatch(nameToMatch);
         const byBarcode = item.barcode ? barcodeIndex.get(String(item.barcode).trim()) : null;
-        const byExactNorm = !byBarcode && itemTokens.normalized ? exactNormIndex.get(itemTokens.normalized) : null;
-        if (byBarcode || byExactNorm) {
+        const candidateSku = (item.supplierCode || item.sku) ? String(item.supplierCode || item.sku).trim().toLowerCase() : null;
+        const bySku = !byBarcode && candidateSku ? skuIndex.get(candidateSku) : null;
+        const byExactNorm = !byBarcode && !bySku && itemTokens.normalized ? exactNormIndex.get(itemTokens.normalized) : null;
+        if (byBarcode || bySku || byExactNorm) {
             results.push({
                 ...baseItemData,
-                matchedProduct: buildMatchedDto(byBarcode || byExactNorm),
-                confidence: byBarcode ? 99 : 95
+                matchedProduct: buildMatchedDto(byBarcode || bySku || byExactNorm),
+                confidence: byBarcode ? 99 : (bySku ? 98 : 95)
             });
             continue;
         }
@@ -530,6 +561,14 @@ async function applySupplierMapping(productService, reqUser, mappings, invoiceOp
                     initialStock,
                     imageUri,
                     barcode,
+                    sku,
+                    supplierCode,
+                    brand,
+                    location,
+                    specs,
+                    category,
+                    stockUnit,
+                    isFractional,
                     taxStatus,
                     isExempt,
                     taxRate
@@ -589,10 +628,20 @@ async function applySupplierMapping(productService, reqUser, mappings, invoiceOp
                     const updatedPrice = computeSalesPrice(updatedMargin, 0);
                     const updatedPriceBs = precision.round(precision.multiply(updatedPrice, posRate), 2);
 
+                    const cleanSku = (sku || supplierCode) ? String(sku || supplierCode).trim().slice(0, 128) : null;
+                    const resolvedStockUnit = stockUnit ? String(stockUnit).trim().toLowerCase().slice(0, 32) : 'und';
+                    const resolvedIsFractional = isFractional !== undefined
+                        ? Boolean(isFractional)
+                        : ['m', 'mts', 'cm', 'ft', 'm2', 'm3', 'kg', 'g', 'gr', 'lb', 'l', 'lt', 'gal'].includes(resolvedStockUnit);
+
                     const newProduct = await Product.create({
                         id: newId,
                         name: cleanExternalName,
                         barcode: barcode ? String(barcode).trim() : null,
+                        sku: cleanSku,
+                        brand: brand ? String(brand).trim().slice(0, 160) : null,
+                        location: location ? String(location).trim().slice(0, 160) : null,
+                        specs: specs ? String(specs).trim().slice(0, 1000) : null,
                         cost: unitCost,
                         price: updatedPrice,
                         priceBs: updatedPriceBs,
@@ -601,8 +650,9 @@ async function applySupplierMapping(productService, reqUser, mappings, invoiceOp
                         margin: updatedMargin,
                         companyId,
                         userId,
-                        category: 'General',
-                        stockUnit: 'unidad',
+                        category: category ? String(category).trim().slice(0, 100) : 'General',
+                        stockUnit: resolvedStockUnit,
+                        isFractional: resolvedIsFractional,
                         taxStatus: resolvedTaxStatus,
                         supplierId: finalSupplierId,
                         imageUri: imageUri || null,

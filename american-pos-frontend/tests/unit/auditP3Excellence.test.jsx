@@ -1,9 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { computeCheckoutStats } from '../../src/utils/checkoutStatsCalculator';
 import { db } from '../../src/services/db';
+import ProductItem from '../../src/components/ProductItem';
 
 function walkJsx(dir) {
     const out = [];
@@ -119,5 +121,38 @@ describe('Auditoría P3 — Excelencia Frontend (Seguridad JSX, A11y >75%, Check
         const untouched = await db.getById('products', 'p-25');
         expect(untouched).toBeTruthy();
         expect(untouched.stockQuantity).toBe(10);
+    });
+
+    it('P3-G: ProductItem formatea unitsPerBulk/unitsPerMidBulk sin ceros .000000 heredados de PG16', () => {
+        const product = {
+            id: 'coca-1l',
+            name: 'Coca-Cola 1l',
+            category: 'BEBIDAS',
+            price: '1.100000',
+            stockQuantity: '122.000000',
+            bulkUnitName: 'Bulto',
+            unitsPerBulk: '12.000000',
+            bulkPrice: '0.000000',
+            midBulkUnitName: 'Media',
+            unitsPerMidBulk: '6.000000',
+            midBulkPrice: '0.000000',
+            Presentations: []
+        };
+
+        const { container } = render(
+            <ProductItem
+                product={product}
+                onAdd={vi.fn()}
+                onEdit={vi.fn()}
+                isAdmin={false}
+                currencyMode="BOTH"
+                exchangeRate={1100}
+                viewLayout="grid"
+            />
+        );
+
+        expect(screen.getByText(/Bulto \(12u\)/i)).toBeTruthy();
+        expect(screen.getByText(/Media \(6u\)/i)).toBeTruthy();
+        expect(container.textContent).not.toContain('.000000');
     });
 });

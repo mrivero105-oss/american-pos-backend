@@ -1,7 +1,7 @@
 import { useMemo, memo, useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Package, Edit, Scale, Layers, ShoppingBag, Zap, Box, X, ArrowLeft, ChevronRight } from 'lucide-react';
-import { formatMoney, formatStock, formatStockUnit, isUsdOnlyMode, isDollarOnlyCountry, formatPhysicalStock } from '../utils/format';
+import { Package, Edit, Scale, Ruler, MapPin, Layers, ShoppingBag, Zap, Box, X, ArrowLeft, ChevronRight } from 'lucide-react';
+import { formatMoney, formatStock, formatStockUnit, isUsdOnlyMode, isDollarOnlyCountry, formatPhysicalStock, isFractionalProduct, isScaleWeighedProduct } from '../utils/format';
 import { CachedImage } from './CachedImage';
 import { getImageUrl } from '../utils/imageUtils';
 
@@ -9,8 +9,9 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
     const isUsdOnly = isUsdOnlyMode({ currencyMode }) || isDollarOnlyCountry(localStorage.getItem('pos_country'));
     const isService = Boolean(product.isService || String(product.category || '').trim().toLowerCase() === 'servicios');
     const isCashAdvance = isService && /\bavance\b/i.test(String(product.name || ''));
-    const isWeighed = !isService && !!(product.isSoldByWeight || product.stockUnit === 'kg' || product.isFractional);
-    const weightUnit = formatStockUnit(product.stockUnit, isWeighed);
+    const isScaleWeighed = isScaleWeighedProduct(product);
+    const isWeighed = isFractionalProduct(product);
+    const weightUnit = formatStockUnit(product.stockUnit, isScaleWeighed);
 
     const resolvedImageUrl = useMemo(() => {
         const raw = product.imageUrl || product.imageUri;
@@ -883,10 +884,10 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
                                     type="button"
                                     onClick={(e) => handleAddDirect(e, false, true)}
                                     className="font-bold text-[9.5px] uppercase tracking-tight text-slate-700 dark:text-slate-300 bg-slate-100 hover:bg-slate-200/90 dark:bg-white/[0.04] dark:hover:bg-white/[0.09] active:scale-95 border border-slate-300/90 dark:border-white/10 px-2 py-0.5 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-                                    title={`Vender directamente: ${product.midBulkUnitName || 'Media'} (x${product.unitsPerMidBulk})`}
+                                    title={`Vender directamente: ${product.midBulkUnitName || 'Media'} (x${formatStock(product.unitsPerMidBulk)})`}
                                 >
                                     <Layers size={9.5} className="text-slate-400 dark:text-slate-500 shrink-0" />
-                                    <span>{product.midBulkUnitName || 'Med'} x{product.unitsPerMidBulk}:</span>
+                                    <span>{product.midBulkUnitName || 'Med'} x{formatStock(product.unitsPerMidBulk)}:</span>
                                     <span className="font-mono font-black text-slate-950 dark:text-white tabular-nums">{midBulkPriceFormatted}</span>
                                 </button>
                             )}
@@ -895,10 +896,10 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
                                     type="button"
                                     onClick={(e) => handleAddDirect(e, true, false)}
                                     className="font-bold text-[9.5px] uppercase tracking-tight text-slate-700 dark:text-slate-300 bg-slate-100 hover:bg-slate-200/90 dark:bg-white/[0.04] dark:hover:bg-white/[0.09] active:scale-95 border border-slate-300/90 dark:border-white/10 px-2 py-0.5 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-                                    title={`Vender directamente: ${product.bulkUnitName || 'Paq'} (x${product.unitsPerBulk})`}
+                                    title={`Vender directamente: ${product.bulkUnitName || 'Paq'} (x${formatStock(product.unitsPerBulk)})`}
                                 >
                                     <Package size={9.5} className="text-slate-400 dark:text-slate-500 shrink-0" />
-                                    <span>{product.bulkUnitName || 'Paq'} x{product.unitsPerBulk}:</span>
+                                    <span>{product.bulkUnitName || 'Paq'} x{formatStock(product.unitsPerBulk)}:</span>
                                     <span className="font-mono font-black text-slate-950 dark:text-white tabular-nums">{bulkPriceFormatted}</span>
                                 </button>
                             )}
@@ -921,7 +922,7 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
                                         type="button"
                                         onClick={(e) => handleAddDirect(e, false, false, pres)}
                                         className="font-bold text-[9.5px] uppercase tracking-tight text-slate-700 dark:text-slate-300 bg-slate-100 hover:bg-slate-200/90 dark:bg-white/[0.04] dark:hover:bg-white/[0.09] active:scale-95 border border-slate-300/90 dark:border-white/10 px-2 py-0.5 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
-                                        title={`Vender directamente: ${pres.name} (x${pres.factorConversion}) • Sale a ${unitEqFormatted}/un${savingsPct > 0 ? ` • Ahorra ${savingsPct}%` : ''}`}
+                                        title={`Vender directamente: ${pres.name} (x${formatStock(factor)}) • Sale a ${unitEqFormatted}/un${savingsPct > 0 ? ` • Ahorra ${savingsPct}%` : ''}`}
                                     >
                                         <Box size={9.5} className="text-slate-400 dark:text-slate-500 shrink-0" />
                                         <span>{pres.name}:</span>
@@ -1098,7 +1099,7 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
                         {product.name}
                     </h3>
                     <div className="mt-1 flex items-center justify-between gap-1 w-full min-w-0 text-[10px] sm:text-[10.5px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">
-                        <span className="truncate">{product.category || 'General'}</span>
+                        <span className="truncate">{product.brand ? `${product.brand} · ${product.category || 'General'}` : (product.category || 'General')}</span>
                         {isService ? (
                             <span className={`inline-flex items-center gap-0.5 font-bold shrink-0 text-[9.5px] px-1.5 py-0.5 rounded ${
                                 isCashAdvance
@@ -1107,12 +1108,30 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
                             }`}>
                                 <Zap size={10} /> {isCashAdvance ? 'Comisión %' : 'Monto libre'}
                             </span>
-                        ) : isWeighed ? (
+                        ) : isScaleWeighed ? (
                             <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-400 font-bold shrink-0 text-[9.5px] bg-amber-500/10 dark:bg-amber-500/20 px-1.5 py-0.5 rounded">
                                 <Scale size={10} /> Balanza
                             </span>
+                        ) : isWeighed ? (
+                            <span className="inline-flex items-center gap-0.5 text-orange-700 dark:text-orange-400 font-bold shrink-0 text-[9.5px] bg-orange-500/10 dark:bg-orange-500/20 px-1.5 py-0.5 rounded">
+                                <Ruler size={10} /> Por {weightUnit}
+                            </span>
                         ) : null}
                     </div>
+                    {(product.location || product.sku) && (
+                        <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[9.5px] font-semibold text-slate-500 dark:text-slate-400">
+                            {product.location && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 truncate max-w-[130px]" title={`Ubicación: ${product.location}`}>
+                                    <MapPin size={9} className="shrink-0 text-orange-500" /> {product.location}
+                                </span>
+                            )}
+                            {product.sku && (
+                                <span className="font-mono text-[9px] text-slate-400 dark:text-slate-500 truncate max-w-[110px]" title={`SKU: ${product.sku}`}>
+                                    {product.sku}
+                                </span>
+                            )}
+                        </div>
+                    )}
                 </div>
 
                 {/* Bloque Inferior Comercial: Empaques al Mayor integrados + Precio Unitario (Detal) */}
@@ -1124,10 +1143,10 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
                                     type="button"
                                     onClick={(e) => handleAddDirect(e, false, true)}
                                     className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11.5px] sm:text-[12px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
-                                    title={`Vender ${product.midBulkUnitName || 'Media'} (${product.unitsPerMidBulk} un) • ${midBulkPriceFormatted}`}
+                                    title={`Vender ${product.midBulkUnitName || 'Media'} (${formatStock(product.unitsPerMidBulk)} un) • ${midBulkPriceFormatted}`}
                                 >
                                     <span className="text-left leading-tight truncate min-w-0 flex-1">
-                                        {product.midBulkUnitName || 'Media'} {Number(product.unitsPerMidBulk) > 1 ? `(${product.unitsPerMidBulk}u)` : ''}
+                                        {product.midBulkUnitName || 'Media'} {Number(product.unitsPerMidBulk) > 1 ? `(${formatStock(product.unitsPerMidBulk)}u)` : ''}
                                     </span>
                                     <span className="font-extrabold font-mono text-[11.5px] sm:text-[12.5px] text-slate-900 dark:text-white tabular-nums shrink-0 whitespace-nowrap">
                                         {midBulkPriceFormatted}
@@ -1139,10 +1158,10 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
                                     type="button"
                                     onClick={(e) => handleAddDirect(e, true, false)}
                                     className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11.5px] sm:text-[12px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
-                                    title={`Vender ${product.bulkUnitName || 'Bulto'} (${product.unitsPerBulk} un) • ${bulkPriceFormatted}`}
+                                    title={`Vender ${product.bulkUnitName || 'Bulto'} (${formatStock(product.unitsPerBulk)} un) • ${bulkPriceFormatted}`}
                                 >
                                     <span className="text-left leading-tight truncate min-w-0 flex-1">
-                                        {product.bulkUnitName || 'Bulto'} {Number(product.unitsPerBulk) > 1 ? `(${product.unitsPerBulk}u)` : ''}
+                                        {product.bulkUnitName || 'Bulto'} {Number(product.unitsPerBulk) > 1 ? `(${formatStock(product.unitsPerBulk)}u)` : ''}
                                     </span>
                                     <span className="font-extrabold font-mono text-[11.5px] sm:text-[12.5px] text-slate-900 dark:text-white tabular-nums shrink-0 whitespace-nowrap">
                                         {bulkPriceFormatted}
@@ -1171,10 +1190,10 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
                                         type="button"
                                         onClick={(e) => handleAddDirect(e, false, false, pres)}
                                         className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11.5px] sm:text-[12px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
-                                        title={`Vender ${pres.name} (${factor} un) • ${formatted} (Sale a ${unitEqFormatted}/un)`}
+                                        title={`Vender ${pres.name} (${formatStock(factor)} un) • ${formatted} (Sale a ${unitEqFormatted}/un)`}
                                     >
                                         <span className="text-left leading-tight truncate min-w-0 flex-1">
-                                            {cleanName}{!hasFactorInName && factor > 1 ? ` (${factor}u)` : ''}
+                                            {cleanName}{!hasFactorInName && factor > 1 ? ` (${formatStock(factor)}u)` : ''}
                                         </span>
                                         <span className="font-extrabold font-mono text-[11.5px] sm:text-[12.5px] text-slate-900 dark:text-white tabular-nums shrink-0 whitespace-nowrap">
                                             {formatted}
@@ -1244,7 +1263,11 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
         prev.isAdmin === next.isAdmin &&
         prev.intelligence === next.intelligence &&
         prev.product?.isSoldByWeight === next.product?.isSoldByWeight &&
+        prev.product?.isFractional === next.product?.isFractional &&
         prev.product?.stockUnit === next.product?.stockUnit &&
+        prev.product?.sku === next.product?.sku &&
+        prev.product?.brand === next.product?.brand &&
+        prev.product?.location === next.product?.location &&
         prev.product?.bulkPrice === next.product?.bulkPrice &&
         prev.product?.unitsPerBulk === next.product?.unitsPerBulk &&
         prev.product?.bulkUnitName === next.product?.bulkUnitName &&

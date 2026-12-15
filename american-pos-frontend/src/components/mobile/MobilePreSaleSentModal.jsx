@@ -1,7 +1,9 @@
 import { useRef, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Store, Share2, Copy, Check, Utensils, QrCode } from 'lucide-react';
+import { Store, Share2, Copy, Check, Utensils, QrCode, Printer } from 'lucide-react';
 import JsBarcode from 'jsbarcode';
+import { formatStock, formatStockUnit } from '../../utils/format';
+import mobilePrinterService from '../../services/mobilePrinterService';
 
 export default function MobilePreSaleSentModal({
   preSaleSentModal,
@@ -13,6 +15,42 @@ export default function MobilePreSaleSentModal({
 }) {
   const barcodeRef = useRef(null);
   const [copied, setCopied] = useState(false);
+  const [printingBt, setPrintingBt] = useState(false);
+
+  const handlePrintBluetooth = async () => {
+    if (!preSaleSentModal) return;
+    setPrintingBt(true);
+    try {
+      const items = (Array.isArray(preSaleSentModal.items) ? preSaleSentModal.items : []).map(it => ({
+        name: it?.product?.name || it?.product?.nombre || it?.name || 'Artículo',
+        quantity: Number(it?.quantity ?? it?.qty ?? 1),
+        price: Number(it?.product?.price ?? it?.price ?? 0),
+        stockUnit: it?.product?.stockUnit || it?.stockUnit || 'u'
+      }));
+      const ticketPayload = {
+        id: preSaleSentModal.code,
+        invoiceNumber: preSaleSentModal.code,
+        documentType: 'preventa',
+        date: new Date().toISOString(),
+        customerName: preSaleSentModal.customerName || 'Cliente General',
+        cashierName: preSaleSentModal.sellerName || 'Vendedor',
+        notes: preSaleSentModal.orderNotes || '',
+        items,
+        subtotal: Number(preSaleSentModal.totalUSD || 0),
+        total: Number(preSaleSentModal.totalUSD || 0)
+      };
+      if (typeof mobilePrinterService.printReceipt === 'function') {
+        await mobilePrinterService.printReceipt(ticketPayload, businessInfo);
+        if (showToast) showToast(`🖨️ Preventa ${preSaleSentModal.code} enviada a impresora Bluetooth`);
+      } else {
+        if (showToast) showToast('ℹ️ Conecta tu impresora Bluetooth en Ajustes > Impresora');
+      }
+    } catch (err) {
+      if (showToast) showToast(`⚠️ Impresora Bluetooth no conectada (${err?.message || 'revisa Ajustes'})`);
+    } finally {
+      setPrintingBt(false);
+    }
+  };
 
   useEffect(() => {
     if (preSaleSentModal && preSaleSentModal.code && barcodeRef.current) {
@@ -128,7 +166,7 @@ export default function MobilePreSaleSentModal({
               </div>
               {preSaleSentModal.orderNotes && (
                 <div className="flex justify-between text-[11px] pt-0.5 border-t border-slate-500/20">
-                  <span className={T.textMuted}>Nota cocina:</span>
+                  <span className={T.textMuted}>{preSaleSentModal.table ? 'Nota cocina:' : 'Nota despacho / obra:'}</span>
                   <span className="font-bold text-amber-400 truncate max-w-[170px] italic">&ldquo;{preSaleSentModal.orderNotes}&rdquo;</span>
                 </div>
               )}
@@ -138,15 +176,34 @@ export default function MobilePreSaleSentModal({
             <div className="space-y-2 pt-1">
               <button
                 type="button"
+                disabled={printingBt}
+                onClick={handlePrintBluetooth}
+                className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-md shadow-indigo-600/25 active:scale-95 transition-all"
+              >
+                <Printer size={15} />
+                <span>{printingBt ? 'Imprimiendo...' : 'Imprimir Ticket Bluetooth'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   triggerHaptic(15);
                   const mesaInfo = preSaleSentModal.table ? `🍽️ *Ubicación:* ${preSaleSentModal.table}\n` : '';
                   const notasInfo = preSaleSentModal.orderNotes ? `📝 *Nota:* ${preSaleSentModal.orderNotes}\n` : '';
+                  const detailedLines = (Array.isArray(preSaleSentModal.items) ? preSaleSentModal.items : [])
+                    .slice(0, 15)
+                    .map(it => {
+                      const q = Number(it?.quantity ?? it?.qty ?? 1);
+                      const nm = it?.product?.name || it?.product?.nombre || it?.name || 'Artículo';
+                      const u = formatStockUnit(it?.product?.stockUnit || it?.stockUnit || 'u');
+                      return `• ${formatStock(q, 3)}${u !== 'u' ? ` ${u}` : 'x'} ${nm}`;
+                    }).join('\n');
                   const text = `🛒 *TICKET DE PREVENTA - ${businessInfo.name || 'Isaac POS'}*\n` +
                     `🔖 Ticket: *${preSaleSentModal.code}*\n` +
                     mesaInfo +
                     `👤 Cliente: *${preSaleSentModal.customerName}*\n` +
                     notasInfo +
+                    (detailedLines ? `\n${detailedLines}\n\n` : '') +
                     `📦 Total: *${preSaleSentModal.items?.length || 0} productos ($${Number(preSaleSentModal.totalUSD || 0).toFixed(2)} / Bs. ${Number(preSaleSentModal.totalBS || 0).toFixed(2)})*\n` +
                     `ℹ️ Presenta este código en Caja Principal para pagar tu compra.`;
                   const url = `https://wa.me/?text=${encodeURIComponent(text)}`;

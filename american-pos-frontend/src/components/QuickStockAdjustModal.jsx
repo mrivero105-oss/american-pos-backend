@@ -3,7 +3,7 @@ import { Package, Plus, Minus, Hash, Save, RefreshCw } from 'lucide-react';
 import BaseModal from './BaseModal';
 import SupervisorPinModal from './SupervisorPinModal';
 import { useAuth } from '../hooks/AuthContext';
-import { formatStock } from '../utils/format';
+import { formatStock, isFractionalProduct } from '../utils/format';
 import { getImageUrl } from '../utils/imageUtils';
 import toast from 'react-hot-toast';
 
@@ -190,7 +190,7 @@ export default function QuickStockAdjustModal({ isOpen, onClose, product, onSave
                             </label>
                             <input id="field-quickstockadjustmodal-1"
                                 type="number"
-                                step={product.isSoldByWeight ? '0.001' : '1'}
+                                step={isFractionalProduct(product) ? '0.001' : '1'}
                                 min="0"
                                 required
                                 value={quantity}
@@ -205,7 +205,7 @@ export default function QuickStockAdjustModal({ isOpen, onClose, product, onSave
                             <span className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Stock Resultante</span>
                             <div className="flex items-baseline gap-2 mt-0.5">
                                 <span className={`text-xl font-black tabular-nums ${projectedStock <= 0 ? 'text-rose-500' : 'text-slate-900 dark:text-white'}`}>
-                                    {formatStock(projectedStock, product.isSoldByWeight ? 3 : 0)}
+                                    {formatStock(projectedStock, isFractionalProduct(product) ? 3 : 0)}
                                 </span>
                                 <span className={`text-[10px] font-black uppercase ${delta >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
                                     ({delta >= 0 ? `+${delta}` : delta})

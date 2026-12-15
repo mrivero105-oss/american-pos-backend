@@ -43,6 +43,10 @@ function normalizeAdoptedProduct(p) {
         stockQuantity: isServiceVal ? 0 : stockVal,
         barcode: barcodeVal,
         codigo_barras: barcodeVal,
+        sku: p.sku || null,
+        brand: p.brand || null,
+        location: p.location || null,
+        specs: p.specs || null,
         imageUri: imageVal,
         imageUrl: imageVal,
         category: categoryVal,
@@ -473,35 +477,8 @@ export const syncService = {
                     return { products: [], count: 0 };
                 }
 
-                // Formateo uniforme para que sea compatible con todos los rubros (Estándar, Farmacia, Ropa)
-                const formattedProducts = rawProducts.map(p => {
-                    const stockVal = Number(p.stockQuantity !== undefined ? p.stockQuantity : (p.stock !== undefined ? p.stock : 0));
-                    const priceVal = Number(p.price !== undefined ? p.price : (p.precio !== undefined ? p.precio : 0));
-                    const nameVal = p.name || p.nombre || 'Producto';
-                    const barcodeVal = p.barcode || p.codigo_barras || '';
-                    const imageVal = p.imageUri || p.imageUrl || p.image || null;
-
-                    return {
-                        ...p,
-                        id: p.id,
-                        name: nameVal,
-                        nombre: nameVal,
-                        price: priceVal,
-                        precio: priceVal,
-                        stock: stockVal,
-                        stockQuantity: stockVal,
-                        barcode: barcodeVal,
-                        codigo_barras: barcodeVal,
-                        imageUri: imageVal,
-                        imageUrl: imageVal,
-                        category: p.category || p.categoria || 'General',
-                        categoria: p.category || p.categoria || 'General',
-                        taxStatus: p.taxStatus || 'gravable',
-                        isSoldByWeight: Boolean(p.isSoldByWeight),
-                        es_controlado: Boolean(p.es_controlado),
-                        principio_activo: p.principio_activo || null
-                    };
-                });
+                // Formateo uniforme compartido para todos los rubros (Estándar, Ferretería, Farmacia, Ropa)
+                const formattedProducts = rawProducts.map(normalizeAdoptedProduct);
 
                 // 1 & 2. Guardar atómicamente en services/db y localDb preservando descuentos offline pendientes
                 await persistProductsWithOfflineProtection(formattedProducts);
@@ -809,6 +786,12 @@ export const syncService = {
                 if (Array.isArray(data.suppliers)) {
                     await persistCollectionAtomically('suppliers', data.suppliers, 'id');
                     suppCount = data.suppliers.length;
+                }
+
+                // Guardar Sucursales (para desglose de stock por sucursal/depósito en móvil)
+                if (Array.isArray(data.branches) && data.branches.length > 0) {
+                    await db.replaceAllAtomic('branches', data.branches, 'id');
+                    localStorage.setItem('isaac_pos_cached_branches', JSON.stringify(data.branches));
                 }
 
                 // Guardar Cajeros

@@ -630,6 +630,7 @@ export default function MobileSimulatorModals(props) {
             getImageUrl={getImageUrl}
             exchangeRate={exchangeRate}
             addToCart={addToCart}
+            onSelectBulkPresentation={handleSelectBulkPresentation}
             showToast={showToast}
             onOpenScanner={() => {
               setPriceCheckerProduct(null);
@@ -682,6 +683,10 @@ export default function MobileSimulatorModals(props) {
             currentCartCount={cart.length}
             handleDeleteHeldSale={handleDeleteHeldSale}
             handleRestoreHeldSale={handleRestoreHeldSale}
+            onViewPreSaleCode={(preSaleObj) => {
+              setIsHeldSalesModalOpen(false);
+              setPreSaleSentModal(preSaleObj);
+            }}
             triggerHaptic={triggerHaptic}
           />
         </Suspense>
@@ -851,6 +856,7 @@ export default function MobileSimulatorModals(props) {
             getImageUrl={getImageUrl}
             exchangeRate={exchangeRate}
             addToCart={addToCart}
+            onSelectBulkPresentation={handleSelectBulkPresentation}
             showToast={showToast}
             products={products}
             isUnlimitedStockProduct={isUnlimitedStockProduct}

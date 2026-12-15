@@ -530,25 +530,217 @@ export const formatStock = (val, decimals = 2) => {
     return parseFloat(num.toFixed(decimals)).toString();
 };
 
+export const HARDWARE_STOCK_UNITS = [
+    { value: 'und', label: 'Unidad (und)', group: 'Conteo', modes: ['STANDARD', 'HARDWARE', 'PHARMACY', 'CLOTHING'] },
+    { value: 'pza', label: 'Pieza (pza)', group: 'Conteo', modes: ['HARDWARE', 'CLOTHING'] },
+    { value: 'par', label: 'Par (par)', group: 'Conteo', modes: ['HARDWARE', 'CLOTHING'] },
+    { value: 'jgo', label: 'Juego (jgo)', group: 'Conteo', modes: ['HARDWARE', 'CLOTHING'] },
+    { value: 'm', label: 'Metro (m)', group: 'Longitud', modes: ['HARDWARE', 'CLOTHING', 'STANDARD'] },
+    { value: 'cm', label: 'Centímetro (cm)', group: 'Longitud', modes: ['HARDWARE'] },
+    { value: 'ft', label: 'Pie (ft)', group: 'Longitud', modes: ['HARDWARE'] },
+    { value: 'pulg', label: 'Pulgada (pulg)', group: 'Longitud', modes: ['HARDWARE'] },
+    { value: 'm2', label: 'Metro² (m²)', group: 'Área / Vol.', modes: ['HARDWARE'] },
+    { value: 'm3', label: 'Metro³ (m³)', group: 'Área / Vol.', modes: ['HARDWARE'] },
+    { value: 'kg', label: 'Kilogramo (kg)', group: 'Peso', modes: ['STANDARD', 'HARDWARE', 'PHARMACY'] },
+    { value: 'g', label: 'Gramo (g)', group: 'Peso', modes: ['STANDARD', 'HARDWARE', 'PHARMACY'] },
+    { value: 'lb', label: 'Libra (lb)', group: 'Peso', modes: ['STANDARD', 'HARDWARE'] },
+    { value: 'l', label: 'Litro (l)', group: 'Líquidos', modes: ['STANDARD', 'HARDWARE', 'PHARMACY'] },
+    { value: 'ml', label: 'Mililitro (ml)', group: 'Líquidos', modes: ['STANDARD', 'HARDWARE', 'PHARMACY'] },
+    { value: 'gal', label: 'Galón (gal)', group: 'Líquidos', modes: ['HARDWARE', 'STANDARD'] },
+    { value: 'cuñete', label: 'Cuñete (cuñete)', group: 'Empaque', modes: ['HARDWARE'] },
+    { value: 'rollo', label: 'Rollo (rollo)', group: 'Empaque', modes: ['HARDWARE'] },
+    { value: 'saco', label: 'Saco (saco)', group: 'Empaque', modes: ['HARDWARE', 'STANDARD'] },
+    { value: 'tubo', label: 'Tubo (tubo)', group: 'Empaque', modes: ['HARDWARE'] },
+    { value: 'lam', label: 'Lámina (lam)', group: 'Empaque', modes: ['HARDWARE'] },
+    { value: 'caja', label: 'Caja (caja)', group: 'Empaque', modes: ['STANDARD', 'HARDWARE', 'PHARMACY', 'CLOTHING'] },
+    { value: 'paq', label: 'Paquete (paq)', group: 'Empaque', modes: ['STANDARD', 'HARDWARE', 'CLOTHING'] },
+    { value: 'blister', label: 'Blíster (blist)', group: 'Empaque', modes: ['PHARMACY', 'HARDWARE'] },
+    { value: 'tab', label: 'Tableta / Cápsula (tab)', group: 'Farmacia', modes: ['PHARMACY'] }
+];
+
 /**
- * Normalizes stock measurement units into standardized short format (und, kg, g, l, m, etc.)
+ * Devuelve las unidades de medida filtradas según el rubro activo (STANDARD, HARDWARE, PHARMACY, CLOTHING),
+ * preservando siempre la unidad actual del producto si ya estaba guardada con otro valor.
+ */
+export const getStockUnitsForBusinessMode = (overrideMode = null, currentUnit = null) => {
+    const mode = getBusinessMode(overrideMode);
+    const filtered = HARDWARE_STOCK_UNITS.filter((u) => !u.modes || u.modes.includes(mode));
+    const list = filtered.length > 0 ? [...filtered] : [...HARDWARE_STOCK_UNITS];
+    const curr = String(currentUnit || '').trim().toLowerCase();
+    if (curr && !list.some((u) => u.value === curr)) {
+        const known = HARDWARE_STOCK_UNITS.find((u) => u.value === curr);
+        list.push(known || { value: curr, label: `${curr} (actual)`, group: 'Otro' });
+    }
+    return list;
+};
+
+const WEIGHT_UNIT_SET = new Set(['kg', 'kgs', 'kilo', 'kilos', 'kilogramo', 'kilogramos', 'g', 'gr', 'grs', 'gramo', 'gramos', 'lb', 'lbs', 'libra', 'libras']);
+const LENGTH_UNIT_SET = new Set(['m', 'mt', 'mts', 'mtr', 'mtrs', 'metro', 'metros', 'cm', 'cms', 'centimetro', 'centimetros', 'ft', 'pie', 'pies', 'pulg', 'plg', 'pulgada', 'pulgadas']);
+const VOLUME_UNIT_SET = new Set(['l', 'lt', 'lts', 'litro', 'litros', 'ml', 'cc', 'gal', 'gln', 'galon', 'galones']);
+const AREA_UNIT_SET = new Set(['m2', 'm²', 'm3', 'm³']);
+
+export const isWeightUnit = (unit) => WEIGHT_UNIT_SET.has(String(unit || '').trim().toLowerCase());
+export const isLengthUnit = (unit) => LENGTH_UNIT_SET.has(String(unit || '').trim().toLowerCase());
+export const isVolumeUnit = (unit) => VOLUME_UNIT_SET.has(String(unit || '').trim().toLowerCase());
+export const isAreaUnit = (unit) => AREA_UNIT_SET.has(String(unit || '').trim().toLowerCase());
+
+/**
+ * Determina si un producto se vende por fracción / medida (metros, kilos, litros, galones, m², o marcado isFractional/isSoldByWeight)
+ */
+export const isFractionalProduct = (product) => {
+    if (!product || typeof product !== 'object') return false;
+    const cat = String(product.category || product.categoria || '').trim().toLowerCase();
+    if (product.isService || cat === 'servicios') return false;
+    const u = String(product.stockUnit || product.unidad_stock || '').trim().toLowerCase();
+    return Boolean(
+        product.isFractional ||
+        product.isSoldByWeight ||
+        WEIGHT_UNIT_SET.has(u) ||
+        LENGTH_UNIT_SET.has(u) ||
+        VOLUME_UNIT_SET.has(u) ||
+        AREA_UNIT_SET.has(u)
+    );
+};
+
+/**
+ * Determina si un producto es estrictamente pesable en báscula (kg/g/lb o marcado isSoldByWeight sin unidad de longitud/volumen/área)
+ */
+export const isScaleWeighedProduct = (product) => {
+    if (!product || typeof product !== 'object') return false;
+    const cat = String(product.category || product.categoria || '').trim().toLowerCase();
+    if (product.isService || cat === 'servicios') return false;
+    const u = String(product.stockUnit || product.unidad_stock || '').trim().toLowerCase();
+    if (LENGTH_UNIT_SET.has(u) || VOLUME_UNIT_SET.has(u) || AREA_UNIT_SET.has(u)) return false;
+    return Boolean(product.isSoldByWeight || WEIGHT_UNIT_SET.has(u));
+};
+
+/**
+ * Presets rápidos contextuales según unidad de medida (para Desktop ActionDialog y Android MobileQuantityModal)
+ */
+export const getUnitQuickPresets = (stockUnit, isWeightFallback = false) => {
+    const u = String(stockUnit || '').trim().toLowerCase();
+    if (LENGTH_UNIT_SET.has(u)) {
+        const short = formatStockUnit(u, false);
+        return [
+            { label: `0.5 ${short}`, val: 0.5 },
+            { label: `1 ${short}`, val: 1 },
+            { label: `1.5 ${short}`, val: 1.5 },
+            { label: `2 ${short}`, val: 2 },
+            { label: `3 ${short}`, val: 3 },
+            { label: `5 ${short}`, val: 5 },
+            { label: `10 ${short}`, val: 10 }
+        ];
+    }
+    if (u === 'gal' || u === 'gln' || u === 'galon' || u === 'galones') {
+        return [
+            { label: '¼ gal', val: 0.25 },
+            { label: '½ gal', val: 0.5 },
+            { label: '¾ gal', val: 0.75 },
+            { label: '1 gal', val: 1 },
+            { label: '2 gal', val: 2 },
+            { label: '5 gal', val: 5 }
+        ];
+    }
+    if (VOLUME_UNIT_SET.has(u)) {
+        const short = formatStockUnit(u, false);
+        return [
+            { label: `0.25 ${short}`, val: 0.25 },
+            { label: `0.5 ${short}`, val: 0.5 },
+            { label: `1 ${short}`, val: 1 },
+            { label: `2 ${short}`, val: 2 },
+            { label: `4 ${short}`, val: 4 },
+            { label: `5 ${short}`, val: 5 }
+        ];
+    }
+    if (AREA_UNIT_SET.has(u)) {
+        const short = formatStockUnit(u, false);
+        return [
+            { label: `0.5 ${short}`, val: 0.5 },
+            { label: `1 ${short}`, val: 1 },
+            { label: `1.5 ${short}`, val: 1.5 },
+            { label: `2 ${short}`, val: 2 },
+            { label: `5 ${short}`, val: 5 },
+            { label: `10 ${short}`, val: 10 }
+        ];
+    }
+    if (WEIGHT_UNIT_SET.has(u) || isWeightFallback) {
+        if (u === 'lb' || u === 'lbs' || u === 'libra' || u === 'libras') {
+            return [
+                { label: '¼ lb', val: 0.25 },
+                { label: '½ lb', val: 0.5 },
+                { label: '1 lb', val: 1 },
+                { label: '2 lb', val: 2 },
+                { label: '5 lb', val: 5 }
+            ];
+        }
+        return [
+            { label: '100g', val: 0.1 },
+            { label: '250g', val: 0.25 },
+            { label: '500g', val: 0.5 },
+            { label: '750g', val: 0.75 },
+            { label: '1 kg', val: 1 },
+            { label: '1.5 kg', val: 1.5 },
+            { label: '2 kg', val: 2 }
+        ];
+    }
+    return [
+        { label: '0.5', val: 0.5 },
+        { label: '1', val: 1 },
+        { label: '1.5', val: 1.5 },
+        { label: '2', val: 2 },
+        { label: '5', val: 5 },
+        { label: '10', val: 10 }
+    ];
+};
+
+export const getBusinessMode = (overrideMode = null) => {
+    if (overrideMode) return String(overrideMode).trim().toUpperCase();
+    try {
+        const stored = localStorage.getItem('pos_business_mode') || localStorage.getItem('businessMode');
+        if (stored) return String(stored).trim().toUpperCase();
+        const bInfo = JSON.parse(localStorage.getItem('pos_business_info') || localStorage.getItem('pos_cached_business_info') || localStorage.getItem('businessInfo') || '{}');
+        if (bInfo?.businessMode) return String(bInfo.businessMode).trim().toUpperCase();
+    } catch { /* ignore */ }
+    return 'STANDARD';
+};
+
+export const isHardwareBusinessMode = (overrideMode = null) => getBusinessMode(overrideMode) === 'HARDWARE';
+
+/**
+ * Normalizes stock measurement units into standardized short format (und, kg, g, l, m, gal, pza, jgo, etc.)
  */
 export const formatStockUnit = (unit, isSoldByWeight = false) => {
+    const u = String(unit || '').trim().toLowerCase();
     if (isSoldByWeight) {
-        if (!unit) return 'kg';
-        const u = String(unit).trim().toLowerCase();
-        if (['unidad', 'unidades', 'und', 'und.', 'unid', 'unid.', 'y', ''].includes(u)) return 'kg';
+        if (!u || ['un', 'unidad', 'unidades', 'und', 'und.', 'unid', 'unid.', 'y'].includes(u)) return 'kg';
     }
-    if (!unit) return 'und';
-    const u = String(unit).trim().toLowerCase();
-    if (['unidad', 'unidades', 'und', 'und.', 'unid', 'unid.', 'y'].includes(u)) return 'und';
-    if (['kilogramo', 'kilogramos', 'kg', 'kgs'].includes(u)) return 'kg';
+    if (!u) return 'und';
+    if (['un', 'unidad', 'unidades', 'und', 'und.', 'unid', 'unid.', 'y'].includes(u)) return 'und';
+    if (['pza', 'pz', 'pieza', 'piezas'].includes(u)) return 'pza';
+    if (['par', 'pares'].includes(u)) return 'par';
+    if (['jgo', 'juego', 'juegos', 'set'].includes(u)) return 'jgo';
+    if (['kilogramo', 'kilogramos', 'kilo', 'kilos', 'kg', 'kgs'].includes(u)) return 'kg';
     if (['gramo', 'gramos', 'g', 'gr', 'grs'].includes(u)) return 'g';
-    if (['litro', 'litros', 'l', 'lts'].includes(u)) return 'l';
-    if (['metro', 'metros', 'm', 'mts'].includes(u)) return 'm';
-    if (['caja', 'cajas', 'cj', 'caj'].includes(u)) return 'caj';
+    if (['libra', 'libras', 'lb', 'lbs'].includes(u)) return 'lb';
+    if (['litro', 'litros', 'l', 'lt', 'lts'].includes(u)) return 'l';
+    if (['mililitro', 'mililitros', 'ml', 'cc'].includes(u)) return 'ml';
+    if (['galon', 'galón', 'galones', 'gal', 'gln'].includes(u)) return 'gal';
+    if (['cuñete', 'cunete', 'cuñetes', 'cunetes'].includes(u)) return 'cuñete';
+    if (['metro', 'metros', 'm', 'mt', 'mts', 'mtr', 'mtrs'].includes(u)) return 'm';
+    if (['centimetro', 'centímetro', 'centimetros', 'cm', 'cms'].includes(u)) return 'cm';
+    if (['pie', 'pies', 'ft'].includes(u)) return 'ft';
+    if (['pulgada', 'pulgadas', 'pulg', 'plg'].includes(u)) return 'pulg';
+    if (['m2', 'm²'].includes(u)) return 'm²';
+    if (['m3', 'm³'].includes(u)) return 'm³';
+    if (['rollo', 'rollos', 'rlo'].includes(u)) return 'rollo';
+    if (['saco', 'sacos', 'sco'].includes(u)) return 'saco';
+    if (['tubo', 'tubos'].includes(u)) return 'tubo';
+    if (['lamina', 'lámina', 'laminas', 'láminas', 'lam'].includes(u)) return 'lam';
+    if (['caja', 'cajas', 'cj', 'cja', 'caj'].includes(u)) return 'caja';
     if (['paquete', 'paquetes', 'paq', 'pq'].includes(u)) return 'paq';
-    return u.substring(0, 5);
+    if (['blister', 'blíster', 'blist'].includes(u)) return 'blist';
+    if (['tableta', 'tabletas', 'tab', 'tabs'].includes(u)) return 'tab';
+    return u.substring(0, 6);
 };
 
 /**
@@ -638,9 +830,15 @@ function pluralizeWord(word) {
  */
 export const formatPhysicalStock = (totalBaseUnits, presentations = [], legacyBulk = {}) => {
     if (totalBaseUnits === '∞' || totalBaseUnits === Infinity) return '∞';
+    const baseUnitRaw = typeof legacyBulk === 'string'
+        ? legacyBulk
+        : (legacyBulk?.stockUnit || '');
+    const baseUnitLabel = baseUnitRaw
+        ? (formatStockUnit(baseUnitRaw, false) === 'und' ? 'Und' : formatStockUnit(baseUnitRaw, false))
+        : 'Und';
     const total = Number(totalBaseUnits);
-    if (isNaN(total)) return '0 Und';
-    if (total === 0) return '0 Und';
+    if (isNaN(total)) return `0 ${baseUnitLabel}`;
+    if (total === 0) return `0 ${baseUnitLabel}`;
 
     const isNegative = total < 0;
     let remaining = Math.abs(total);
@@ -660,17 +858,17 @@ export const formatPhysicalStock = (totalBaseUnits, presentations = [], legacyBu
                 }
             });
         physicalTiers = Array.from(tierMap.values()).sort((a, b) => b.factor - a.factor);
-    } else if (Number(legacyBulk?.unitsPerBulk) > 1) {
+    } else if (typeof legacyBulk === 'object' && legacyBulk && Number(legacyBulk.unitsPerBulk) > 1) {
         physicalTiers.push({
             name: legacyBulk.bulkUnitName || 'Bulto',
             factor: Number(legacyBulk.unitsPerBulk)
         });
     }
 
-    const cleanUnit = (num) => Number.isInteger(num) ? String(num) : num.toFixed(2);
+    const cleanUnit = (num) => formatStock(num, 2);
 
     if (physicalTiers.length === 0) {
-        return `${isNegative ? '-' : ''}${cleanUnit(remaining)} Und`;
+        return `${isNegative ? '-' : ''}${cleanUnit(remaining)} ${baseUnitLabel}`;
     }
 
     const parts = [];
@@ -678,12 +876,12 @@ export const formatPhysicalStock = (totalBaseUnits, presentations = [], legacyBu
         const count = Math.floor(remaining / tier.factor);
         if (count > 0) {
             parts.push(`${count} ${pluralizePresentationName(tier.name, count)}`);
-            remaining = remaining % tier.factor;
+            remaining = Math.round((remaining % tier.factor) * 10000) / 10000;
         }
     }
 
-    if (remaining > 0 || parts.length === 0) {
-        parts.push(`${cleanUnit(remaining)} Und`);
+    if (remaining > 0.0001 || parts.length === 0) {
+        parts.push(`${cleanUnit(remaining)} ${baseUnitLabel}`);
     }
 
     return `${isNegative ? '-' : ''}${parts.join(' + ')}`;

@@ -224,9 +224,15 @@ export function formatSaleToEscPos(sale, business = {}, exchangeRate = 1, curren
 
     const formattedDate = formatDate(sale.createdAt || Date.now(), { dateStyle: 'short' });
     const formattedTime = new Date(sale.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const docTitle = sale.documentType === 'nota_entrega' ? 'NOTA DE ENTREGA' : 'FACTURA';
+    const docTypeLower = String(sale.documentType || '').toLowerCase();
+    const isQuotationDoc = docTypeLower === 'cotizacion' || docTypeLower === 'presupuesto';
+    const docTitle = isQuotationDoc
+        ? 'COTIZACIÓN / PRESUPUESTO'
+        : (docTypeLower === 'nota_entrega' ? 'NOTA DE ENTREGA' : 'FACTURA');
     const dailyTicketNum = sale?.dailyTicketNumber || sale?.taxInfo?.dailyTicketNumber || null;
-    const receiptNum = String(sale?.id || '').split('-')[0].toUpperCase();
+    const receiptNum = sale?.quotationNumber
+        ? String(sale.quotationNumber).toUpperCase()
+        : String(sale?.id || '').split('-')[0].toUpperCase();
     
     const moneyConfig = { rate: effectiveExchangeRate, currencyMode: effectiveCurrencyMode };
     const formatMoneyLocal = (val, force = null) => formatMoney(val, isUsdOnly ? 'USD' : force, moneyConfig);
@@ -346,12 +352,16 @@ export function formatSaleToEscPos(sale, business = {}, exchangeRate = 1, curren
             ticket += ESC_BOLD_ON + itemLine + ESC_BOLD_OFF + '\n';
             
             // Linea 2: Detalle de Cantidad x Precio unitario (izq)
-            const unitTag = item.isBulk 
-                ? ` ${cleanText(item.bulkUnitName || 'Paq')}` 
-                : item.isMidBulk 
-                    ? ` ${cleanText(item.midBulkUnitName || 'Med')}` 
-                    : '';
-            const qtyPart = cleanText(`  ${formatStock(item.quantity)}${unitTag} x ${priceClean}`);
+            const rawUnit = String(item.stockUnit || '').trim();
+            const normalizedUnit = rawUnit && !['un', 'und', 'unidad', 'unidades'].includes(rawUnit.toLowerCase()) ? ` ${cleanText(rawUnit)}` : '';
+            const unitTag = item.presentationName
+                ? ` ${cleanText(item.presentationName)}`
+                : item.isBulk
+                    ? ` ${cleanText(item.bulkUnitName || 'Paq')}`
+                    : item.isMidBulk
+                        ? ` ${cleanText(item.midBulkUnitName || 'Med')}`
+                        : normalizedUnit;
+            const qtyPart = cleanText(`  ${formatStock(item.quantity, 3)}${unitTag} x ${priceClean}`);
             ticket += qtyPart.substring(0, cols) + '\n';
             
             // Linea 3: Lote y Vencimiento (opcional)
@@ -508,31 +518,37 @@ export function formatSaleToEscPos(sale, business = {}, exchangeRate = 1, curren
             return resolveMethodName(method, fallbackCurr);
         })();
         
-        ticket += formatLine('PAGO:', paymentMethodsDetails, cols) + '\n';
+        if (!isQuotationDoc) {
+            ticket += formatLine('PAGO:', paymentMethodsDetails, cols) + '\n';
 
-        if (normalizedMethods.length > 0) {
-            normalizedMethods.forEach((m, idx) => {
-                const refVal = String(m.reference || m.ref || m.paymentReference || (normalizedMethods.length === 1 && idx === 0 ? fallbackRef : '') || '').trim();
-                if (refVal) {
-                    const label = normalizedMethods.length > 1
-                        ? `REF. ${resolveMethodName(m.method, m.currency)}:`
-                        : 'REF. OPERACION:';
-                    ticket += formatLine(label, `#${cleanAscii(refVal)}`, cols) + '\n';
-                }
-            });
-        } else if (fallbackRef) {
-            ticket += formatLine('REF. OPERACION:', `#${cleanAscii(fallbackRef)}`, cols) + '\n';
-        }
+            if (normalizedMethods.length > 0) {
+                normalizedMethods.forEach((m, idx) => {
+                    const refVal = String(m.reference || m.ref || m.paymentReference || (normalizedMethods.length === 1 && idx === 0 ? fallbackRef : '') || '').trim();
+                    if (refVal) {
+                        const label = normalizedMethods.length > 1
+                            ? `REF. ${resolveMethodName(m.method, m.currency)}:`
+                            : 'REF. OPERACION:';
+                        ticket += formatLine(label, `#${cleanAscii(refVal)}`, cols) + '\n';
+                    }
+                });
+            } else if (fallbackRef) {
+                ticket += formatLine('REF. OPERACION:', `#${cleanAscii(fallbackRef)}`, cols) + '\n';
+            }
 
-        if (sale.change > 0 || sale.changeUsd > 0 || sale.changeBs > 0) {
-            const chVal = (!isUsdOnly && sale.changeBs > 0) ? formatBs(sale.changeBs) : formatUSD(sale.changeUsd || sale.change || sale.changeBs);
-            ticket += formatLine('CAMBIO/VUELTO:', chVal, cols) + '\n';
+            if (sale.change > 0 || sale.changeUsd > 0 || sale.changeBs > 0) {
+                const chVal = (!isUsdOnly && sale.changeBs > 0) ? formatBs(sale.changeBs) : formatUSD(sale.changeUsd || sale.change || sale.changeBs);
+                ticket += formatLine('CAMBIO/VUELTO:', chVal, cols) + '\n';
+            }
+        } else if (sale.validUntil || sale.expiresAt) {
+            ticket += formatLine('VALIDEZ:', new Date(sale.validUntil || sale.expiresAt).toLocaleDateString(), cols) + '\n';
         }
         ticket += '-'.repeat(cols) + '\n';
         
         // 9. Footer & Thank you (Centered)
         ticket += ESC_ALIGN_CENTER;
-        if (business.receiptFooter) {
+        if (isQuotationDoc) {
+            ticket += cleanText('PRESUPUESTO - SIN VALIDEZ FISCAL') + '\n';
+        } else if (business.receiptFooter) {
             let footerParsed = String(business.receiptFooter)
                 .replace(/\{\{nombre_empresa\}\}/gi, business.name || 'Isaac POS')
                 .replace(/\{\{rif\}\}/gi, business.rif || '')

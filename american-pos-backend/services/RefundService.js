@@ -567,6 +567,21 @@ class RefundService {
                             await product.update(updatePayload, { transaction: t });
                             await branchStock.increment('quantity', { by: unitsToRestore, transaction: t });
 
+                            // Si el producto devuelto es un Kit/Combo BOM, reponer también sus componentes atómicamente
+                            if (!t || (typeof t.commit === 'function' && Boolean(t.connection))) {
+                                try {
+                                    const ProductionService = require('./ProductionService');
+                                    await runInSavepoint(t, 'refund_revert_kit_bom', () =>
+                                        ProductionService.revertKitSaleDeduction(product.id, unitsToRestore, t, companyId, {
+                                            branchId,
+                                            referenceId: refund.id
+                                        })
+                                    );
+                                } catch (kitRevErr) {
+                                    console.warn('[RefundService] Aviso revirtiendo componentes BOM:', kitRevErr.message);
+                                }
+                            }
+
                             await StockMovement.create({
                                 id: generateRobustId(),
                                 productId: product.id,

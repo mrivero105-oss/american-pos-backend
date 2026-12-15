@@ -115,6 +115,7 @@ const trimAndCropImage = (imgSrc) => {
 
 const BUSINESS_MODES = [
     { id: 'STANDARD', label: 'Bodega / Supermercado (Comercio General)', icon: '🛒', desc: 'Ventas al mayor y detal, múltiples unidades y control de inventario general' },
+    { id: 'HARDWARE', label: 'Ferretería & Materiales (Construcción / Eléctrico)', icon: '🔧', desc: 'Ventas por metro/galón/fracción, ubicación en pasillo/estante, cotizaciones PDF Carta y tarifas de contratista' },
     { id: 'PHARMACY', label: 'Farmacia / Droguería (Control Clínico)', icon: '💊', desc: 'Control de lotes, vencimiento FEFO, componente activo y recetas' },
     { id: 'CLOTHING', label: 'Tienda de Ropa & Boutique', icon: '👗', desc: 'Control de matriz de tallas, colores y colecciones de temporada' }
 ];

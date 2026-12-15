@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { motion, AnimatePresence, useDragControls } from 'framer-motion';
-import { PauseCircle, X, Clock, Trash2, PlayCircle, AlertCircle, RefreshCw, ArrowRight } from 'lucide-react';
+import { PauseCircle, X, Clock, Trash2, PlayCircle, AlertCircle, RefreshCw, ArrowRight, QrCode, WifiOff } from 'lucide-react';
 
 export default function MobileHeldSalesModal({
   isOpen,
@@ -10,6 +10,7 @@ export default function MobileHeldSalesModal({
   currentCartCount = 0,
   handleDeleteHeldSale,
   handleRestoreHeldSale,
+  onViewPreSaleCode = null,
   triggerHaptic = () => {}
 }) {
   const dragControls = useDragControls();
@@ -134,18 +135,32 @@ export default function MobileHeldSalesModal({
                 const totalBsVal = Number(sale.totalBS || 0);
                 const itemsList = Array.isArray(sale.items) ? sale.items.filter(Boolean) : [];
                 const itemsCount = itemsList.reduce((acc, it) => acc + (Number(it?.quantity ?? it?.qty) || 1), 0) || sale.itemCount || 1;
+                const saleCode = sale.code || sale.preSaleCode || (String(sale.id || '').toUpperCase().startsWith('PV-') ? sale.id : '');
+                const isPreSale = Boolean(sale.isPreSale || saleCode);
 
                 return (
                   <div
                     key={sale.id}
-                    className={`rounded-xl border ${T.border} ${T.modalSubCard} p-3 space-y-2.5 transition-all shadow-2xs`}
+                    className={`rounded-xl border ${isPreSale ? 'border-indigo-500/40' : T.border} ${T.modalSubCard} p-3 space-y-2.5 transition-all shadow-2xs`}
                   >
-                    {/* Fila superior: Hora y Totales */}
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/25 text-amber-600 dark:text-amber-400 text-[11px] font-bold font-mono">
-                        <Clock size={12} />
-                        {sale.date || 'Reciente'}
-                      </span>
+                    {/* Fila superior: Hora, Badge Preventa y Totales */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/25 text-amber-600 dark:text-amber-400 text-[11px] font-bold font-mono">
+                          <Clock size={12} />
+                          {sale.date || 'Reciente'}
+                        </span>
+                        {isPreSale && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 text-[10px] font-black font-mono">
+                            <QrCode size={11} /> {saleCode || 'PREVENTA'}
+                          </span>
+                        )}
+                        {sale.isOffline && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-400 text-[10px] font-bold">
+                            <WifiOff size={10} /> Offline
+                          </span>
+                        )}
+                      </div>
                       <div className="text-right">
                         <div className="font-mono font-black text-emerald-600 dark:text-emerald-400 text-sm">
                           ${totalUsdVal.toFixed(2)}
@@ -281,15 +296,33 @@ export default function MobileHeldSalesModal({
                           <span>Descartar</span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => handleStartRestore(sale.id)}
-                          className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 shadow-sm"
-                        >
-                          <PlayCircle size={14} />
-                          <span>Reanudar Venta</span>
-                          <ArrowRight size={13} />
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          {isPreSale && onViewPreSaleCode && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic(12);
+                                onViewPreSaleCode({
+                                  ...sale,
+                                  code: saleCode || sale.id
+                                });
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-bold cursor-pointer active:scale-95 flex items-center gap-1"
+                            >
+                              <QrCode size={13} />
+                              <span>Código</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleStartRestore(sale.id)}
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 shadow-sm"
+                          >
+                            <PlayCircle size={14} />
+                            <span>Reanudar Venta</span>
+                            <ArrowRight size={13} />
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>

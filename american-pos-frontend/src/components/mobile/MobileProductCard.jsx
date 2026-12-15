@@ -1,8 +1,13 @@
 import { memo, useEffect, useRef } from 'react';
-import { Minus, Package, Plus } from 'lucide-react';
+import { Minus, Package, Plus, MapPin, Ruler } from 'lucide-react';
 import { CachedImage } from '../CachedImage';
 import { triggerHaptic } from '../../utils/haptics';
-import { isDollarOnlyCountry } from '../../utils/format';
+import {
+  isDollarOnlyCountry,
+  formatStock,
+  formatStockUnit,
+  isFractionalProduct
+} from '../../utils/format';
 import {
   getPrimaryPresentationSummary,
   getProductPresentationsSignature
@@ -65,6 +70,19 @@ function MobileProductCardComponent({
 
   const primaryPresentation = getPrimaryPresentationSummary(product, priceUSD);
   const hasBulk = Boolean(primaryPresentation);
+  const isFractional = isFractionalProduct(product);
+  const stockUnitShort = formatStockUnit(product.stockUnit || 'u');
+  const stockDispText = isServiceItem
+    ? 'Servicio'
+    : (isExhausted
+      ? 'AGOTADO'
+      : `${formatStock(availableStock, 3)} ${stockUnitShort !== 'u' ? stockUnitShort : 'disp.'}`);
+  const gridStockDispText = isServiceItem
+    ? 'Servicio'
+    : (isExhausted
+      ? `0 ${stockUnitShort}`
+      : `${formatStock(availableStock, 3)} ${stockUnitShort}`);
+  const committedLabel = formatStock(committedInCart, 3);
 
   const hasVariants = (Array.isArray(product.Variantes) && product.Variantes.length > 0) ||
                       (Array.isArray(product.variants) && product.variants.length > 0) ||
@@ -222,7 +240,7 @@ function MobileProductCardComponent({
           )}
           {isSelected && (
             <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-bl-lg bg-emerald-500 text-slate-950 font-mono font-black text-[10px] flex items-center justify-center">
-              {committedInCart}
+              {committedLabel}
             </span>
           )}
         </div>
@@ -251,8 +269,30 @@ function MobileProductCardComponent({
                 ? (isLight ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-amber-950/80 text-amber-300 border-amber-800/70')
                 : (isLight ? 'bg-slate-100 text-slate-700 border-slate-200' : 'bg-[#1a2230] text-slate-300 border-[#283244]')
             }`}>
-              {isServiceItem ? 'Servicio' : (isExhausted ? 'AGOTADO' : `${availableStock.toFixed(0)} disp.`)}
+              {stockDispText}
             </span>
+
+            {isFractional && (
+              <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded-md border leading-none inline-flex items-center gap-0.5 ${
+                isLight ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-amber-950/60 text-amber-300 border-amber-800/60'
+              }`}>
+                <Ruler size={9} /> Por {stockUnitShort}
+              </span>
+            )}
+            {product.location && (
+              <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md border leading-none inline-flex items-center gap-0.5 truncate max-w-[90px] ${
+                isLight ? 'bg-slate-100 text-slate-700 border-slate-200' : 'bg-slate-800/80 text-slate-300 border-slate-700'
+              }`}>
+                <MapPin size={9} /> {product.location}
+              </span>
+            )}
+            {(product.brand || product.sku) && (
+              <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-md border leading-none truncate max-w-[95px] ${
+                isLight ? 'bg-slate-50 text-slate-600 border-slate-200' : 'bg-slate-900/70 text-slate-400 border-slate-800'
+              }`}>
+                {product.brand || product.sku}
+              </span>
+            )}
 
             {hasVariants && (
               <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded-md border leading-none ${
@@ -287,7 +327,7 @@ function MobileProductCardComponent({
               >
                 <Package size={10} className="shrink-0 text-amber-400" />
                 <span className="truncate">
-                  {primaryPresentation.name} ({primaryPresentation.units}u){primaryPresentation.extraCount > 0 ? ` +${primaryPresentation.extraCount}` : ''}:
+                  {primaryPresentation.name} ({formatStock(primaryPresentation.units, 3)}{stockUnitShort}){primaryPresentation.extraCount > 0 ? ` +${primaryPresentation.extraCount}` : ''}:
                 </span>
                 <span className="font-mono font-black text-emerald-400">
                   ${primaryPresentation.priceUSD.toFixed(2)}
@@ -328,7 +368,7 @@ function MobileProductCardComponent({
                 <Minus size={16} className="stroke-[2.8]" />
               </button>
               <span className="px-1.5 font-mono font-black text-xs tabular-nums min-w-[22px] text-center">
-                {committedInCart}
+                {committedLabel}
               </span>
               <button
                 type="button"
@@ -448,13 +488,34 @@ function MobileProductCardComponent({
                 ? (isLight ? 'text-amber-600' : 'text-amber-400')
                 : (isLight ? 'text-slate-500' : 'text-slate-400')
             }`}>
-              {isServiceItem ? 'Servicio' : (isExhausted ? '0 disp.' : `${availableStock.toFixed(0)} disp.`)}
+              {gridStockDispText}
             </span>
           </div>
         </div>
 
-        {(hasVariants || product.principio_activo || product.es_controlado) && (
+        {(hasVariants || product.principio_activo || product.es_controlado || product.location || product.brand || isFractional) && (
           <div className="flex flex-wrap gap-1 mt-1.5">
+            {isFractional && (
+              <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded-md border inline-flex items-center gap-0.5 ${
+                isLight ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-amber-950/60 text-amber-300 border-amber-800/60'
+              }`}>
+                <Ruler size={9} /> Por {stockUnitShort}
+              </span>
+            )}
+            {product.location && (
+              <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-md border inline-flex items-center gap-0.5 truncate max-w-full ${
+                isLight ? 'bg-slate-100 text-slate-700 border-slate-200' : 'bg-slate-800/80 text-slate-300 border-slate-700'
+              }`}>
+                <MapPin size={9} /> {product.location}
+              </span>
+            )}
+            {product.brand && (
+              <span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-md border truncate max-w-[90px] ${
+                isLight ? 'bg-slate-50 text-slate-600 border-slate-200' : 'bg-slate-900/70 text-slate-400 border-slate-800'
+              }`}>
+                {product.brand}
+              </span>
+            )}
             {hasVariants && (
               <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded-md border ${
                 isLight ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-indigo-950/60 text-indigo-300 border-indigo-800/60'
@@ -499,7 +560,7 @@ function MobileProductCardComponent({
             <span className="flex items-center gap-1 truncate">
               <Package size={11} className="shrink-0 text-amber-400" />
               <span className="truncate">
-                {primaryPresentation.name} ({primaryPresentation.units}u){primaryPresentation.extraCount > 0 ? ` +${primaryPresentation.extraCount}` : ''}
+                {primaryPresentation.name} ({formatStock(primaryPresentation.units, 3)}{stockUnitShort}){primaryPresentation.extraCount > 0 ? ` +${primaryPresentation.extraCount}` : ''}
               </span>
             </span>
             <span className="font-mono font-black text-emerald-400 shrink-0">
@@ -523,7 +584,7 @@ function MobileProductCardComponent({
             </button>
             <div className="flex flex-col items-center leading-none min-w-0">
               <span className="font-mono font-black text-xs tabular-nums">
-                {committedInCart} en ticket
+                {committedLabel} {stockUnitShort !== 'u' ? stockUnitShort : 'en ticket'}
               </span>
               <span className="text-[9.5px] font-extrabold font-mono opacity-85 tabular-nums truncate">
                 ${(priceUSD * committedInCart).toFixed(2)}
@@ -595,6 +656,12 @@ export const MobileProductCard = memo(MobileProductCardComponent, (prev, next) =
     prev.product.category === next.product.category &&
     prev.product.categoria === next.product.categoria &&
     prev.product.trackStock === next.product.trackStock &&
+    prev.product.stockUnit === next.product.stockUnit &&
+    prev.product.isFractional === next.product.isFractional &&
+    prev.product.isSoldByWeight === next.product.isSoldByWeight &&
+    prev.product.location === next.product.location &&
+    prev.product.brand === next.product.brand &&
+    prev.product.sku === next.product.sku &&
     prev.posMode === next.posMode &&
     prev.businessMode === next.businessMode
   );

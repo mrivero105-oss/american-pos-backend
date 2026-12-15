@@ -52,6 +52,8 @@ const INVOICE_EXTRACTION_SCHEMA = {
                 properties: {
                     externalName: { type: 'string' },
                     barcode: { type: 'string' },
+                    supplierCode: { type: 'string' },
+                    unit: { type: 'string' },
                     purchasedQuantity: { type: 'number' },
                     price: { type: 'number' },
                     unitPricePrinted: { type: 'number' },
@@ -193,17 +195,25 @@ function parseAndNormalizeExtraction(parsed, options = {}) {
             const purchasedQuantity = documentType === 'CATALOG' ? 0 : Math.max(0, rawPurchasedQty);
             let suggestedQty = Math.max(1, parseInt(item.suggestedQuantity || item.unitsPerBulk || 1, 10) || 1);
 
+            const looksLikeDimension = /\b\d+(?:\.\d+|\/\d+)?\s*[xX]\s*\d+(?:\.\d+|\/\d+)?\s*(?:"|pulg|plg|mm|cm|m|ft|pie)\b/i.test(nameStr);
             const explicitPackMatch =
-                nameStr.match(/\b\d{1,2}\s*[xX]\s*(\d{2,4})\b/) ||
+                (!looksLikeDimension && nameStr.match(/\b1\s*[xX]\s*(\d{2,4})\b/)) ||
                 nameStr.match(/\b(\d{2,4})\s*UNI(?:D|DADES)?\b/i) ||
-                nameStr.match(/\b(?:DISPLAY|DISP|TIRA)\s*(?:DE\s*|X\s*)?(\d{1,4})\b/i);
+                nameStr.match(/\b(?:CAJA|CJA|BULTO|BULT|PAQ|PAQUETE|DISPLAY|DISP|TIRA)\s*(?:DE\s*|X\s*)?(\d{1,4})\b/i) ||
+                nameStr.match(/\b(?:ROLLO|RLO)\s*(?:DE\s*|X\s*)?(\d{2,4})\s*(?:M|MT|MTS|METROS?)?\b/i);
             if (explicitPackMatch && explicitPackMatch[1]) {
                 const packUnits = parseInt(explicitPackMatch[1], 10);
                 if (packUnits > 1 && packUnits <= 2000) {
                     suggestedQty = packUnits;
                 }
+            } else if (/\bMILLAR\b/i.test(nameStr) && suggestedQty === 1) {
+                suggestedQty = 1000;
+            } else if (/\bCIENTO\b/i.test(nameStr) && suggestedQty === 1) {
+                suggestedQty = 100;
+            } else if (/\bDOCENA\b/i.test(nameStr) && suggestedQty === 1) {
+                suggestedQty = 12;
             } else if (documentType === 'INVOICE') {
-                const hasExplicitBulkWord = /\b(?:BULTO|BULT|CAJA|CJ|FARDO|FDO|DISPLAY|DISP|TIRA)\b/i.test(nameStr) || /\b\d+\s*[xX]\s*\d+\b/.test(nameStr);
+                const hasExplicitBulkWord = /\b(?:BULTO|BULT|CAJA|CJA|CJ|FARDO|FDO|DISPLAY|DISP|TIRA|ROLLO|RLO|SACO|SCO|PAQ|PAQUETE|DOCENA|CIENTO|MILLAR)\b/i.test(nameStr) || (!looksLikeDimension && /\b\d+\s*[xX]\s*\d+\b/.test(nameStr));
                 const parenMatches = [...nameStr.matchAll(/\(\s*(\d{1,4})\s*\)/g)];
                 const parenNumbers = parenMatches.map((m) => parseInt(m[1], 10)).filter((n) => n > 1);
                 if (!hasExplicitBulkWord && (parenNumbers.includes(suggestedQty) || purchasedQuantity > 1)) {
@@ -213,12 +223,18 @@ function parseAndNormalizeExtraction(parsed, options = {}) {
 
             const rawBarcode = item.barcode ? String(item.barcode).replace(/\s+/g, '').trim() : null;
             const validBarcode = (rawBarcode && /^\d{8,14}$/.test(rawBarcode)) ? rawBarcode : null;
+            const rawSupplierCode = item.supplierCode || item.sku || (!validBarcode && rawBarcode && /^[A-Za-z0-9._-]{3,32}$/.test(rawBarcode) ? rawBarcode : null);
+            const validSupplierCode = rawSupplierCode ? String(rawSupplierCode).trim().slice(0, 64) : null;
+            const unitStr = item.unit ? String(item.unit).trim().toUpperCase().slice(0, 20) : null;
 
             const taxRate = isExempt ? 0 : (Number(item.taxRate) > 0 && Number(item.taxRate) <= 30 ? Number(item.taxRate) : defaultTaxRate);
 
             return {
                 externalName: nameStr.substring(0, 120),
                 barcode: validBarcode,
+                supplierCode: validSupplierCode,
+                sku: validSupplierCode,
+                unit: unitStr,
                 purchasedQuantity,
                 price: Math.max(0, rawPrice),
                 unitPricePrinted: unitPricePrinted !== null && unitPricePrinted > 0 ? unitPricePrinted : null,
