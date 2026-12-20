@@ -10,6 +10,7 @@ export default function MobilePreSaleSentModal({
   onClose,
   T,
   businessInfo = {},
+  printPreSaleBluetoothReceipt = null,
   showToast,
   triggerHaptic = () => {}
 }) {
@@ -39,8 +40,15 @@ export default function MobilePreSaleSentModal({
         subtotal: Number(preSaleSentModal.totalUSD || 0),
         total: Number(preSaleSentModal.totalUSD || 0)
       };
-      if (typeof mobilePrinterService.printReceipt === 'function') {
-        await mobilePrinterService.printReceipt(ticketPayload, businessInfo);
+      if (typeof printPreSaleBluetoothReceipt === 'function') {
+        await printPreSaleBluetoothReceipt(preSaleSentModal);
+      } else if (typeof mobilePrinterService.printSaleMobile === 'function') {
+        await mobilePrinterService.printSaleMobile({
+          sale: ticketPayload,
+          businessSettings: businessInfo,
+          exchangeRate: Number(preSaleSentModal.exchangeRate || 1),
+          currencyMode: businessInfo?.currencyMode || 'BOTH'
+        });
         if (showToast) showToast(`🖨️ Preventa ${preSaleSentModal.code} enviada a impresora Bluetooth`);
       } else {
         if (showToast) showToast('ℹ️ Conecta tu impresora Bluetooth en Ajustes > Impresora');

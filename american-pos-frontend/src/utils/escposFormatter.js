@@ -399,23 +399,23 @@ export function formatSaleToEscPos(sale, business = {}, exchangeRate = 1, curren
         }
         
         if (sale.igtfAmount > 0) {
-            ticket += formatLine('IGTF (3%):', formatMoneyLocal(sale.igtfAmount), cols) + '\n';
+            ticket += formatLine('IGTF (3%):', formatMoneyLocal(sale.igtfAmount), cols, fmtOpt) + '\n';
         }
 
         if (sale.discountAmount > 0 || sale.discount > 0) {
-            ticket += formatLine('DESCUENTO:', `-${formatMoneyLocal(sale.discountAmount || sale.discount)}`, cols) + '\n';
+            ticket += formatLine('DESCUENTO:', `-${formatMoneyLocal(sale.discountAmount || sale.discount)}`, cols, fmtOpt) + '\n';
         }
         
         // Grand Total (Bold)
         ticket += ESC_BOLD_ON;
         const finalTotalText = 'TOTAL:';
         const finalTotalVal = formatMoneyLocal(sale.total, isUsdOnly ? 'USD' : (currencyMode === 'BOTH' ? 'VES' : null));
-        ticket += formatLine(finalTotalText, finalTotalVal, cols) + '\n';
+        ticket += formatLine(finalTotalText, finalTotalVal, cols, fmtOpt) + '\n';
         ticket += ESC_BOLD_OFF;
         
         // Multi-currency Reference (if Venezuela dual pricing is active and not only Bs)
         if (!isUsdOnly && currencyMode === 'BOTH' && !isOnlyBs) {
-            ticket += formatLine('REF. USD ($):', formatMoneyLocal(sale.total, 'USD'), cols) + '\n';
+            ticket += formatLine('REF. USD ($):', formatMoneyLocal(sale.total, 'USD'), cols, fmtOpt) + '\n';
         }
         
         ticket += '-'.repeat(cols) + '\n';
@@ -519,7 +519,7 @@ export function formatSaleToEscPos(sale, business = {}, exchangeRate = 1, curren
         })();
         
         if (!isQuotationDoc) {
-            ticket += formatLine('PAGO:', paymentMethodsDetails, cols) + '\n';
+            ticket += formatLine('PAGO:', paymentMethodsDetails, cols, fmtOpt) + '\n';
 
             if (normalizedMethods.length > 0) {
                 normalizedMethods.forEach((m, idx) => {
@@ -527,20 +527,27 @@ export function formatSaleToEscPos(sale, business = {}, exchangeRate = 1, curren
                     if (refVal) {
                         const label = normalizedMethods.length > 1
                             ? `REF. ${resolveMethodName(m.method, m.currency)}:`
-                            : 'REF. OPERACION:';
-                        ticket += formatLine(label, `#${cleanAscii(refVal)}`, cols) + '\n';
+                            : 'REF. OPERACIÓN:';
+                        ticket += formatLine(label, `#${cleanText(refVal)}`, cols, fmtOpt) + '\n';
                     }
                 });
             } else if (fallbackRef) {
-                ticket += formatLine('REF. OPERACION:', `#${cleanAscii(fallbackRef)}`, cols) + '\n';
+                ticket += formatLine('REF. OPERACIÓN:', `#${cleanText(fallbackRef)}`, cols, fmtOpt) + '\n';
             }
 
             if (sale.change > 0 || sale.changeUsd > 0 || sale.changeBs > 0) {
                 const chVal = (!isUsdOnly && sale.changeBs > 0) ? formatBs(sale.changeBs) : formatUSD(sale.changeUsd || sale.change || sale.changeBs);
-                ticket += formatLine('CAMBIO/VUELTO:', chVal, cols) + '\n';
+                ticket += formatLine('CAMBIO/VUELTO:', chVal, cols, fmtOpt) + '\n';
             }
         } else if (sale.validUntil || sale.expiresAt) {
-            ticket += formatLine('VALIDEZ:', new Date(sale.validUntil || sale.expiresAt).toLocaleDateString(), cols) + '\n';
+            ticket += formatLine('VALIDEZ:', new Date(sale.validUntil || sale.expiresAt).toLocaleDateString(), cols, fmtOpt) + '\n';
+        }
+        if (sale.notes && String(sale.notes).trim()) {
+            ticket += formatParagraph(`OBS: ${String(sale.notes).trim()}`, cols, 'left', fmtOpt) + '\n';
+        }
+        if (String(sale.documentType || '').toLowerCase() === 'nota_entrega') {
+            ticket += '\n' + cleanText('Recibido conforme: _________________') + '\n';
+            ticket += cleanText('C.I. / Firma:      _________________') + '\n';
         }
         ticket += '-'.repeat(cols) + '\n';
         

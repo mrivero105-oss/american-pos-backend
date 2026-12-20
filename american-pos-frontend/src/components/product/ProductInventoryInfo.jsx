@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { BarChart3, Weight, Scan, Calendar, Ruler, ChevronDown, ChevronUp } from 'lucide-react';
-import { getStockUnitsForBusinessMode, isScaleWeighedProduct, isHardwareBusinessMode } from '../../utils/format';
+import { getStockUnitsForBusinessMode, isScaleWeighedProduct, isHardwareBusinessMode, isFractionalProduct } from '../../utils/format';
 
 export default function ProductInventoryInfo({
     formData,
@@ -169,7 +169,19 @@ export default function ProductInventoryInfo({
                         <select id="field-productinventoryinfo-2"
                             name="stockUnit"
                             value={formData.stockUnit || 'und'}
-                            onChange={handleChange}
+                            onChange={(e) => {
+                                const nextUnit = e.target.value;
+                                if (typeof setFormData === 'function') {
+                                    const nextFractional = isFractionalProduct({ stockUnit: nextUnit, isSoldByWeight: formData.isSoldByWeight });
+                                    setFormData((prev) => ({
+                                        ...prev,
+                                        stockUnit: nextUnit,
+                                        isFractional: nextFractional
+                                    }));
+                                } else {
+                                    handleChange(e);
+                                }
+                            }}
                             className="w-full h-10 px-3 bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-750 rounded-lg text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 transition-all cursor-pointer"
                             disabled={loading}
                         >

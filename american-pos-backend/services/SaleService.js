@@ -160,7 +160,7 @@ class SaleService {
 
         if (requestedShiftId && !requestedShiftId.startsWith('shift_off_')) {
             openShift = await CashShift.findOne({
-                where: { id: requestedShiftId, ...shiftCompanyFilter }
+                where: { id: requestedShiftId, status: 'open', ...shiftCompanyFilter }
             });
         }
 
@@ -356,7 +356,7 @@ class SaleService {
                         where: { priceListId: activePriceList.id, productId: { [Op.in]: itemIds }, companyId },
                         order: [['minQuantity', 'DESC']],
                         raw: true
-                    }).catch(() => []);
+                    });
                     for (const row of (ppRows || [])) {
                         const k = String(row.productId);
                         if (!priceListEntriesByProduct.has(k)) priceListEntriesByProduct.set(k, []);
@@ -475,19 +475,31 @@ class SaleService {
                         : precision.multiply(Number(dbProd.price) || 0, Number(dbProd.unitsPerMidBulk) || 1);
                 } else {
                     officialPrice = Number(dbProd.price) || 0;
-                    // Aplicar tarifa oficial de Lista de Precios del cliente (ej. Contratista / Mayorista)
-                    if (activePriceList) {
-                        const entries = priceListEntriesByProduct.get(String(dbProd.id)) || [];
-                        const matchingEntry = entries.find((e) => itemQty >= (Number(e.minQuantity) || 1));
-                        if (matchingEntry && Number(matchingEntry.fixedPrice) > 0) {
-                            officialPrice = precision.round(Number(matchingEntry.fixedPrice), 6);
-                        } else if (matchingEntry && Number(matchingEntry.customPercentage) !== 0 && !Number.isNaN(Number(matchingEntry.customPercentage))) {
-                            const pct = Number(matchingEntry.customPercentage);
-                            officialPrice = precision.round(precision.multiply(officialPrice, 1 + (pct / 100)), 4);
-                        } else if (Number(activePriceList.defaultPercentage) !== 0 && !Number.isNaN(Number(activePriceList.defaultPercentage))) {
-                            const pct = Number(activePriceList.defaultPercentage);
-                            officialPrice = precision.round(precision.multiply(officialPrice, 1 + (pct / 100)), 4);
-                        }
+                }
+
+                // Aplicar tarifa oficial de Lista de Precios del cliente (ej. Contratista / Mayorista)
+                if (activePriceList) {
+                    const isBaseUnitItem = !dynamicPres && !isWeightedWholesale && !isBulkItem && !isMidBulkItem;
+                    const entries = priceListEntriesByProduct.get(String(dbProd.id)) || [];
+                    const matchingEntry = isBaseUnitItem
+                        ? entries.find((e) => itemQty >= (Number(e.minQuantity) || 1))
+                        : null;
+                    const fixedEntryPrice = matchingEntry
+                        ? (matchingEntry.price !== undefined && matchingEntry.price !== null
+                            ? Number(matchingEntry.price)
+                            : Number(matchingEntry.fixedPrice))
+                        : NaN;
+                    const rawListPct = activePriceList.percentageAdjustment !== undefined && activePriceList.percentageAdjustment !== null
+                        ? Number(activePriceList.percentageAdjustment)
+                        : Number(activePriceList.defaultPercentage);
+
+                    if (isBaseUnitItem && Number.isFinite(fixedEntryPrice) && fixedEntryPrice >= 0) {
+                        officialPrice = precision.round(fixedEntryPrice, 4);
+                    } else if (matchingEntry && Number.isFinite(Number(matchingEntry.customPercentage)) && Number(matchingEntry.customPercentage) !== 0) {
+                        const pct = Number(matchingEntry.customPercentage);
+                        officialPrice = Math.max(0, precision.round(precision.multiply(officialPrice, 1 + (pct / 100)), 4));
+                    } else if (Number.isFinite(rawListPct) && rawListPct !== 0) {
+                        officialPrice = Math.max(0, precision.round(precision.multiply(officialPrice, 1 + (rawListPct / 100)), 4));
                     }
                 }
             } else {
@@ -1799,9 +1811,12 @@ class SaleService {
                 const SupabaseSyncService = require('./SupabaseSyncService');
                 const outboxPayload = {
                     id: String(saleRecord.id),
+                    company_id: String(companyId || '2'),
                     sucursal_id: String(userBranchId || 'principal'),
                     numero_factura: String(saleData.documentNumber || saleData.invoiceNumber || saleRecord.id),
                     cliente_nombre: String(saleData.customerName || 'Consumidor Final'),
+                    cajero_nombre: String(reqUser.name || reqUser.username || saleData.cashierName || ''),
+                    estado: String(saleRecord.status || 'completed'),
                     subtotal: Number(serverCalculatedSubtotal || saleRecord.subtotal || 0),
                     impuesto: Number(saleRecord.tax || saleData.tax || 0),
                     total: Number(serverCalculatedTotal || saleTotal || 0),

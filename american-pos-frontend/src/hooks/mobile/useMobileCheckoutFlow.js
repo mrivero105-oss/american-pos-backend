@@ -12,6 +12,7 @@ import { getSynchronizedIsoNow, getActiveServerFingerprint } from '../../utils/m
 import { normalizeMobileCartItems } from '../../store/useMobilePosStore';
 import VortexMathEngine from '../../utils/VortexMathEngine';
 import { canonicalizePaymentMethodCode } from '../../domain/paymentAccounting';
+import { resolvePriceListUnitPrice } from '../../utils/format';
 import cloudAuthAndDataService from '../../services/cloudAuthAndDataService';
 
 const round2 = (v) => VortexMathEngine.round(v, 2);
@@ -81,6 +82,9 @@ export function useMobileCheckoutFlow({
   getCleanProductId,
   getProductUnitsMultiplier,
   customers,
+  priceLists = [],
+  activeQuotationId = null,
+  setActiveQuotationId = null,
   selectedCustomer = null,
   setSelectedCustomer,
   setSelectedTable,
@@ -176,7 +180,40 @@ export function useMobileCheckoutFlow({
     return candidates[0].method;
   }, [checkoutMode, splitPayments, convertEuroToUsd, convertBinanceUsdtToUsd, effectiveRate, isDollarCountry]);
 
-  const safeCart = useMemo(() => normalizeMobileCartItems(cart), [cart]);
+  const activePriceList = useMemo(() => {
+    const plId = selectedCustomer?.priceListId ? String(selectedCustomer.priceListId) : null;
+    if (!plId || !Array.isArray(priceLists) || priceLists.length === 0) return null;
+    return priceLists.find((pl) => String(pl.id) === plId && pl.isActive !== false) || null;
+  }, [selectedCustomer?.priceListId, priceLists]);
+
+  const safeCart = useMemo(() => {
+    const baseItems = normalizeMobileCartItems(cart);
+    if (!activePriceList) return baseItems;
+    return baseItems.map((item) => {
+      const prod = item?.product;
+      if (!prod || prod.isCustom || prod.isService || prod._fromQuotation) return item;
+      const basePrice = Number(prod._baseUnitPrice ?? prod.price ?? prod.precio ?? 0);
+      if (basePrice <= 0) return item;
+      const isBaseUnitItem = !prod.isBulk && !prod.isMidBulk && !prod.presentationId;
+      const nextPrice = resolvePriceListUnitPrice({
+        basePrice,
+        activePriceList,
+        productId: prod.productId || prod.id,
+        quantity: item.quantity,
+        isBaseUnitItem
+      });
+      if (Math.abs(nextPrice - Number(prod.price || prod.precio || 0)) <= 0.0001) return item;
+      return {
+        ...item,
+        product: {
+          ...prod,
+          _baseUnitPrice: basePrice,
+          price: nextPrice,
+          precio: nextPrice
+        }
+      };
+    });
+  }, [cart, activePriceList]);
 
   const promoResult = useMemo(() => {
     const flattenedItems = safeCart.map(item => ({
@@ -475,7 +512,7 @@ export function useMobileCheckoutFlow({
       `*TOTAL USD: $${totalUSD.toFixed(2)}*`,
       ...bsLines,
       `--------------------------------`,
-      `*Validez de la oferta: 3 días continuos*`,
+      `*Validez de la oferta: 7 días continuos*`,
       `¡Gracias por su consulta!`
     ];
     const encoded = encodeURIComponent(lines.join('\n'));
@@ -1027,7 +1064,14 @@ export function useMobileCheckoutFlow({
       customerDoc: customerDoc || (isDollarCountry ? '0000000000' : 'V-00000000'),
       registerId: activeRegisterId,
       terminalId: getTerminalId(),
-      notes: cleanRef ? `Ref: ${cleanRef}` : (effectiveDocType === 'nota_entrega' ? 'Nota de Entrega' : 'Venta Terminal Móvil')
+      notes: (() => {
+        const cleanNotes = orderNotes ? String(orderNotes).trim() : '';
+        const refPart = cleanRef ? `Ref: ${cleanRef}` : '';
+        if (cleanNotes && refPart) return `${cleanNotes} | ${refPart}`;
+        if (cleanNotes) return cleanNotes;
+        if (refPart) return refPart;
+        return effectiveDocType === 'nota_entrega' ? 'Nota de Entrega' : 'Venta Terminal Móvil';
+      })()
     };
 
     const buildInventoryDeductionMap = () => {
@@ -1146,6 +1190,15 @@ export function useMobileCheckoutFlow({
       await deductLocalInventory();
 
       setSalesHistory(prev => [completedSaleRecord, ...prev]);
+
+      // Si esta venta proviene de una cotización cargada al POS, marcarla como convertida en servidor y BD local
+      if (activeQuotationId && !String(activeQuotationId).startsWith('COT-OFF-')) {
+        api.post(`/quotations/${activeQuotationId}/convert`, { convertedSaleId: completedSaleRecord.id }, { timeout: 4000 }).catch(() => {});
+        primaryDb.getById('quotations', activeQuotationId).then((q) => {
+          if (q) primaryDb.put('quotations', { ...q, status: 'converted', convertedSaleId: completedSaleRecord.id }).catch(() => {});
+        }).catch(() => {});
+        setActiveQuotationId?.(null);
+      }
 
       if (autoPrint) {
         mobilePrinterService.enqueueSalePrint({
@@ -1293,7 +1346,7 @@ export function useMobileCheckoutFlow({
     totalPaidInUSD, splitPayments, paymentReference, setIsProcessingSale,
     paidBS, paidUSD, splitChangeUSD, splitChangeBS, changeUSD, changeBS, effectiveRate,
     effectiveBinanceRate, effectiveEuroRate, convertBinanceUsdtToUsd, convertEuroToUsd, totalDueBS,
-    selectedCustomer?.id, selectedCustomer?.priceListId, customers, customerName, customerDoc, enrichedCart,
+    selectedCustomer?.id, selectedCustomer?.priceListId, customers, customerName, customerDoc, orderNotes, activeQuotationId, setActiveQuotationId, enrichedCart,
     rawSubtotalUSD, subtotalUSD, cartDiscountAmountUSD, cartDiscountPercent,
     totalPromoSavings, promoResult.appliedPromotions, discountSupervisorApprovalId,
     taxUSD, isIgtfEnabled, igtfRatePct, totalUSD, currentIgtfUSD, isDollarCountry, baseImponibleUSD, setProducts,
@@ -1323,15 +1376,28 @@ export function useMobileCheckoutFlow({
         ]
       : [];
 
+    const isQuoteDoc = String(sale.documentType || '').toLowerCase() === 'cotizacion' || String(sale.documentType || '').toLowerCase() === 'presupuesto';
+    const isDeliveryDoc = String(sale.documentType || '').toLowerCase() === 'nota_entrega';
+    const docHeaderTitle = isQuoteDoc
+      ? '📋 *PRESUPUESTO / COTIZACIÓN*'
+      : isDeliveryDoc
+        ? '📦 *NOTA DE ENTREGA COMERCIAL*'
+        : '🧾 *COMPROBANTE DIGITAL DE COMPRA*';
+    const validUntilLine = isQuoteDoc && (sale.validUntil || sale.expiresAt)
+      ? [`Validez hasta: *${new Date(sale.validUntil || sale.expiresAt).toLocaleDateString('es-VE')}*`]
+      : [];
+
     const lines = [
-      `🧾 *COMPROBANTE DIGITAL DE COMPRA*`,
+      docHeaderTitle,
       `🏢 *${company.toUpperCase()}*`,
       ...(rif ? [`🔖 ${regionCfg.taxIdLabel || 'RIF'}: ${rif}`] : []),
       ...(address ? [`📍 ${address}`] : []),
       `--------------------------------`,
-      `N° Documento: *${sale.invoiceNumber || sale.code || 'TICKET'}*`,
+      `N° Documento: *${sale.quotationNumber || sale.invoiceNumber || sale.code || 'TICKET'}*`,
       `Fecha: ${formattedSaleDate}`,
+      ...validUntilLine,
       `Cliente: *${sale.customerName || 'Consumidor Final'}* ${sale.customerDoc ? `(${sale.customerDoc})` : ''}`,
+      ...(sale.projectName ? [`Obra / Ref: *${sale.projectName}*`] : []),
       `Atendido por: ${user?.name || user?.username || 'Cajero'}`,
       `--------------------------------`,
       `🛒 *DETALLE DE PRODUCTOS:*`,
@@ -1346,16 +1412,18 @@ export function useMobileCheckoutFlow({
       ...(sale.promoDiscount > 0 ? [`Promociones: -$${Number(sale.promoDiscount).toFixed(2)}`] : []),
       ...(sale.discount > 0 ? [`Descuento: -$${Number(sale.discount).toFixed(2)}`] : []),
       ...(sale.igtf > 0 || sale.igtfUSD > 0 ? [`IGTF: +$${Number(sale.igtf || sale.igtfUSD).toFixed(2)}`] : []),
-      `*TOTAL USD: $${Number(sale.totalUSD || sale.total || 0).toFixed(2)}*`,
+      `*${isQuoteDoc ? 'TOTAL COTIZADO USD' : 'TOTAL USD'}: $${Number(sale.totalUSD || sale.total || 0).toFixed(2)}*`,
       ...bsLines,
-      `Forma de Pago: *${sale.method || sale.paymentMethod || 'Efectivo'}*`,
-      ...(sale.paymentReference || (Array.isArray(sale.paymentMethods) && sale.paymentMethods[0]?.reference)
+      ...(!isQuoteDoc ? [`Forma de Pago: *${sale.method || sale.paymentMethod || 'Efectivo'}*`] : []),
+      ...(!isQuoteDoc && (sale.paymentReference || (Array.isArray(sale.paymentMethods) && sale.paymentMethods[0]?.reference))
         ? [`Ref. Operación: *#${sale.paymentReference || sale.paymentMethods[0]?.reference}*`]
         : []),
-      ...(sale.changeUSD > 0 ? [`Cambio Devuelto: $${Number(sale.changeUSD).toFixed(2)}${!isDollarCountry ? ` (Bs. ${Number(sale.changeBS || 0).toFixed(2)})` : ''}`] : []),
+      ...(!isQuoteDoc && sale.changeUSD > 0 ? [`Cambio Devuelto: $${Number(sale.changeUSD).toFixed(2)}${!isDollarCountry ? ` (Bs. ${Number(sale.changeBS || 0).toFixed(2)})` : ''}`] : []),
+      ...(sale.notes ? [`Notas: ${sale.notes}`] : []),
       `--------------------------------`,
-      `🌱 *Recibo Ecológico - Cuidemos el planeta*`,
-      `¡Gracias por su compra!`
+      ...(isQuoteDoc
+        ? ['📌 *Presupuesto sin validez fiscal — No reserva inventario*', '¡Quedamos atentos a su confirmación!']
+        : ['🌱 *Recibo Ecológico - Cuidemos el planeta*', '¡Gracias por su compra!'])
     ];
 
     return lines.join('\n');

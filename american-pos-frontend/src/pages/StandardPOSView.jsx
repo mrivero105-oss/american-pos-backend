@@ -33,7 +33,7 @@ import DraftRecoveryBanner from '../components/DraftRecoveryBanner';
 
 import { usePOSData, getProductStock } from '../hooks/usePOSData';
 import { usePOSHandlers } from '../hooks/usePOSHandlers';
-import { isFractionalProduct } from '../utils/format';
+import { isFractionalProduct, resolvePriceListUnitPrice } from '../utils/format';
 import { useFuzzySearch } from '../hooks/useFuzzySearch';
 import useScanner from '../hooks/useScanner';
 import { playScanSound, playErrorSound, playNotificationSound } from '../utils/sounds';
@@ -217,18 +217,31 @@ export default function POS() {
         if (lastAppliedPriceListRef.current === targetPlId) return;
         lastAppliedPriceListRef.current = targetPlId;
 
-        const pct = Number(activePriceList?.defaultPercentage || 0);
+        const rawPct = activePriceList?.percentageAdjustment !== undefined && activePriceList?.percentageAdjustment !== null
+            ? Number(activePriceList.percentageAdjustment)
+            : Number(activePriceList?.defaultPercentage || 0);
+        const pct = Number.isFinite(rawPct) ? rawPct : 0;
         setCart(prev => {
             if (!Array.isArray(prev) || prev.length === 0) return prev;
             let changed = false;
             const next = prev.map(item => {
-                if (!item || item.isCustom || item.isService || item.isBulk || item.isMidBulk || item.presentationId) {
+                if (!item || item.isCustom || item.isService) {
+                    return item;
+                }
+                if (item._fromQuotation && !item._baseUnitPrice && item._appliedPriceListId === targetPlId) {
                     return item;
                 }
                 const basePrice = Number(item._baseUnitPrice ?? item.price) || 0;
                 if (basePrice <= 0) return item;
-                const newPrice = targetPlId && pct !== 0
-                    ? Math.max(0.01, Math.round(basePrice * (1 + pct / 100) * 10000) / 10000)
+                const isBaseUnitItem = !item.isBulk && !item.isMidBulk && !item.presentationId;
+                const newPrice = targetPlId
+                    ? resolvePriceListUnitPrice({
+                        basePrice,
+                        activePriceList,
+                        productId: item.productId || item.id,
+                        quantity: item.quantity,
+                        isBaseUnitItem
+                    })
                     : basePrice;
                 if (Math.abs(newPrice - Number(item.price)) > 0.0001 || item._appliedPriceListId !== targetPlId) {
                     changed = true;
@@ -409,6 +422,7 @@ export default function POS() {
         setCart: setLocalCart,
         localCart,
         allProducts,
+        activePriceList,
         stationConfig: {
             hasStationRestriction,
             isProductAllowedInStation,
@@ -1278,7 +1292,7 @@ export default function POS() {
         renderFormatMoney
     } = useCartCalculation(
         localCart, discountActive, exchangeRate, currencyMode,
-        taxSettings.ivaRate, taxSettings.igtfRate, taxSettings.igtfEnabled
+        taxSettings.ivaRate, taxSettings.igtfRate, taxSettings.igtfEnabled, taxSettings.ivaEnabled
     );
 
     const unifiedProductsForKeyboard = filteredProducts;
@@ -1289,7 +1303,7 @@ export default function POS() {
         searchInputRef,
         isCheckoutOpen,
         isReceiptOpen,
-        isActionModalOpen: actionDialog.isOpen,
+        isActionModalOpen: actionDialog.isOpen || showNewCustomerModal || isHeldModalOpen || isPinModalOpen || isProductModalOpen,
         isShiftOpen,
         promptOpenCashShift,
         cartLength: localCart.length,
@@ -1435,8 +1449,10 @@ export default function POS() {
         exemptBase,
         ivaAmount,
         ivaRate: taxSettings.ivaRate,
+        ivaEnabled: taxSettings.ivaEnabled !== false,
         igtfAmount,
         igtfRate: taxSettings.igtfRate,
+        igtfEnabled: Boolean(taxSettings.igtfEnabled),
         discountActive,
         discountAmount,
         totalPromoSavings: calcPromoSavings || totalPromoSavings || 0,

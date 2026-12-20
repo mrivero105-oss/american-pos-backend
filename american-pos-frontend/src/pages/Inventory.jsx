@@ -41,7 +41,7 @@ import WasteManagementModal from '../components/WasteManagementModal';
 import VirtualProductList, { VirtualProductTableBody } from '../components/common/VirtualProductList';
 import { useFuzzySearch } from '../hooks/useFuzzySearch';
 import { getImageUrl } from '../utils/imageUtils';
-import { formatMoney, fetchGlobalSettings, formatStock, isSingleCurrencyMode, isVesOnlyMode } from '../utils/format';
+import { formatMoney, fetchGlobalSettings, formatStock, isSingleCurrencyMode, isVesOnlyMode, isFractionalProduct } from '../utils/format';
 import useScanner from '../hooks/useScanner';
 
 const INVENTORY_GRID_COLUMNS = { default: 2, sm: 3, md: 4, xl: 5 };
@@ -97,7 +97,24 @@ const ProductRow = memo(function ProductRow({ product, user, isSelected, onToggl
                             </span>
                         )}
                     </div>
-                    <span className="text-[8px] sm:text-[9px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">{product.barcode || product.id.slice(0, 8)}</span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[8px] sm:text-[9px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">{product.barcode || product.id.slice(0, 8)}</span>
+                        {product.sku && (
+                            <span className="px-1.5 py-0.5 bg-indigo-500/10 border border-indigo-500/20 text-indigo-600 dark:text-indigo-400 text-[8px] font-mono font-bold rounded">
+                                SKU: {product.sku}
+                            </span>
+                        )}
+                        {product.brand && (
+                            <span className="px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[8px] font-bold rounded">
+                                {product.brand}
+                            </span>
+                        )}
+                        {product.location && (
+                            <span className="px-1.5 py-0.5 bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 text-[8px] font-bold rounded">
+                                📍 {product.location}
+                            </span>
+                        )}
+                    </div>
                     {Number(product.unitsPerBulk) > 1 && (
                         <span className="text-[8px] font-black text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded flex items-center gap-1 w-fit mt-0.5" title={`Presentación: ${product.unitsPerBulk} ${product.isSoldByWeight || product.stockUnit === 'kg' ? 'kg' : 'unidades'}`}>
                             <Layers size={10} className="text-amber-600 dark:text-amber-400" />
@@ -145,7 +162,7 @@ const ProductRow = memo(function ProductRow({ product, user, isSelected, onToggl
                     <div className="flex items-center gap-1.5">
                         {Number(product.stockQuantity) <= (Number(product.minStock) || 0) && <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>}
                         <span className={`font-black text-[13px] sm:text-sm tabular-nums group-hover/stock:text-primary-500 transition-colors ${Number(product.stockQuantity) <= (Number(product.minStock) || 0) ? 'text-red-500 dark:text-red-400' : 'text-slate-900 dark:text-slate-200'}`}>
-                            {formatStock(product.stockQuantity, product.isSoldByWeight ? 3 : 0)}
+                            {formatStock(product.stockQuantity, isFractionalProduct(product) ? 3 : 0)}
                         </span>
                         <RefreshCw size={11} className="text-slate-400 opacity-0 group-hover/stock:opacity-100 transition-opacity" />
                     </div>

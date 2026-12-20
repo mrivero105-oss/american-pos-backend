@@ -265,9 +265,9 @@ class BatchTraceabilityService {
      */
     static async writeOffLot(lotId, { companyId = 'default', userId = null, responsibleName = 'Supervisor', reason = 'Caducidad vencida', notes = '', quantity = null } = {}) {
         return await sequelize.transaction(async (t) => {
+            // PG16 no permite FOR UPDATE sobre LEFT OUTER JOIN (0A000): bloquear primero ProductLot sin include
             const lot = await ProductLot.findOne({
                 where: { id: lotId, companyId },
-                include: [{ model: Product, as: 'Product' }],
                 transaction: t,
                 lock: t.LOCK.UPDATE
             });
@@ -284,7 +284,9 @@ class BatchTraceabilityService {
                 status: newLotQty <= 0 ? 'exhausted' : lot.status
             }, { transaction: t });
 
-            const product = lot.Product;
+            const product = lot.productId
+                ? await Product.findOne({ where: { id: lot.productId, companyId }, transaction: t, lock: t.LOCK.UPDATE })
+                : null;
             if (product) {
                 await product.decrement(['stockQuantity', 'stock'], { by: deductQty, transaction: t });
 
@@ -292,17 +294,17 @@ class BatchTraceabilityService {
                 if (BranchStock) {
                     const branchStocks = await BranchStock.findAll({
                         where: { productId: product.id, companyId },
-                        order: [['stockQuantity', 'DESC']],
+                        order: [['quantity', 'DESC']],
                         transaction: t,
                         lock: t.LOCK.UPDATE
                     });
                     let pendingBranchDeduct = deductQty;
                     for (const bs of branchStocks) {
                         if (pendingBranchDeduct <= 0) break;
-                        const avail = Math.max(0, Number(bs.stockQuantity) || 0);
+                        const avail = Math.max(0, Number(bs.quantity) || 0);
                         if (avail <= 0) continue;
                         const take = Math.min(avail, pendingBranchDeduct);
-                        await bs.update({ stockQuantity: Number((avail - take).toFixed(4)) }, { transaction: t });
+                        await bs.update({ quantity: Number((avail - take).toFixed(4)) }, { transaction: t });
                         pendingBranchDeduct -= take;
                     }
                 }

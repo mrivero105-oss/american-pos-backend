@@ -6,7 +6,8 @@ import precision from '../utils/precision';
  * Hook to handle cart financial calculations (subtotal, taxes, discounts, promotions).
  * Uses robust precision utility to avoid floating point drift.
  */
-export const useCartCalculation = (cart = [], discountActive = 0, exchangeRate = 1, currencyMode = 'USD', ivaRate = 16, igtfRate = 3, igtfEnabled = false) => {
+export const useCartCalculation = (cart = [], discountActive = 0, exchangeRate = 1, currencyMode = 'USD', ivaRate = 16, igtfRate = 3, igtfEnabled = false, ivaEnabled = true) => {
+    const effectiveIvaRate = ivaEnabled === false ? 0 : (Number(ivaRate) || 0);
     
     const { taxableSubtotal, exemptSubtotal, grossSubtotal, totalPromoSavings } = useMemo(() => {
         return (cart || []).reduce((acc, item) => {
@@ -61,12 +62,13 @@ export const useCartCalculation = (cart = [], discountActive = 0, exchangeRate =
     }, [exemptSubtotal, discountFactor]);
 
     const ivaAmount = useMemo(() => {
+        if (effectiveIvaRate <= 0 || taxableBase <= 0) return 0;
         // Calculate IVA from inclusive taxable base: Base - (Base / (1 + Rate))
-        const rate = precision.divide(ivaRate, 100);
+        const rate = precision.divide(effectiveIvaRate, 100);
         const divisor = precision.add([1, rate]);
         const netBase = precision.divide(taxableBase, divisor);
         return precision.subtract(taxableBase, netBase);
-    }, [taxableBase, ivaRate]);
+    }, [taxableBase, effectiveIvaRate]);
 
     const netTaxableBase = useMemo(() => {
         return precision.subtract(taxableBase, ivaAmount);

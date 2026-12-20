@@ -6,6 +6,13 @@
 
 function toWinAnsiAscii(text) {
   return String(text || '')
+    .replace(/×/g, 'x')
+    .replace(/[°º]/g, 'o')
+    .replace(/²/g, '2')
+    .replace(/³/g, '3')
+    .replace(/½/g, '1/2')
+    .replace(/¼/g, '1/4')
+    .replace(/¾/g, '3/4')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[¡]/g, '!')
@@ -292,8 +299,10 @@ export function generateFormalDocumentPdfBase64(doc, businessInfo = {}, exchange
   if (taxUSD > 0) {
     lines.push({ text: padRow('', `IVA / IMP.:    $${taxUSD.toFixed(2).padStart(10, ' ')}`, cols), bold: false, size: 9 });
   }
-  lines.push({ text: padRow(rate > 1 ? `Tasa Referencial: Bs. ${rate.toFixed(2)} / USD` : '', `TOTAL USD:     $${totalUSD.toFixed(2).padStart(10, ' ')}`, cols), bold: true, size: 10.5 });
-  if (totalBS > 0) {
+  const effCurrencyMode = String(businessInfo?.currencyMode || doc?.currencyMode || '').toUpperCase();
+  const isUsdOnlyDoc = effCurrencyMode === 'USD' || rate <= 1;
+  lines.push({ text: padRow(!isUsdOnlyDoc ? `Tasa Referencial: Bs. ${rate.toFixed(2)} / USD` : '', `TOTAL USD:     $${totalUSD.toFixed(2).padStart(10, ' ')}`, cols), bold: true, size: 10.5 });
+  if (!isUsdOnlyDoc && totalBS > 0) {
     const bsStr = `Bs. ${totalBS.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     lines.push({ text: padRow('', `TOTAL BS:   ${bsStr}`, cols), bold: true, size: 9.5 });
   }
@@ -379,19 +388,45 @@ export function generateFormalDocumentPdfBase64(doc, businessInfo = {}, exchange
   };
 }
 
-export function downloadFormalDocumentPdf(docOrOpts, businessInfo = {}, exchangeRate = 1) {
+export async function downloadFormalDocumentPdf(docOrOpts, businessInfo = {}, exchangeRate = 1) {
   let doc = docOrOpts;
   let biz = businessInfo;
   let rate = exchangeRate;
   let customFilename = null;
+  let currencyModeOverride = null;
   if (docOrOpts && typeof docOrOpts === 'object' && docOrOpts.documentData) {
     doc = docOrOpts.documentData;
     biz = docOrOpts.businessSettings || docOrOpts.businessInfo || businessInfo;
     rate = docOrOpts.exchangeRate ?? exchangeRate;
     customFilename = docOrOpts.filename || null;
+    currencyModeOverride = docOrOpts.currencyMode || null;
   }
-  const { dataUrl, filename: generatedFilename, base64 } = generateFormalDocumentPdfBase64(doc, biz, rate);
+  const mergedBiz = currencyModeOverride ? { ...biz, currencyMode: currencyModeOverride } : biz;
+  const { dataUrl, filename: generatedFilename, base64 } = generateFormalDocumentPdfBase64(doc, mergedBiz, rate);
   const finalFilename = customFilename || generatedFilename;
+
+  // En Android Nativo (Capacitor WebView), <a download="data:..."> falla silenciosamente; usar FileProvider nativo
+  const isNativeCap = typeof window !== 'undefined' && Boolean(window.Capacitor?.isNativePlatform?.());
+  const nativePlugin = isNativeCap ? window.Capacitor?.Plugins?.PosNativeHardware : null;
+  if (isNativeCap) {
+    if (nativePlugin && typeof nativePlugin.sharePdfToWhatsApp === 'function') {
+      try {
+        await nativePlugin.sharePdfToWhatsApp({
+          pdfBase64: base64,
+          filename: finalFilename,
+          phone: '',
+          text: '',
+          title: finalFilename.replace(/\.pdf$/i, '')
+        });
+        return { success: true, transport: 'native_pdf', dataUrl, filename: finalFilename, base64 };
+      } catch (nativeErr) {
+        console.warn('[mobilePdfReceipt] Error abriendo/compartiendo PDF nativo:', nativeErr?.message || nativeErr);
+        return { success: false, error: nativeErr?.message || 'Error nativo al exportar PDF' };
+      }
+    }
+    return { success: false, error: 'Plugin nativo de PDF no disponible en este dispositivo' };
+  }
+
   if (typeof document !== 'undefined') {
     const a = document.createElement('a');
     a.href = dataUrl;
@@ -400,7 +435,7 @@ export function downloadFormalDocumentPdf(docOrOpts, businessInfo = {}, exchange
     a.click();
     document.body.removeChild(a);
   }
-  return { dataUrl, filename: finalFilename, base64 };
+  return { success: true, transport: 'download_pdf', dataUrl, filename: finalFilename, base64 };
 }
 
 /**

@@ -512,6 +512,27 @@ class SyncManager {
   }
 
   /**
+   * Reconcilia una cotización creada offline (COT-OFF-*) con el registro real del servidor.
+   */
+  async reconcileOfflineQuotation(tempQuoteId, serverQuote) {
+    if (!serverQuote?.id || !tempQuoteId) return;
+    const oldId = String(tempQuoteId);
+    const realId = String(serverQuote.id);
+    try {
+      if (oldId !== realId) {
+        await primaryDb.delete('quotations', oldId).catch(() => {});
+      }
+      await primaryDb.put('quotations', {
+        ...serverQuote,
+        id: realId,
+        isOffline: false
+      }).catch(() => {});
+    } catch (_qErr) {
+      console.warn('[SyncManager] Error reconciliando cotización offline:', _qErr?.message || _qErr);
+    }
+  }
+
+  /**
    * Procesa un subconjunto ordenado de syncQueue respetando cortocircuito ante fallos de red/5xx.
    */
   async _processQueueItems(items) {
@@ -558,6 +579,11 @@ class SyncManager {
             const createdExp = res.data?.expense || res.data;
             if (createdExp?.id && tempIdRef) {
               await this.reconcileOfflineExpense(tempIdRef, createdExp);
+            }
+          } else if (method === 'post' && endpoint === '/quotations') {
+            const createdQuote = res.data?.quotation || res.data;
+            if (createdQuote?.id && tempIdRef) {
+              await this.reconcileOfflineQuotation(tempIdRef, createdQuote);
             }
           }
 

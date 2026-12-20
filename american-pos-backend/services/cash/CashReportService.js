@@ -185,6 +185,13 @@ module.exports = {
         }
 
         // 5. Construir HTML para Puppeteer
+        const escapeHtml = (val) => String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+
         const html = `
         <!DOCTYPE html>
         <html>
@@ -213,9 +220,9 @@ module.exports = {
         </head>
         <body>
             <div class="header">
-                <div class="status-badge">${statusText}</div>
+                <div class="status-badge">${escapeHtml(statusText)}</div>
                 <h1 style="margin-top: 20px; font-weight: 900; letter-spacing: -1px;">REPORTE DIARIO DE AUDITORÍA</h1>
-                <p style="font-weight: 700; color: #64748b;">${new Date(startOfDay).toLocaleDateString('es-ES', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</p>
+                <p style="font-weight: 700; color: #64748b;">${escapeHtml(new Date(startOfDay).toLocaleDateString('es-ES', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }))}</p>
             </div>
 
             <div class="section">
@@ -240,8 +247,8 @@ module.exports = {
                     <tbody>
                         ${Object.values(cashierMap).map(c => `
                             <tr>
-                                <td>${c.name}</td>
-                                <td>${c.shifts}</td>
+                                <td>${escapeHtml(c.name)}</td>
+                                <td>${Number(c.shifts) || 0}</td>
                                 <td>${Math.round((c.matches / c.shifts) * 100)}%</td>
                                 <td style="text-align: right;" class="${c.loss < 0 ? 'loss' : c.loss > 0 ? 'match' : ''}">
                                     ${c.loss > 0 ? '+' : ''}$${c.loss.toFixed(2)}
@@ -266,8 +273,8 @@ module.exports = {
                     <tbody>
                         ${declarations.map(d => `
                             <tr>
-                                <td>${new Date(d.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
-                                <td>#${d.shiftId.substring(0, 8)}</td>
+                                <td>${escapeHtml(new Date(d.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</td>
+                                <td>#${escapeHtml(String(d.shiftId || '').substring(0, 8))}</td>
                                 <td>${d.Shift?.status === 'forced_closed' ? '⚠️ FORZADO' : 'CERRADO'}</td>
                                 <td style="text-align: right;" class="${Number(d.differenceUSD) < 0 ? 'loss' : Number(d.differenceUSD) > 0 ? 'match' : ''}">
                                     $${Number(d.differenceUSD).toFixed(2)}
@@ -280,7 +287,7 @@ module.exports = {
 
             <div class="footer">
                 <p>Generado automáticamente por Isaac POS - Capa de Auditoría Antifraude</p>
-                <p>Hash de Integridad del Día: ${(declarations[declarations.length - 1].hash || 'IMMUTABLE-LEDGER-SEAL').substring(0, 32)}</p>
+                <p>Hash de Integridad del Día: ${escapeHtml(String(declarations[declarations.length - 1].hash || 'IMMUTABLE-LEDGER-SEAL').substring(0, 32))}</p>
             </div>
         </body>
         </html>
@@ -320,15 +327,27 @@ module.exports = {
         }
 
         const browser = await puppeteer.launch(launchOptions);
-        const page = await browser.newPage();
-        await page.setContent(html, { waitUntil: 'networkidle0' });
-        const pdfBuffer = await page.pdf({ 
-            format: 'A4',
-            printBackground: true,
-            margin: { top: '20px', bottom: '20px', left: '20px', right: '20px' }
-        });
-        await browser.close();
-
-        return Buffer.from(pdfBuffer);
+        try {
+            const page = await browser.newPage();
+            await page.setJavaScriptEnabled(false);
+            await page.setRequestInterception(true);
+            page.on('request', (req) => {
+                const reqUrl = String(req.url() || '');
+                if (reqUrl === 'about:blank' || reqUrl.startsWith('data:')) {
+                    req.continue();
+                } else {
+                    req.abort('blockedbyclient');
+                }
+            });
+            await page.setContent(html, { waitUntil: 'domcontentloaded' });
+            const pdfBuffer = await page.pdf({
+                format: 'A4',
+                printBackground: true,
+                margin: { top: '20px', bottom: '20px', left: '20px', right: '20px' }
+            });
+            return Buffer.from(pdfBuffer);
+        } finally {
+            await browser.close().catch(() => {});
+        }
     },
 };

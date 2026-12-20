@@ -372,16 +372,37 @@ class WhatsappBotService {
         }
     }
 
+    _buildSafeWorkerEnv() {
+        const ALLOWED_KEYS = new Set([
+            'PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'COMSPEC', 'ComSpec', 'WINDIR', 'windir',
+            'TEMP', 'TMP', 'TMPDIR', 'LOCALAPPDATA', 'APPDATA', 'USERPROFILE', 'HOME',
+            'HOMEDRIVE', 'HOMEPATH', 'PROGRAMFILES', 'ProgramFiles', 'PROGRAMFILES(X86)', 'ProgramFiles(x86)',
+            'COMMONPROGRAMFILES', 'CommonProgramFiles', 'OS', 'NUMBER_OF_PROCESSORS',
+            'NODE_ENV', 'USER_DATA_PATH', 'PUPPETEER_EXECUTABLE_PATH', 'PUPPETEER_CACHE_DIR',
+            'PUPPETEER_SKIP_DOWNLOAD', 'WHATSAPP_CHROME_PATH', 'CHROME_PATH',
+            'DISPLAY', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'TZ', 'LANG', 'LC_ALL'
+        ]);
+        const safeEnv = {};
+        for (const [k, v] of Object.entries(process.env || {})) {
+            if (v === undefined) continue;
+            if (ALLOWED_KEYS.has(k) || /^PUPPETEER_/i.test(k) || /^WHATSAPP_/i.test(k)) {
+                safeEnv[k] = v;
+            }
+        }
+        return safeEnv;
+    }
+
     async _spawnWorker(workerScriptPath) {
         this._activeWorkerScript = workerScriptPath;
         let worker = null;
+        const safeWorkerEnv = this._buildSafeWorkerEnv();
 
         if (process.versions && process.versions.electron) {
             try {
                 const { utilityProcess } = require('electron');
                 if (utilityProcess && typeof utilityProcess.fork === 'function') {
                     const rawUtility = utilityProcess.fork(workerScriptPath, [], {
-                        env: { ...process.env },
+                        env: safeWorkerEnv,
                         stdio: 'inherit',
                         serviceName: 'IsaacPOS-WhatsAppWorker'
                     });
@@ -431,7 +452,7 @@ class WhatsappBotService {
 
         if (!worker) {
             worker = fork(workerScriptPath, [], {
-                env: { ...process.env },
+                env: safeWorkerEnv,
                 execArgv: [],
                 stdio: ['ignore', 'inherit', 'inherit', 'ipc']
             });

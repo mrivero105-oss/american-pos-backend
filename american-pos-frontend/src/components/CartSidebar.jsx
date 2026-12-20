@@ -50,7 +50,10 @@ const CartItem = memo(forwardRef(({
     renderFormatMoney, 
     currencyMode, 
     onEditWeight, 
-    onTogglePresentation
+    onTogglePresentation,
+    ivaRate = 16,
+    ivaEnabled = true,
+    taxLabel = 'IVA'
 }, ref) => {
     const isService = Boolean(item.isService || String(item.category || '').trim().toLowerCase() === 'servicios');
     const isCashAdvance = Boolean(item.isCashAdvance || (isService && /\bavance\b/i.test(String(item.originalName || item.name || ''))));
@@ -59,7 +62,7 @@ const CartItem = memo(forwardRef(({
     const weightUnit = formatStockUnit(item.stockUnit, isScaleWeighed);
     const isBulk = !isService && Boolean(item.isBulk);
     const isMidBulk = !isService && Boolean(item.isMidBulk);
-    const isTaxExempt = item.taxRate === 0 || item.isExempt === true || item.exempt === true;
+    const isTaxExempt = !ivaEnabled || Number(ivaRate) <= 0 || item.taxStatus === 'exento' || item.taxRate === 0 || item.isExempt === true || item.exempt === true;
 
     // Swipe-to-Action on Mobile (Touch Events)
     const [dragX, setDragX] = useState(0);
@@ -230,7 +233,7 @@ const CartItem = memo(forwardRef(({
                         <div className="mt-1 flex items-center flex-wrap gap-1.5">
                             {/* Badge Fiscal */}
                             <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[8.5px] font-mono font-semibold tracking-tight uppercase border bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800/80 dark:text-slate-400 dark:border-slate-700/80">
-                                {isTaxExempt ? 'EXENTO' : 'IVA 16%'}
+                                {isTaxExempt ? 'EXENTO' : `${taxLabel} ${Number(ivaRate)}%`}
                             </span>
 
                             {/* Selector de Presentación o Peso */}
@@ -379,7 +382,9 @@ const CartSidebar = memo(function CartSidebar({
     exemptBase,
     ivaAmount,
     ivaRate,
+    ivaEnabled = true,
     igtfAmount = 0,
+    igtfRate = 3,
     igtfEnabled = false,
     discountActive,
     discountAmount,
@@ -854,6 +859,9 @@ const CartSidebar = memo(function CartSidebar({
                                 currencyMode={currencyMode}
                                 onEditWeight={onEditWeight}
                                 onTogglePresentation={onTogglePresentation}
+                                ivaRate={ivaRate}
+                                ivaEnabled={ivaEnabled}
+                                taxLabel={taxLabel}
                             />
                         ))}
 
@@ -901,7 +909,7 @@ const CartSidebar = memo(function CartSidebar({
                             )}
                             {igtfEnabled && (
                                 <div className="flex justify-between items-center text-slate-400">
-                                    <span>IGTF (3%):</span>
+                                    <span>IGTF ({Number(igtfRate) || 3}%):</span>
                                     <span className="text-slate-200 font-semibold">{renderFormatMoney(igtfAmount, isDual ? 'VES' : null)}</span>
                                 </div>
                             )}

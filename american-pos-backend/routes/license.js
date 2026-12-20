@@ -741,6 +741,23 @@ router.post('/online-config', verifyToken, isMaster, validate(onlineConfigSchema
             if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
                 return res.status(400).json({ error: 'El Gateway debe usar protocolo HTTP o HTTPS.' });
             }
+            if (process.env.ISAAC_TEST_ISOLATED !== '1') {
+                const { resolvePublicTargetIp, isPrivateOrReservedIp } = require('../utils/safeHttpImage');
+                const hostLower = String(parsed.hostname || '').toLowerCase();
+                if (
+                    hostLower === 'localhost' ||
+                    hostLower.endsWith('.local') ||
+                    hostLower.endsWith('.internal') ||
+                    isPrivateOrReservedIp(hostLower)
+                ) {
+                    return res.status(400).json({ error: 'El Gateway de licencias no puede apuntar a direcciones privadas ni locales (anti-SSRF).' });
+                }
+                try {
+                    await resolvePublicTargetIp(parsed.hostname);
+                } catch (_ssrfErr) {
+                    return res.status(400).json({ error: 'El host del Gateway resolvió a una dirección interna/reservada o inválida (anti-SSRF).' });
+                }
+            }
         }
 
         const savedUrl = OnlineLicenseService.saveGatewayUrl(rawUrl);

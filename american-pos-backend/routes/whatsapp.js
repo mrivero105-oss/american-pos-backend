@@ -26,6 +26,12 @@ router.get('/status', (req, res) => {
             'Expires': '0'
         });
         const data = WhatsappBotService.getStatus();
+        const role = String(req.user?.role || '').toLowerCase();
+        const canManageWa = ['admin', 'superadmin', 'owner', 'dueño', 'dueno'].includes(role) || req.user?.permissions?.canManageSettings === true;
+        if (!canManageWa && data && typeof data === 'object') {
+            const { qrCodeUrl: _qr, qr: _qrRaw, qrCode: _qr2, ...safeStatus } = data;
+            return res.json(safeStatus);
+        }
         res.json(data);
     } catch (error) {
         console.error('[WHATSAPP_ROUTE] Error get status:', error);

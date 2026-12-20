@@ -72,6 +72,7 @@ export default function MobilePOSSimulator() {
   const isThermalPrinterModalOpen = useMobileModalStore((s) => s.isThermalPrinterModalOpen);
   const isCheckoutOpen = useMobileModalStore((s) => s.isCheckoutOpen);
   const whatsAppModalData = useMobileModalStore((s) => s.whatsAppModalData);
+  const [activeQuotationId, setActiveQuotationId] = useState(null);
   const scannerTarget = useMobileModalStore((s) => s.scannerTarget);
   const isPriceCheckerModalOpen = useMobileModalStore((s) => s.isPriceCheckerModalOpen);
   const isSideNavOpen = useMobileModalStore((s) => s.isSideNavOpen);
@@ -447,6 +448,9 @@ export default function MobilePOSSimulator() {
     getCleanProductId,
     getProductUnitsMultiplier,
     customers: syncDomain.customers,
+    priceLists: syncDomain.priceLists,
+    activeQuotationId,
+    setActiveQuotationId,
     selectedCustomer: quickForms.selectedCustomer,
     setSelectedCustomer: quickForms.setSelectedCustomer,
     setSelectedTable: (v) => setCheckoutField('selectedTable', v),
@@ -754,16 +758,30 @@ export default function MobilePOSSimulator() {
                   return;
                 }
                 const mapped = items.map((it) => {
-                  const baseId = String(it.productId || it.id || '').trim();
+                  const baseId = String(it.productId || it.id || '').replace(/__(?:bulk|mid|w?pres_.*|srv_.*)$/, '').trim();
                   const liveProd = cartDomain.productsMap?.get(baseId);
+                  const presMeta = {
+                    presentationId: it.presentationId || null,
+                    presentationName: it.presentationName || null,
+                    factorConversion: Number(it.factorConversion) > 0 ? Number(it.factorConversion) : 1,
+                    isBulk: Boolean(it.isBulk),
+                    isMidBulk: Boolean(it.isMidBulk),
+                    _fromQuotation: true
+                  };
+                  const cartProdId = presMeta.presentationId
+                    ? `${baseId}__pres_${presMeta.presentationId}`
+                    : (presMeta.isBulk ? `${baseId}__bulk` : (presMeta.isMidBulk ? `${baseId}__mid` : (baseId || `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`)));
                   return {
                     product: liveProd
-                      ? { ...liveProd, price: Number(it.price ?? liveProd.price ?? 0) }
+                      ? { ...liveProd, ...presMeta, id: cartProdId, productId: baseId, name: it.name || liveProd.name, price: Number(it.price ?? liveProd.price ?? 0) }
                       : {
-                          id: baseId || `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                          ...presMeta,
+                          id: cartProdId,
+                          productId: baseId || null,
                           name: it.name || 'Artículo',
                           price: Number(it.price || 0),
                           stockUnit: it.stockUnit || 'u',
+                          isFractional: Boolean(it.isFractional),
                           sku: it.sku || '',
                           isCustom: !baseId
                         },
@@ -771,9 +789,16 @@ export default function MobilePOSSimulator() {
                   };
                 });
                 setCart(mapped);
+                const matchedCust = quote.customerId && Array.isArray(syncDomain.customers)
+                  ? syncDomain.customers.find((c) => String(c.id) === String(quote.customerId))
+                  : null;
+                if (matchedCust) quickForms.setSelectedCustomer(matchedCust);
                 if (quote.customerName) quickForms.setCustomerName(quote.customerName);
                 if (quote.customerDocument) quickForms.setCustomerDoc(quote.customerDocument);
                 if (quote.customerPhone) quickForms.setCustomerPhone(quote.customerPhone);
+                if (quote.notes) setCheckoutField('orderNotes', String(quote.notes));
+                if (Number(quote.discountPercent) > 0) setCartDiscountPercent(Number(quote.discountPercent));
+                setActiveQuotationId(quote.id || null);
                 setActiveModule('pos');
                 modalSetters.setIsMobileCartOpen(true);
                 showToast(`📋 Cotización ${quote.quotationNumber || ''} cargada al POS`);

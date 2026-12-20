@@ -66,7 +66,7 @@ router.get('/:id', async (req, res) => {
 
 // POST Create Delivery Note (Albarán)
 // Similar to sale, but documentType is fixed to 'nota_entrega'
-router.post('/', validate(createDeliveryNoteSchema), async (req, res) => {
+router.post('/', requirePermission('canAccessPOS'), validate(createDeliveryNoteSchema), async (req, res) => {
     const t = await sequelize.transaction();
     try {
         const { total, items } = req.body;
@@ -180,16 +180,16 @@ router.post('/', validate(createDeliveryNoteSchema), async (req, res) => {
 });
 
 // PUT Convert Albarán to Factura
-router.put('/:id/convert', validate(convertDeliveryNoteSchema), async (req, res) => {
+router.put('/:id/convert', requirePermission('canAccessPOS'), validate(convertDeliveryNoteSchema), async (req, res) => {
     const t = await sequelize.transaction();
     try {
+        // PG16 no permite FOR UPDATE sobre LEFT OUTER JOIN (0A000): bloquear primero el encabezado sin include
         const note = await Sale.findOne({
             where: {
                 id: req.params.id,
                 companyId: req.user.companyId,
                 documentType: 'nota_entrega'
             },
-            include: [{ model: SaleItem, as: 'SaleItems' }],
             transaction: t,
             lock: t.LOCK ? t.LOCK.UPDATE : undefined
         });
@@ -199,20 +199,62 @@ router.put('/:id/convert', validate(convertDeliveryNoteSchema), async (req, res)
             return res.status(404).json({ error: 'Albarán no encontrado' });
         }
 
-        const nowIso = new Date().toISOString();
-        const paymentMethod = String(req.body?.paymentMethod || note.paymentMethod || 'cash').toLowerCase();
-        const isCreditSale = paymentMethod === 'fiado' || paymentMethod === 'credito' || paymentMethod === 'credit' || note.paymentStatus === 'pending';
+        if (note.status === 'cancelled') {
+            await t.rollback();
+            return res.status(400).json({ error: 'No se puede convertir a factura un albarán anulado.' });
+        }
 
-        // Update document type and status
+        const noteItems = await SaleItem.findAll({
+            where: { saleId: note.id },
+            transaction: t
+        });
+
+        const nowIso = new Date().toISOString();
+        const explicitMethod = req.body?.paymentMethod ? String(req.body.paymentMethod).trim() : '';
+        const paymentMethod = (explicitMethod || note.paymentMethod || 'cash').toLowerCase();
+        const isCreditMethod = ['fiado', 'credito', 'credit'].includes(paymentMethod);
+        const isCreditSale = isCreditMethod || (!explicitMethod && note.paymentStatus === 'pending' && ['fiado', 'credito', 'credit'].includes(String(note.paymentMethod || '').toLowerCase()));
+
+        const allSettings = await readJsonAsync(SETTINGS_FILE);
+        const userSettings = getUserSettings(allSettings, req.user.companyId);
+        const activeRate = Number(userSettings?.exchangeRate || userSettings?.bcvRate || note.exchangeRate || 1) || 1;
+        const noteTotal = precision.round(Number(note.total) || 0, 2);
+        const isVesMethod = ['efectivo_bs', 'cash_bs', 'pago_movil', 'pagomovil', 'punto_venta', 'biopago', 'transferencia', 'transfer_bs', 'ves', 'bs'].includes(paymentMethod)
+            || paymentMethod.endsWith('_bs') || paymentMethod.includes('ves');
+
+        let targetShiftId = note.cashShiftId || null;
+        if (!isCreditSale && CashShift) {
+            const openShift = await CashShift.findOne({
+                where: { companyId: req.user.companyId, status: 'open' },
+                order: [['openedAt', 'DESC']],
+                transaction: t
+            });
+            if (openShift) {
+                targetShiftId = openShift.id;
+            }
+        }
+
+        const conversionPaymentMethods = isCreditSale
+            ? [{ method: 'credit', amount: noteTotal, appliedAmount: noteTotal, currency: 'USD' }]
+            : [{
+                method: explicitMethod || note.paymentMethod || 'cash',
+                amount: isVesMethod ? precision.round(precision.multiply(noteTotal, activeRate), 2) : noteTotal,
+                appliedAmount: noteTotal,
+                currency: isVesMethod ? 'VES' : 'USD'
+            }];
+
+        // Actualizar documento a factura; enlazar cashShiftId y paymentMethods (evita doble conteo con CashMovement)
         await note.update({
             documentType: 'factura',
             status: 'completed',
-            paymentMethod: req.body?.paymentMethod || note.paymentMethod || 'cash',
+            date: nowIso,
+            exchangeRate: activeRate,
+            cashShiftId: targetShiftId,
+            paymentMethod: explicitMethod || note.paymentMethod || 'cash',
+            paymentMethods: conversionPaymentMethods,
             paymentStatus: isCreditSale ? 'pending' : 'paid',
             updatedAt: nowIso
         }, { transaction: t });
-
-        const noteTotal = precision.round(Number(note.total) || 0, 2);
 
         // Si se factura a crédito, registrar cuenta por cobrar (CxC) al cliente
         if (isCreditSale && note.customerId && Customer) {
@@ -238,44 +280,27 @@ router.put('/:id/convert', validate(convertDeliveryNoteSchema), async (req, res)
                     }, { transaction: t });
                 }
             }
-        } else if (!isCreditSale && CashShift && CashMovement) {
-            // Si se cobra de contado y hay un turno de caja abierto, registrar ingreso en caja
-            const openShift = await CashShift.findOne({
-                where: { companyId: req.user.companyId, status: 'open' },
-                order: [['openedAt', 'DESC']],
-                transaction: t
-            });
-            if (openShift) {
-                const isVesMethod = ['efectivo_bs', 'pago_movil', 'punto_venta', 'biopago', 'transferencia'].includes(paymentMethod);
-                await CashMovement.create({
-                    id: generateRobustId(),
-                    shiftId: openShift.id,
-                    type: 'in',
-                    amount: noteTotal,
-                    currency: isVesMethod ? 'VES' : 'USD',
-                    paymentMethod,
-                    reason: `Cobro por conversión de Albarán #${note.id.slice(0, 8)} a Factura`,
-                    date: nowIso,
-                    userId: req.user.id,
-                    companyId: req.user.companyId
-                }, { transaction: t });
-            }
         }
 
         await t.commit();
+
+        const noteJsonForAccounting = {
+            ...note.toJSON(),
+            SaleItems: noteItems.map((it) => (typeof it.toJSON === 'function' ? it.toJSON() : it))
+        };
 
         // Disparar asiento contable NIIF de forma asíncrona tras el commit
         setImmediate(async () => {
             try {
                 if (AccountingEngineService && typeof AccountingEngineService.generateSaleEntry === 'function') {
-                    await AccountingEngineService.generateSaleEntry(note.toJSON(), req.user.companyId);
+                    await AccountingEngineService.generateSaleEntry(noteJsonForAccounting, req.user.companyId);
                 }
             } catch (accErr) {
                 console.warn('[DeliveryNotes] Advertencia al generar asiento contable al convertir albarán:', accErr.message);
             }
         });
 
-        res.json({ message: 'Albarán convertido en factura exitosamente', id: note.id });
+        res.json({ message: 'Albarán convertido en factura exitosamente', id: note.id, cashShiftId: targetShiftId });
     } catch (error) {
         if (t) await t.rollback();
         console.error('Convert delivery note error:', error);

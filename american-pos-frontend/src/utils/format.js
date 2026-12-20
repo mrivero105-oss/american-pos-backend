@@ -664,6 +664,15 @@ export const getUnitQuickPresets = (stockUnit, isWeightFallback = false) => {
         ];
     }
     if (WEIGHT_UNIT_SET.has(u) || isWeightFallback) {
+        if (u === 'g' || u === 'gr' || u === 'gramo' || u === 'gramos') {
+            return [
+                { label: '100 g', val: 100 },
+                { label: '250 g', val: 250 },
+                { label: '500 g', val: 500 },
+                { label: '750 g', val: 750 },
+                { label: '1000 g', val: 1000 }
+            ];
+        }
         if (u === 'lb' || u === 'lbs' || u === 'libra' || u === 'libras') {
             return [
                 { label: '¼ lb', val: 0.25 },
@@ -705,6 +714,43 @@ export const getBusinessMode = (overrideMode = null) => {
 };
 
 export const isHardwareBusinessMode = (overrideMode = null) => getBusinessMode(overrideMode) === 'HARDWARE';
+
+/**
+ * Resuelve el precio unitario oficial aplicando una Lista de Precios (ej. Contratista / Mayorista).
+ * Espejo exacto de SaleService.js para garantizar paridad Backend / Desktop / Android.
+ */
+export const resolvePriceListUnitPrice = ({ basePrice, activePriceList, productId = null, quantity = 1, isBaseUnitItem = true }) => {
+    const base = Number(basePrice) || 0;
+    if (!activePriceList || base <= 0) return base;
+
+    const entries = Array.isArray(activePriceList.ProductPrices) ? activePriceList.ProductPrices : [];
+    const prodIdStr = String(productId || '').replace(/__(?:bulk|mid|w?pres_.*|srv_.*)$/, '');
+    const qty = Number(quantity) || 1;
+
+    if (isBaseUnitItem && prodIdStr && entries.length > 0) {
+        const matching = entries
+            .filter((e) => String(e.productId) === prodIdStr && qty >= (Number(e.minQuantity) || 1))
+            .sort((a, b) => (Number(b.minQuantity) || 1) - (Number(a.minQuantity) || 1))[0];
+        if (matching) {
+            const fixed = matching.price !== undefined && matching.price !== null
+                ? Number(matching.price)
+                : Number(matching.fixedPrice);
+            if (Number.isFinite(fixed) && fixed >= 0) {
+                return Math.round(fixed * 10000) / 10000;
+            }
+        }
+    }
+
+    const rawPct = activePriceList.percentageAdjustment !== undefined && activePriceList.percentageAdjustment !== null
+        ? Number(activePriceList.percentageAdjustment)
+        : Number(activePriceList.defaultPercentage);
+
+    if (Number.isFinite(rawPct) && rawPct !== 0) {
+        return Math.max(0, Math.round(base * (1 + rawPct / 100) * 10000) / 10000);
+    }
+
+    return base;
+};
 
 /**
  * Normalizes stock measurement units into standardized short format (und, kg, g, l, m, gal, pza, jgo, etc.)

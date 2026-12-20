@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import api from '../services/api';
 import { db } from '../services/db';
+import { persistProductsWithOfflineProtection } from '../services/syncService';
 import {
     fetchBusinessSettingsCached,
     fetchTaxSettingsCached,
@@ -263,12 +264,12 @@ export const usePOSData = (socket, fetchExchangeRate, location, setCart, setSele
                     await db.clear('products');
                     db.put('metadata', { key: 'last_product_sync', value: nextServerTime });
                 } else {
-                    const sortedServer = sortProductsAlphabetically(serverProducts);
+                    // MASTER SYNC protegido: conserva deducciones de stock de ventas offline pendientes
+                    const protectedList = await persistProductsWithOfflineProtection(serverProducts);
+                    const sortedServer = sortProductsAlphabetically(Array.isArray(protectedList) && protectedList.length > 0 ? protectedList : serverProducts);
                     cachedProductsL1 = sortedServer;
                     setAllProducts(sortedServer);
                     scheduleL1ProductsSessionWrite(sortedServer);
-                    // MASTER SYNC: Persist everything to IndexedDB in a single atomic transaction
-                    await db.replaceAllAtomic('products', sortedServer);
                     db.put('metadata', { key: 'last_product_sync', value: nextServerTime });
                 }
             }
@@ -454,7 +455,9 @@ export const usePOSData = (socket, fetchExchangeRate, location, setCart, setSele
             if (location?.state?.fromQuote && !quoteLoadedRef.current) {
                 const quote = location.state.fromQuote;
                 quoteLoadedRef.current = true;
-                if (quote.items) setCart(quote.items);
+                if (Array.isArray(quote.items)) {
+                    setCart(quote.items.map((it) => ({ ...it, _fromQuotation: true })));
+                }
                 if (quote.customerId) setSelectedCustomer(quote.customerId);
                 if (quote.id) setActiveQuotationId(quote.id);
                 window.history.replaceState({}, document.title);

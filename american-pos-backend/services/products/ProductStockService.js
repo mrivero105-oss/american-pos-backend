@@ -196,7 +196,7 @@ async function applyBranchStockAdjustment({
             updateData.stockUnits = 0;
         }
     }
-    if (!updateData.status || updateData.status === 'inactive') {
+    if (updateData.status === undefined && oldProduct.status !== 'inactive') {
         updateData.status = 'active';
     }
 }

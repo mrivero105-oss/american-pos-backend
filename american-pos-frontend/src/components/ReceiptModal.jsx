@@ -59,8 +59,10 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
     const [autoClosePaused, setAutoClosePaused] = useState(false);
     const dailyTicketNum = sale?.dailyTicketNumber || sale?.taxInfo?.dailyTicketNumber || null;
     const isQuotation = sale?.documentType === 'cotizacion' || sale?.documentType === 'presupuesto';
-    const receiptNum = String(sale?.quotationNumber || sale?.id || '').split('-')[0].toUpperCase();
-    const displayDocNum = sale?.quotationNumber || receiptNum;
+    const receiptNum = sale?.quotationNumber
+        ? String(sale.quotationNumber).trim().toUpperCase()
+        : String(sale?.id || '').split('-')[0].toUpperCase();
+    const displayDocNum = receiptNum;
 
     const pauseAutoClose = () => {
         if (!userInteractedRef.current) {

@@ -1039,6 +1039,7 @@ module.exports = {
                 const SupabaseSyncService = require('../SupabaseSyncService');
                 const cierrePayload = {
                     id: String(currentShift.id),
+                    company_id: String(companyId || '2'),
                     sucursal_id: String(currentShift.branchId || 'principal'),
                     cajero_nombre: String(reqUser.name || reqUser.username || currentShift.userName || 'Cajero'),
                     monto_apertura: Number(currentShift.initialAmount ?? currentShift.openingAmount ?? 0),

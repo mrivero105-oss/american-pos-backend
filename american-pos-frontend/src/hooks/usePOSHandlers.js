@@ -53,7 +53,10 @@ export const usePOSHandlers = ({
             const discountAmt = discountPct > 0
                 ? VortexMathEngine.round(VortexMathEngine.multiply(rawSubtotal, discountPct / 100), 2)
                 : 0;
-            const ivaRatePct = Number(taxSettings?.ivaRate ?? businessSettings?.ivaRate ?? 16);
+            const ivaEnabledFlag = taxSettings?.ivaEnabled !== false && businessSettings?.ivaEnabled !== false;
+            const ivaRatePct = ivaEnabledFlag
+                ? Number(taxSettings?.ivaRate ?? businessSettings?.ivaRate ?? 16)
+                : 0;
             const taxableRaw = localCart.reduce((acc, item) => {
                 if (item.taxStatus === 'exento') return acc;
                 const itemTotal = VortexMathEngine.multiply(Number(item.price) || 0, Number(item.quantity) || 0);
@@ -62,10 +65,14 @@ export const usePOSHandlers = ({
             const taxableAfterDisc = discountPct > 0
                 ? VortexMathEngine.multiply(taxableRaw, (100 - discountPct) / 100)
                 : taxableRaw;
+            // Modelo fiscal inclusivo idéntico al POS (useCartCalculation): el precio ya incluye IVA
+            const netTaxableBase = ivaRatePct > 0
+                ? VortexMathEngine.divide(taxableAfterDisc, 1 + (ivaRatePct / 100))
+                : taxableAfterDisc;
             const taxAmt = ivaRatePct > 0
-                ? VortexMathEngine.round(VortexMathEngine.multiply(taxableAfterDisc, ivaRatePct / 100), 2)
+                ? VortexMathEngine.round(VortexMathEngine.subtract(taxableAfterDisc, netTaxableBase), 2)
                 : 0;
-            const total = VortexMathEngine.round(VortexMathEngine.add(VortexMathEngine.subtract(rawSubtotal, discountAmt), taxAmt), 2);
+            const total = VortexMathEngine.round(Math.max(0, VortexMathEngine.subtract(rawSubtotal, discountAmt)), 2);
             const validDays = Number(options?.validDays) > 0 ? Number(options.validDays) : 7;
             const validUntilIso = new Date(Date.now() + validDays * 86400000).toISOString();
             const effRate = Number(exchangeRate) > 0 ? Number(exchangeRate) : (Number(localStorage.getItem('pos_exchange_rate')) || 1);

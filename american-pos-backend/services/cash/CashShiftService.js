@@ -708,7 +708,8 @@ module.exports = {
 
         const salesWhere = {
             companyId: String(companyId),
-            status: { [Op.notIn]: ['cancelled'] }
+            status: { [Op.notIn]: ['cancelled', 'pending'] },
+            documentType: { [Op.or]: [{ [Op.ne]: 'nota_entrega' }, null] }
         };
 
         if (shiftId) {

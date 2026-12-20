@@ -12,6 +12,7 @@ import {
   Clock,
   AlertTriangle,
   FileDown,
+  Printer,
   X
 } from 'lucide-react';
 import api from '../../services/api';
@@ -28,6 +29,7 @@ export default function MobileQuotationsView({
   onBackToPOS,
   onLoadQuotationToCart,
   onShareQuotationWhatsApp,
+  onPrintQuotation = null,
   showToast
 }) {
   const [quotations, setQuotations] = useState([]);
@@ -40,17 +42,28 @@ export default function MobileQuotationsView({
     if (!silent) setLoading(true);
     try {
       // 1. Hidratación instantánea desde IndexedDB / SQLite local
+      let cachedLocal = [];
       try {
         const cached = await primaryDb.getAll('quotations');
         if (Array.isArray(cached) && cached.length > 0) {
+          cachedLocal = cached;
           setQuotations(cached.sort((a, b) => new Date(b.date || b.createdAt || 0) - new Date(a.date || a.createdAt || 0)));
         }
       } catch { /* sin caché aún */ }
 
-      // 2. Sincronización desde servidor PC
+      // 2. Sincronización desde servidor PC (preservando cotizaciones offline pendientes COT-OFF-*)
       const res = await api.get('/quotations', { timeout: 6000 });
       const remoteList = Array.isArray(res.data) ? res.data : [];
-      setQuotations(remoteList);
+      const remoteIds = new Set(remoteList.map((r) => String(r.id)));
+      const pendingOfflineQuotes = cachedLocal.filter((q) => {
+        const qid = String(q?.id || '');
+        const qnum = String(q?.quotationNumber || '');
+        return !remoteIds.has(qid) && (qid.startsWith('COT-OFF-') || qnum.startsWith('COT-OFF-') || q?.isOffline);
+      });
+      const mergedList = [...pendingOfflineQuotes, ...remoteList].sort(
+        (a, b) => new Date(b.date || b.createdAt || 0) - new Date(a.date || a.createdAt || 0)
+      );
+      setQuotations(mergedList);
       if (remoteList.length > 0) {
         primaryDb.putAll('quotations', remoteList).catch(() => {});
       }
@@ -95,15 +108,18 @@ export default function MobileQuotationsView({
   const handleDownloadPdf = async (quote) => {
     triggerHaptic(15);
     const num = quote.quotationNumber || `COT-${String(quote.id || '').slice(-6).toUpperCase()}`;
-    const ok = await downloadFormalDocumentPdf({
+    const result = await downloadFormalDocumentPdf({
       documentData: { ...quote, documentType: 'cotizacion', quotationNumber: num },
       businessSettings: businessInfo,
       exchangeRate: Number(quote.exchangeRate || exchangeRate || 1),
       currencyMode: businessInfo?.currencyMode || 'BOTH',
       filename: `${num}.pdf`
     });
-    if (ok) showToast?.(`📄 PDF Carta ${num} descargado`);
-    else showToast?.('❌ No se pudo generar el PDF Carta');
+    if (result && result.success !== false) {
+      showToast?.(result.transport === 'native_pdf' ? `📄 PDF Carta ${num} listo para compartir` : `📄 PDF Carta ${num} descargado`);
+    } else {
+      showToast?.(`❌ ${result?.error || 'No se pudo generar el PDF Carta'}`);
+    }
   };
 
   return (
@@ -280,6 +296,26 @@ export default function MobileQuotationsView({
                     <FileDown size={13} className="text-indigo-400" />
                     <span>A4</span>
                   </button>
+
+                  {onPrintQuotation && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic(14);
+                        onPrintQuotation({
+                          ...q,
+                          documentType: 'cotizacion',
+                          invoiceNumber: num,
+                          totalUSD: totalUsd,
+                          totalBS: totalUsd * rate
+                        });
+                      }}
+                      className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border ${T.border} ${T.btnGhost} text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95`}
+                      title="Imprimir ticket térmico Bluetooth"
+                    >
+                      <Printer size={13} className="text-sky-400" />
+                    </button>
+                  )}
 
                   {onLoadQuotationToCart && (
                     <button

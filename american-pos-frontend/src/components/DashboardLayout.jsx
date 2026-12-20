@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense, memo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Outlet, useNavigate, NavLink, useLocation } from 'react-router-dom';
 import toast from 'react-hot-toast';
@@ -98,6 +98,275 @@ function ExchangeRateMonitor({ businessSettings }) {
 
 // Isolated Register Check to prevent re-renders in main layout
 
+
+// Isolated Sidebar Navigation extracted outside DashboardLayout to prevent unmounting on POS cart updates
+const SidebarNavLinks = memo(function SidebarNavLinks({
+    onClick = () => { },
+    isHorizontal = false,
+    isCollapsed = false,
+    user,
+    hasPermission,
+    businessSettings,
+    country,
+    businessMode,
+    lowStockCount = 0,
+    isStockAlertDismissed = false
+}) {
+    const location = useLocation();
+    const userRole = (user?.role || '').toLowerCase();
+    const isSuperadmin = ['superadmin', 'owner', 'dueño', 'master'].includes(userRole);
+
+    const canManageInventory = hasPermission('canManageInventory');
+    const canManageExpenses = hasPermission('canManageExpenses');
+    const canViewReports = hasPermission('canViewReports');
+    const canAccessAudit = hasPermission('canAccessAudit');
+    const canManageSettings = hasPermission('canManageSettings');
+
+    const canAccessPOS = hasPermission('canAccessPOS');
+    const canManageQuotations = hasPermission('canManageQuotations');
+    const canManageCashShift = hasPermission('canManageCashShift');
+    const canViewSalesHistory = hasPermission('canViewSalesHistory');
+    const canManageCustomers = hasPermission('canManageCustomers');
+    const canManageReceivables = hasPermission('canManageReceivables');
+    const canAccessCollections = hasPermission('canAccessCollections');
+    const canManageWarehouses = hasPermission('canManageWarehouses');
+    const canManagePromotions = hasPermission('canManagePromotions');
+    const canManageSuppliers = hasPermission('canManageSuppliers');
+    const canManagePurchases = hasPermission('canManagePurchases');
+    const canManagePayables = hasPermission('canManagePayables');
+    const canImportCatalog = hasPermission('canImportCatalog');
+    const effectiveCountry = businessSettings?.country || country || localStorage.getItem('pos_country') || '';
+    const isVenezuela = (effectiveCountry && (effectiveCountry.toLowerCase() === 'venezuela' || effectiveCountry.toLowerCase() === 've')) || (!effectiveCountry && (!localStorage.getItem('pos_country') || localStorage.getItem('pos_country')?.toLowerCase() === 'venezuela'));
+    const canManageFiscal = isVenezuela && hasPermission('canManageFiscal');
+    const canAccessBI = hasPermission('canAccessBI');
+    const canManageAccounting = hasPermission('canManageAccounting');
+    const canManagePayroll = hasPermission('canManagePayroll');
+    const canManageAssets = hasPermission('canManageAssets');
+    const canMonitorCashiers = hasPermission('canMonitorCashiers');
+    const canManageBranches = hasPermission('canManageBranches');
+    const canManageUsers = hasPermission('canManageUsers');
+
+    const labelClasses = `font-bold tracking-tight truncate ${isHorizontal ? 'text-[11px]' : 'text-[12px]'}`;
+    const [hoveredTooltip, setHoveredTooltip] = useState(null);
+
+    const getCollapseTooltipProps = (label, section = '') => {
+        if (!isCollapsed) return {};
+        return {
+            onMouseEnter: (e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setHoveredTooltip({
+                    label,
+                    section,
+                    top: rect.top + rect.height / 2,
+                    left: rect.right + 12
+                });
+            },
+            onMouseLeave: () => setHoveredTooltip(null)
+        };
+    };
+
+    const renderNavIcon = (Icon, { duotone = false, badge = false, isActive = false }) => {
+        if (isHorizontal) {
+            return (
+                <div className="relative flex-shrink-0 transition-transform duration-150 group-hover/navitem:scale-110">
+                    <Icon
+                        size={16}
+                        fill={duotone ? 'currentColor' : 'none'}
+                        fillOpacity={duotone ? (isActive ? 0.28 : 0.16) : 0}
+                        strokeWidth={isActive ? 2.4 : 2}
+                        className={isActive ? 'text-white' : 'text-slate-600 dark:text-slate-400 group-hover/navitem:text-slate-900 dark:group-hover/navitem:text-white'}
+                    />
+                    {badge && (
+                        <span className="absolute -top-1 -right-1 w-2 h-2 bg-amber-500 rounded-full border border-white dark:border-slate-800 animate-pulse"></span>
+                    )}
+                </div>
+            );
+        }
+
+        const boxSizeClass = isCollapsed
+            ? 'nav-collapsed-icon w-10 h-10 rounded-xl group-hover/navitem:scale-105 group-hover/navitem:z-20 transition-all duration-150 ease-out'
+            : 'w-6 h-6 rounded-md group-hover/navitem:scale-105 transition-transform duration-150';
+        const svgSize = isCollapsed ? 19 : 14;
+        const styleClasses = isActive
+            ? 'bg-slate-900 text-white dark:bg-sky-500/20 dark:text-sky-200 border-slate-900 dark:border-sky-400/60 shadow-sm'
+            : 'bg-white/90 dark:bg-slate-800/80 border-slate-300/80 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 group-hover/navitem:bg-white dark:group-hover/navitem:bg-slate-700 group-hover/navitem:text-slate-950 dark:group-hover/navitem:text-white group-hover/navitem:border-slate-400 dark:group-hover/navitem:border-slate-500';
+
+        return (
+            <div className={`relative ${boxSizeClass} border flex items-center justify-center flex-shrink-0 select-none transition-colors ${styleClasses}`}>
+                <Icon
+                    size={svgSize}
+                    fill={duotone ? 'currentColor' : 'none'}
+                    fillOpacity={duotone ? (isActive ? 0.25 : 0.16) : 0}
+                    strokeWidth={isActive ? 2.3 : 1.95}
+                />
+                {badge && (
+                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-amber-500 rounded-full border-2 border-white dark:border-slate-900 animate-pulse"></span>
+                )}
+            </div>
+        );
+    };
+
+    const linkClasses = ({ isActive }) => {
+        if (isHorizontal) {
+            return `group/navitem flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg font-semibold text-[11px] sm:text-[12px] tracking-tight shrink-0 transition-colors ${isActive ? 'bg-slate-900 dark:bg-slate-800 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'}`;
+        }
+        if (isCollapsed) {
+            return `nav-collapsed-item group/navitem relative flex items-center justify-center p-1 rounded-xl transition-all duration-150 !overflow-visible my-0.5 ${isActive ? 'nav-collapsed-active' : ''}`;
+        }
+        return `nav-link-premium group/navitem !overflow-visible ${isActive ? 'active' : ''}`;
+    };
+
+    const renderSectionTitle = (title) => (
+        isHorizontal
+            ? <div className="hidden shrink-0 px-2 text-[10px] font-black text-slate-500 uppercase">{title}</div>
+            : isCollapsed
+                ? <div className="nav-collapsed-divider my-2 mx-auto w-5 h-[1px] bg-slate-300/80 dark:bg-slate-800 rounded-full select-none" />
+                : <div className="pt-3 pb-1 px-2.5 text-[9.5px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest select-none flex items-center gap-1.5">
+                    <span>{title}</span>
+                </div>
+    );
+
+    const renderNavItem = ({ to, label, section, icon, duotone = false, badge = false, isExternalActive = null }) => {
+        const checkActive = ({ isActive }) => {
+            const finalActive = isExternalActive !== null ? isExternalActive({ isActive }) : isActive;
+            return linkClasses({ isActive: finalActive });
+        };
+
+        return (
+            <NavLink
+                key={to}
+                to={to}
+                onClick={onClick}
+                className={checkActive}
+                {...getCollapseTooltipProps(label, section)}
+            >
+                {({ isActive: navActive }) => {
+                    const active = isExternalActive !== null ? isExternalActive({ isActive: navActive }) : navActive;
+                    return (
+                        <>
+                            {isCollapsed && active && (
+                                <span className="nav-collapsed-indicator absolute -left-2 top-1/2 -translate-y-1/2 w-1.5 h-6 rounded-r-full shadow-xs z-30 bg-slate-900 dark:bg-sky-400" />
+                            )}
+                            {renderNavIcon(icon, { duotone, badge, isActive: active })}
+                            {!isCollapsed && <span className={labelClasses}>{label}</span>}
+                        </>
+                    );
+                }}
+            </NavLink>
+        );
+    };
+
+    const isHardwareMode = String(businessMode || businessSettings?.businessMode || localStorage.getItem('pos_business_mode') || '').toUpperCase() === 'HARDWARE';
+
+    return (
+        <div
+            onMouseLeave={() => setHoveredTooltip(null)}
+            className={isHorizontal ? "flex items-center gap-1 shrink-0 min-w-max" : isCollapsed ? "space-y-1 flex flex-col items-center" : "space-y-0.5"}
+        >
+            {/* 1. VENTA & CAJA */}
+            {(canAccessPOS || canManageQuotations || canManageCashShift || canViewSalesHistory || canManageCustomers || canManageReceivables || canAccessCollections) && (
+                <>
+                    {renderSectionTitle('Venta & Caja')}
+                    {canAccessPOS && renderNavItem({ to: '/pos', label: 'POS (Venta)', section: 'Venta & Caja', icon: ShoppingCart })}
+                    {isHardwareMode && (canAccessPOS || canManageQuotations || canViewSalesHistory) && renderNavItem({ to: '/quotations', label: 'Cotizaciones', section: 'Venta & Caja', icon: FileSpreadsheet })}
+                    {isHardwareMode && (canAccessPOS || canViewSalesHistory) && renderNavItem({ to: '/delivery-notes', label: 'Notas de Entrega', section: 'Venta & Caja', icon: FileText })}
+                    {canManageCashShift && renderNavItem({ to: '/cash-register', label: 'Control de Caja', section: 'Venta & Caja', icon: Banknote })}
+                    {canViewSalesHistory && renderNavItem({ to: '/sales-manager', label: 'Gestor de Ventas', section: 'Venta & Caja', icon: History, duotone: false })}
+                    {canManageCustomers && renderNavItem({ to: '/customers', label: 'Clientes', section: 'Venta & Caja', icon: UsersIcon })}
+                    {canManageReceivables && renderNavItem({ to: '/accounts-receivable', label: 'Cobranzas', section: 'Venta & Caja', icon: DollarSign, duotone: false })}
+                    {canAccessCollections && renderNavItem({
+                        to: '/assets-collections?tab=collections',
+                        label: 'Radar de Cobranza',
+                        section: 'Venta & Caja',
+                        icon: Coins,
+                        isExternalActive: ({ isActive }) => isActive && location.search.includes('collections')
+                    })}
+                </>
+            )}
+
+            {/* 2. CATÁLOGO & ABASTECIMIENTO */}
+            {(canManageInventory || canManageWarehouses || canManagePromotions || canManageSuppliers || canManagePurchases || canManagePayables || canImportCatalog) && (
+                <>
+                    {renderSectionTitle('Catálogo & Stock')}
+                    {canManageInventory && renderNavItem({
+                        to: '/inventory',
+                        label: 'Inventario',
+                        section: 'Catálogo & Stock',
+                        icon: Package,
+                        badge: lowStockCount > 0 && !isStockAlertDismissed
+                    })}
+                    {canManageWarehouses && renderNavItem({ to: '/warehouses', label: 'Almacenes', section: 'Catálogo & Stock', icon: Warehouse })}
+                    {canManageInventory && !isHardwareMode && renderNavItem({ to: '/lots', label: 'Lotes & Vencimientos', section: 'Catálogo & Stock', icon: Clock })}
+                    {canManagePromotions && renderNavItem({ to: '/promotions', label: 'Ofertas', section: 'Catálogo & Stock', icon: Tag })}
+                    {(canManageSuppliers || canManagePurchases) && renderNavItem({
+                        to: '/suppliers',
+                        label: 'Proveedores',
+                        section: 'Catálogo & Stock',
+                        icon: Truck,
+                        isExternalActive: ({ isActive }) => isActive || location.pathname === '/purchase-orders'
+                    })}
+                    {canManagePayables && renderNavItem({ to: '/accounts-payable', label: 'Por Pagar', section: 'Catálogo & Stock', icon: FileText })}
+                    {canImportCatalog && renderNavItem({ to: '/catalog-importer', label: 'Importar Factura', section: 'Catálogo & Stock', icon: FileSpreadsheet })}
+                </>
+            )}
+
+            {/* 3. TESORERÍA & FISCAL */}
+            {(canManageExpenses || canManageFiscal) && (
+                <>
+                    {renderSectionTitle(canManageFiscal ? 'Tesorería & Fiscal' : 'Tesorería & Gastos')}
+                    {canManageFiscal && renderNavItem({ to: '/fiscal', label: 'Gestión Fiscal SENIAT', section: 'Tesorería & Fiscal', icon: FileSpreadsheet })}
+                    {canManageExpenses && renderNavItem({ to: '/expenses', label: 'Gastos Operativos', section: 'Tesorería & Fiscal', icon: Banknote })}
+                </>
+            )}
+
+            {/* 4. GERENCIA & AJUSTES */}
+            {(canAccessBI || canViewReports || canManageAccounting || canManagePayroll || canManageAssets || canAccessAudit || canMonitorCashiers || canManageBranches || canManageUsers || canManageSettings || isSuperadmin) && (
+                <>
+                    {renderSectionTitle('Gerencia & Ajustes')}
+                    {canAccessBI && renderNavItem({ to: '/bi', label: 'Rendimiento & P&L', section: 'Gerencia & Ajustes', icon: TrendingUp, duotone: false })}
+                    {canViewReports && renderNavItem({ to: '/dashboard', label: 'Estadísticas', section: 'Gerencia & Ajustes', icon: PieChart })}
+                    {canManageAccounting && renderNavItem({ to: '/accounting', label: 'Contabilidad General (PUC)', section: 'Gerencia & Ajustes', icon: Scale, duotone: false })}
+                    {canManagePayroll && renderNavItem({ to: '/payroll', label: 'Nómina & RRHH', section: 'Gerencia & Ajustes', icon: UsersIcon })}
+                    {canManageAssets && renderNavItem({
+                        to: '/assets-collections?tab=assets',
+                        label: 'Activos Fijos',
+                        section: 'Gerencia & Ajustes',
+                        icon: Building2,
+                        isExternalActive: ({ isActive }) => isActive && !location.search.includes('collections')
+                    })}
+                    {canAccessAudit && renderNavItem({ to: '/audit', label: 'Auditoría', section: 'Gerencia & Ajustes', icon: Shield })}
+                    {canMonitorCashiers && renderNavItem({ to: '/admin/cash-monitoring', label: 'Monitoreo de Cajas', section: 'Gerencia & Ajustes', icon: ShieldCheck })}
+                    {canManageBranches && renderNavItem({ to: '/branches', label: 'Sucursales', section: 'Gerencia & Ajustes', icon: Store })}
+                    {canManageUsers && renderNavItem({ to: '/users', label: 'Usuarios', section: 'Gerencia & Ajustes', icon: UserCog })}
+                    {canManageSettings && renderNavItem({ to: '/settings', label: 'Ajustes', section: 'Gerencia & Ajustes', icon: Settings })}
+                    {isSuperadmin && renderNavItem({ to: '/licenses', label: 'Licencias', section: 'Gerencia & Ajustes', icon: Key })}
+                </>
+            )}
+            <div className="h-16"></div>{/* Bottom Padding */}
+            {isCollapsed && hoveredTooltip && createPortal(
+                <div
+                    style={{
+                        top: `${hoveredTooltip.top}px`,
+                        left: `${hoveredTooltip.left}px`,
+                        transform: 'translateY(-50%)'
+                    }}
+                    className="fixed z-[99999] pointer-events-none flex items-center animate-in fade-in zoom-in-95 duration-150"
+                >
+                    <div className="w-2 h-2 bg-slate-900/95 dark:bg-slate-800/95 backdrop-blur-md border-l border-b border-slate-700/80 rotate-45 -mr-1 z-10"></div>
+                    <div className="px-3 py-1.5 rounded-lg bg-slate-900/95 dark:bg-slate-800/95 backdrop-blur-md text-white text-xs font-bold tracking-tight shadow-xl border border-slate-700/80 whitespace-nowrap flex items-center gap-2">
+                        <span>{hoveredTooltip.label}</span>
+                        {hoveredTooltip.section && (
+                            <span className="text-[10px] text-slate-400 font-normal border-l border-slate-700 pl-2">
+                                {hoveredTooltip.section}
+                            </span>
+                        )}
+                    </div>
+                </div>,
+                document.body
+            )}
+        </div>
+    );
+});
 
 export default function DashboardLayout() {
     const { user, logout, appLock, hasPermission } = useAuth();
@@ -358,333 +627,15 @@ export default function DashboardLayout() {
         navigate('/login');
     };
 
-    const _NavSectionTitle = ({ title }) => (
-        <div className="pt-4 pb-1.5 px-3 text-[10.5px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest opacity-80 select-none">
-            {title}
-        </div>
-    );
-
-    const NavLinks = ({ onClick = () => { }, isHorizontal = false, isCollapsed = false }) => {
-        const location = useLocation();
-        const userRole = (user?.role || '').toLowerCase();
-        const isSuperadmin = ['superadmin', 'owner', 'dueño', 'master'].includes(userRole);
-
-        const canManageInventory = hasPermission('canManageInventory');
-        const canManageExpenses = hasPermission('canManageExpenses');
-        const canViewReports = hasPermission('canViewReports');
-        const canAccessAudit = hasPermission('canAccessAudit');
-        const canManageSettings = hasPermission('canManageSettings');
-
-        const canAccessPOS = hasPermission('canAccessPOS');
-        const canManageCashShift = hasPermission('canManageCashShift');
-        const canViewSalesHistory = hasPermission('canViewSalesHistory');
-        const canManageCustomers = hasPermission('canManageCustomers');
-        const canManageReceivables = hasPermission('canManageReceivables');
-        const canAccessCollections = hasPermission('canAccessCollections');
-        const canManageWarehouses = hasPermission('canManageWarehouses');
-        const canManagePromotions = hasPermission('canManagePromotions');
-        const canManageSuppliers = hasPermission('canManageSuppliers');
-        const canManagePurchases = hasPermission('canManagePurchases');
-        const canManagePayables = hasPermission('canManagePayables');
-        const canImportCatalog = hasPermission('canImportCatalog');
-        const effectiveCountry = businessSettings?.country || country || localStorage.getItem('pos_country') || '';
-        const isVenezuela = (effectiveCountry && (effectiveCountry.toLowerCase() === 'venezuela' || effectiveCountry.toLowerCase() === 've')) || (!effectiveCountry && (!localStorage.getItem('pos_country') || localStorage.getItem('pos_country')?.toLowerCase() === 'venezuela'));
-        const canManageFiscal = isVenezuela && hasPermission('canManageFiscal');
-        const canAccessBI = hasPermission('canAccessBI');
-        const canManageAccounting = hasPermission('canManageAccounting');
-        const canManagePayroll = hasPermission('canManagePayroll');
-        const canManageAssets = hasPermission('canManageAssets');
-        const canMonitorCashiers = hasPermission('canMonitorCashiers');
-        const canManageBranches = hasPermission('canManageBranches');
-        const canManageUsers = hasPermission('canManageUsers');
-
-        const labelClasses = `font-bold tracking-tight truncate ${isHorizontal ? 'text-[11px]' : 'text-[12px]'}`;
-        const NavLabel = ({ children }) => isCollapsed ? null : <span className={labelClasses}>{children}</span>;
-        const [hoveredTooltip, setHoveredTooltip] = useState(null);
-
-        const getCollapseTooltipProps = (label, section = '') => {
-            if (!isCollapsed) return {};
-            return {
-                onMouseEnter: (e) => {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    setHoveredTooltip({
-                        label,
-                        section,
-                        top: rect.top + rect.height / 2,
-                        left: rect.right + 12
-                    });
-                },
-                onMouseLeave: () => setHoveredTooltip(null)
-            };
-        };
-
-        const NavIcon = ({ icon: Icon, duotone = false, badge = false, isActive = false }) => {
-            if (isHorizontal) {
-                return (
-                    <div className="relative flex-shrink-0 transition-transform duration-150 group-hover/navitem:scale-110">
-                        <Icon
-                            size={16}
-                            fill={duotone ? 'currentColor' : 'none'}
-                            fillOpacity={duotone ? (isActive ? 0.28 : 0.16) : 0}
-                            strokeWidth={isActive ? 2.4 : 2}
-                            className={isActive ? 'text-white' : 'text-slate-600 dark:text-slate-400 group-hover/navitem:text-slate-900 dark:group-hover/navitem:text-white'}
-                        />
-                        {badge && (
-                            <span className="absolute -top-1 -right-1 w-2 h-2 bg-amber-500 rounded-full border border-white dark:border-slate-800 animate-pulse"></span>
-                        )}
-                    </div>
-                );
-            }
-
-            const boxSizeClass = isCollapsed
-                ? 'nav-collapsed-icon w-10 h-10 rounded-xl group-hover/navitem:scale-105 group-hover/navitem:z-20 transition-all duration-150 ease-out'
-                : 'w-6 h-6 rounded-md group-hover/navitem:scale-105 transition-transform duration-150';
-            
-            const svgSize = isCollapsed ? 19 : 14;
-            const styleClasses = isActive 
-                ? 'bg-slate-900 text-white dark:bg-sky-500/20 dark:text-sky-200 border-slate-900 dark:border-sky-400/60 shadow-sm'
-                : 'bg-white/90 dark:bg-slate-800/80 border-slate-300/80 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 group-hover/navitem:bg-white dark:group-hover/navitem:bg-slate-700 group-hover/navitem:text-slate-950 dark:group-hover/navitem:text-white group-hover/navitem:border-slate-400 dark:group-hover/navitem:border-slate-500';
-
-            return (
-                <div className={`relative ${boxSizeClass} border flex items-center justify-center flex-shrink-0 select-none transition-colors ${styleClasses}`}>
-                    <Icon
-                        size={svgSize}
-                        fill={duotone ? 'currentColor' : 'none'}
-                        fillOpacity={duotone ? (isActive ? 0.25 : 0.16) : 0}
-                        strokeWidth={isActive ? 2.3 : 1.95}
-                    />
-                    {badge && (
-                        <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-amber-500 rounded-full border-2 border-white dark:border-slate-900 animate-pulse"></span>
-                    )}
-                </div>
-            );
-        };
-
-        const linkClasses = ({ isActive }) => {
-            if (isHorizontal) {
-                return `group/navitem flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-lg font-semibold text-[11px] sm:text-[12px] tracking-tight shrink-0 transition-colors ${isActive ? 'bg-slate-900 dark:bg-slate-800 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'}`;
-            }
-            if (isCollapsed) {
-                return `nav-collapsed-item group/navitem relative flex items-center justify-center p-1 rounded-xl transition-all duration-150 !overflow-visible my-0.5 ${isActive ? 'nav-collapsed-active' : ''}`;
-            }
-            return `nav-link-premium group/navitem !overflow-visible ${isActive ? 'active' : ''}`;
-        };
-
-        const SectionTitle = ({ title }) => (
-            isHorizontal 
-                ? <div className="hidden shrink-0 px-2 text-[10px] font-black text-slate-500 uppercase">{title}</div>
-                : isCollapsed
-                    ? <div className="nav-collapsed-divider my-2 mx-auto w-5 h-[1px] bg-slate-300/80 dark:bg-slate-800 rounded-full select-none" />
-                    : <div className="pt-3 pb-1 px-2.5 text-[9.5px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest select-none flex items-center gap-1.5">
-                        <span>{title}</span>
-                    </div>
-        );
-
-        const NavItem = ({ to, label, section, icon, duotone = false, badge = false, isExternalActive = null }) => {
-            const checkActive = ({ isActive }) => {
-                const finalActive = isExternalActive !== null ? isExternalActive({ isActive }) : isActive;
-                return linkClasses({ isActive: finalActive });
-            };
-
-            return (
-                <NavLink 
-                    to={to} 
-                    onClick={onClick} 
-                    className={checkActive} 
-                    {...getCollapseTooltipProps(label, section)}
-                >
-                    {({ isActive: navActive }) => {
-                        const active = isExternalActive !== null ? isExternalActive({ isActive: navActive }) : navActive;
-                        return (
-                            <>
-                                {isCollapsed && active && (
-                                    <span className="nav-collapsed-indicator absolute -left-2 top-1/2 -translate-y-1/2 w-1.5 h-6 rounded-r-full shadow-xs z-30 bg-slate-900 dark:bg-sky-400" />
-                                )}
-                                <NavIcon icon={icon} duotone={duotone} badge={badge} isActive={active} />
-                                <NavLabel>{label}</NavLabel>
-                            </>
-                        );
-                    }}
-                </NavLink>
-            );
-        };
-
-        const isHardwareMode = String(businessMode || businessSettings?.businessMode || localStorage.getItem('pos_business_mode') || '').toUpperCase() === 'HARDWARE';
-
-        return (
-            <div
-                onMouseLeave={() => setHoveredTooltip(null)}
-                className={isHorizontal ? "flex items-center gap-1 shrink-0 min-w-max" : isCollapsed ? "space-y-1 flex flex-col items-center" : "space-y-0.5"}
-            >
-                {/* 1. VENTA & CAJA */}
-                {(canAccessPOS || canManageCashShift || canViewSalesHistory || canManageCustomers || canManageReceivables || canAccessCollections) && (
-                    <>
-                        <SectionTitle title="Venta & Caja" />
-                        {canAccessPOS && (
-                            <NavItem to="/pos" label="POS (Venta)" section="Venta & Caja" icon={ShoppingCart} />
-                        )}
-                        {isHardwareMode && (canAccessPOS || canViewSalesHistory) && (
-                            <NavItem to="/quotations" label="Cotizaciones" section="Venta & Caja" icon={FileSpreadsheet} />
-                        )}
-                        {isHardwareMode && (canAccessPOS || canViewSalesHistory) && (
-                            <NavItem to="/delivery-notes" label="Notas de Entrega" section="Venta & Caja" icon={FileText} />
-                        )}
-                        {canManageCashShift && (
-                            <NavItem to="/cash-register" label="Control de Caja" section="Venta & Caja" icon={Banknote} />
-                        )}
-                        {canViewSalesHistory && (
-                            <NavItem to="/sales-manager" label="Gestor de Ventas" section="Venta & Caja" icon={History} duotone={false} />
-                        )}
-                        {canManageCustomers && (
-                            <NavItem to="/customers" label="Clientes" section="Venta & Caja" icon={UsersIcon} />
-                        )}
-                        {canManageReceivables && (
-                            <NavItem to="/accounts-receivable" label="Cobranzas" section="Venta & Caja" icon={DollarSign} duotone={false} />
-                        )}
-                        {canAccessCollections && (
-                            <NavItem 
-                                to="/assets-collections?tab=collections" 
-                                label="Radar de Cobranza" 
-                                section="Venta & Caja" 
-                                icon={Coins} 
-                                isExternalActive={({ isActive }) => isActive && location.search.includes('collections')}
-                            />
-                        )}
-                    </>
-                )}
-
-                {/* 2. CATÁLOGO & ABASTECIMIENTO */}
-                {(canManageInventory || canManageWarehouses || canManagePromotions || canManageSuppliers || canManagePurchases || canManagePayables || canImportCatalog) && (
-                    <>
-                        <SectionTitle title="Catálogo & Stock" />
-                        {canManageInventory && (
-                            <NavItem 
-                                to="/inventory" 
-                                label="Inventario" 
-                                section="Catálogo & Stock" 
-                                icon={Package} 
-                                badge={lowStockItems.length > 0 && !isStockAlertDismissed} 
-                            />
-                        )}
-                        {canManageWarehouses && (
-                            <NavItem 
-                                to="/warehouses" 
-                                label="Almacenes" 
-                                section="Catálogo & Stock" 
-                                icon={Warehouse} 
-                            />
-                        )}
-                        {canManageInventory && !isHardwareMode && (
-                            <NavItem 
-                                to="/lots" 
-                                label="Lotes & Vencimientos" 
-                                section="Catálogo & Stock" 
-                                icon={Clock} 
-                            />
-                        )}
-                        {canManagePromotions && (
-                            <NavItem to="/promotions" label="Ofertas" section="Catálogo & Stock" icon={Tag} />
-                        )}
-                        {(canManageSuppliers || canManagePurchases) && (
-                            <NavItem 
-                                to="/suppliers" 
-                                label="Proveedores" 
-                                section="Catálogo & Stock" 
-                                icon={Truck} 
-                                isExternalActive={({ isActive }) => isActive || location.pathname === '/purchase-orders'}
-                            />
-                        )}
-                        {canManagePayables && (
-                            <NavItem to="/accounts-payable" label="Por Pagar" section="Catálogo & Stock" icon={FileText} />
-                        )}
-                        {canImportCatalog && (
-                            <NavItem to="/catalog-importer" label="Importar Factura" section="Catálogo & Stock" icon={FileSpreadsheet} />
-                        )}
-                    </>
-                )}
-
-                {/* 3. TESORERÍA & FISCAL */}
-                {(canManageExpenses || canManageFiscal) && (
-                    <>
-                        <SectionTitle title={canManageFiscal ? "Tesorería & Fiscal" : "Tesorería & Gastos"} />
-                        {canManageFiscal && (
-                            <NavItem to="/fiscal" label="Gestión Fiscal SENIAT" section="Tesorería & Fiscal" icon={FileSpreadsheet} />
-                        )}
-                        {canManageExpenses && (
-                            <NavItem to="/expenses" label="Gastos Operativos" section="Tesorería & Fiscal" icon={Banknote} />
-                        )}
-                    </>
-                )}
-
-                {/* 4. GERENCIA & AJUSTES */}
-                {(canAccessBI || canViewReports || canManageAccounting || canManagePayroll || canManageAssets || canAccessAudit || canMonitorCashiers || canManageBranches || canManageUsers || canManageSettings || isSuperadmin) && (
-                    <>
-                        <SectionTitle title="Gerencia & Ajustes" />
-                        {canAccessBI && (
-                            <NavItem to="/bi" label="Rendimiento & P&L" section="Gerencia & Ajustes" icon={TrendingUp} duotone={false} />
-                        )}
-                        {canViewReports && (
-                            <NavItem to="/dashboard" label="Estadísticas" section="Gerencia & Ajustes" icon={PieChart} />
-                        )}
-                        {canManageAccounting && (
-                            <NavItem to="/accounting" label="Contabilidad General (PUC)" section="Gerencia & Ajustes" icon={Scale} duotone={false} />
-                        )}
-                        {canManagePayroll && (
-                            <NavItem to="/payroll" label="Nómina & RRHH" section="Gerencia & Ajustes" icon={UsersIcon} />
-                        )}
-                        {canManageAssets && (
-                            <NavItem 
-                                to="/assets-collections?tab=assets" 
-                                label="Activos Fijos" 
-                                section="Gerencia & Ajustes" 
-                                icon={Building2} 
-                                isExternalActive={({ isActive }) => isActive && !location.search.includes('collections')}
-                            />
-                        )}
-                        {canAccessAudit && (
-                            <NavItem to="/audit" label="Auditoría" section="Gerencia & Ajustes" icon={Shield} />
-                        )}
-                        {canMonitorCashiers && (
-                            <NavItem to="/admin/cash-monitoring" label="Monitoreo de Cajas" section="Gerencia & Ajustes" icon={ShieldCheck} />
-                        )}
-                        {canManageBranches && (
-                            <NavItem to="/branches" label="Sucursales" section="Gerencia & Ajustes" icon={Store} />
-                        )}
-                        {canManageUsers && (
-                            <NavItem to="/users" label="Usuarios" section="Gerencia & Ajustes" icon={UserCog} />
-                        )}
-                        {canManageSettings && (
-                            <NavItem to="/settings" label="Ajustes" section="Gerencia & Ajustes" icon={Settings} />
-                        )}
-                        {isSuperadmin && (
-                            <NavItem to="/licenses" label="Licencias" section="Gerencia & Ajustes" icon={Key} />
-                        )}
-                    </>
-                )}
-                <div className="h-16"></div>{/* Bottom Padding */}
-                {isCollapsed && hoveredTooltip && createPortal(
-                    <div
-                        style={{
-                            top: `${hoveredTooltip.top}px`,
-                            left: `${hoveredTooltip.left}px`,
-                            transform: 'translateY(-50%)'
-                        }}
-                        className="fixed z-[99999] pointer-events-none flex items-center animate-in fade-in zoom-in-95 duration-150"
-                    >
-                        <div className="w-2 h-2 bg-slate-900/95 dark:bg-slate-800/95 backdrop-blur-md border-l border-b border-slate-700/80 rotate-45 -mr-1 z-10"></div>
-                        <div className="px-3 py-1.5 rounded-lg bg-slate-900/95 dark:bg-slate-800/95 backdrop-blur-md text-white text-xs font-bold tracking-tight shadow-xl border border-slate-700/80 whitespace-nowrap flex items-center gap-2">
-                            <span>{hoveredTooltip.label}</span>
-                            {hoveredTooltip.section && (
-                                <span className="text-[10px] text-slate-400 font-normal border-l border-slate-700 pl-2">
-                                    {hoveredTooltip.section}
-                                </span>
-                            )}
-                        </div>
-                    </div>,
-                    document.body
-                )}
-            </div>
-        );
+    const handleCloseMobileMenu = useCallback(() => setIsMobileMenuOpen(false), []);
+    const navSharedProps = {
+        user,
+        hasPermission,
+        businessSettings,
+        country,
+        businessMode,
+        lowStockCount: lowStockItems.length,
+        isStockAlertDismissed
     };
 
     const shiftHoursOpen = currentShiftData?.openedAt 
@@ -708,7 +659,7 @@ export default function DashboardLayout() {
                     ref={sidebarScroll.containerRef}
                     className={`flex-1 overflow-y-auto ${isSidebarCollapsed ? 'px-2' : 'px-2'} py-1 pb-16 no-scrollbar relative z-10`}
                 >
-                    <NavLinks isCollapsed={isSidebarCollapsed} />
+                    <SidebarNavLinks isCollapsed={isSidebarCollapsed} {...navSharedProps} />
                 </div>
             </aside>
             )}
@@ -1262,7 +1213,7 @@ export default function DashboardLayout() {
                 {layoutStyle === 'top-nav' && (
                     <div ref={navRef} className="hidden md:flex w-full overflow-x-auto bg-white/95 dark:bg-slate-900/95 border-b border-slate-200 dark:border-slate-800 px-4 no-scrollbar select-none scroll-smooth">
                         <div className="flex gap-2 py-2 w-full max-w-[1900px] mx-auto items-center">
-                            <NavLinks isHorizontal={true} />
+                            <SidebarNavLinks isHorizontal={true} {...navSharedProps} />
                         </div>
                     </div>
                 )}
@@ -1271,7 +1222,7 @@ export default function DashboardLayout() {
                 {layoutStyle === 'floating-dock' && (
                     <div className="fixed bottom-6 lg:bottom-8 left-1/2 -translate-x-1/2 z-[200] hidden md:flex items-center">
                         <div ref={navRef} className="bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 shadow-xl rounded-xl p-2 flex gap-1 sm:gap-2 items-center mx-auto overflow-x-auto no-scrollbar max-w-[95vw] select-none scroll-smooth">
-                            <NavLinks isHorizontal={true} />
+                            <SidebarNavLinks isHorizontal={true} {...navSharedProps} />
                         </div>
                     </div>
                 )}
@@ -1419,7 +1370,7 @@ export default function DashboardLayout() {
                         <div 
                             className="overflow-y-auto pb-4 no-scrollbar flex-1 px-4 bg-white dark:bg-slate-900"
                         >
-                            <NavLinks onClick={() => setIsMobileMenuOpen(false)} />
+                            <SidebarNavLinks onClick={handleCloseMobileMenu} {...navSharedProps} />
                         </div>
                         <div 
                             className="p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t border-slate-200 dark:border-white/10 space-y-2 bg-slate-50 dark:bg-slate-950/80 shrink-0"

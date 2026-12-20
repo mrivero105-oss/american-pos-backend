@@ -134,9 +134,14 @@ class LogisticsService {
     // ==========================================
     // 2. STOCK DESAGREGADO POR ALMACÉN
     // ==========================================
-    static async getWarehouseStock(warehouseId, query = '', companyId = 'default') {
+    static async getWarehouseStock(warehouseId, query = '', companyId = 'default', options = {}) {
+        const effectiveCompanyId = companyId || 'default';
+        const canViewCosts = options?.canViewCosts !== false;
+        const warehouse = await Warehouse.findOne({ where: { id: warehouseId, companyId: effectiveCompanyId } });
+        if (!warehouse) throw new Error('Almacén no encontrado');
+
         const whereStock = { warehouseId };
-        const whereProduct = { companyId: companyId || 'default' };
+        const whereProduct = { companyId: effectiveCompanyId };
 
         if (query) {
             whereProduct[Op.or] = [
@@ -151,7 +156,9 @@ class LogisticsService {
                 model: Product,
                 as: 'Product',
                 where: whereProduct,
-                attributes: ['id', 'name', 'barcode', 'price', 'cost', 'category', 'stockUnit']
+                attributes: canViewCosts
+                    ? ['id', 'name', 'barcode', 'price', 'cost', 'category', 'stockUnit']
+                    : ['id', 'name', 'barcode', 'price', 'category', 'stockUnit']
             }],
             order: [['createdAt', 'DESC']]
         });
@@ -159,8 +166,8 @@ class LogisticsService {
         return stocks.map(s => {
             const p = s.Product || {};
             const qty = parseFloat(s.quantity) || 0;
-            const cost = parseFloat(p.cost) || 0;
-            return {
+            const cost = canViewCosts ? (parseFloat(p.cost) || 0) : undefined;
+            const item = {
                 id: s.id,
                 warehouseId: s.warehouseId,
                 productId: s.productId,
@@ -171,20 +178,24 @@ class LogisticsService {
                 barcode: p.barcode,
                 sku: p.barcode,
                 price: parseFloat(p.price) || 0,
-                cost: cost,
-                valuation: qty * cost,
                 unit: p.stockUnit || 'UND'
             };
+            if (canViewCosts) {
+                item.cost = cost;
+                item.valuation = qty * cost;
+            }
+            return item;
         });
     }
 
     static async adjustStock(warehouseId, productId, newQuantity, reason, userId = 'admin', companyId = 'default') {
+        const effectiveCompanyId = companyId || 'default';
         const t = await sequelize.transaction();
         try {
-            const warehouse = await Warehouse.findByPk(warehouseId, { transaction: t });
+            const warehouse = await Warehouse.findOne({ where: { id: warehouseId, companyId: effectiveCompanyId }, transaction: t });
             if (!warehouse) throw new Error('Almacén no encontrado');
 
-            const product = await Product.findByPk(productId, { transaction: t });
+            const product = await Product.findOne({ where: { id: productId, companyId: effectiveCompanyId }, transaction: t });
             if (!product) throw new Error('Producto no encontrado');
 
             let whStock = await WarehouseStock.findOne({
@@ -541,7 +552,8 @@ class LogisticsService {
     }
 
     static async createInventoryCount(warehouseId, countedBy = '', blindCount = true, companyId = 'default') {
-        const warehouse = await Warehouse.findByPk(warehouseId);
+        const effectiveCompanyId = companyId || 'default';
+        const warehouse = await Warehouse.findOne({ where: { id: warehouseId, companyId: effectiveCompanyId } });
         if (!warehouse) throw new Error('Almacén no encontrado');
 
         // Capturar snapshot de todos los productos y su stock actual en este almacén
@@ -550,6 +562,7 @@ class LogisticsService {
             include: [{
                 model: Product,
                 as: 'Product',
+                where: { companyId: effectiveCompanyId },
                 attributes: ['id', 'name', 'barcode', 'cost', 'price']
             }]
         });
@@ -725,9 +738,10 @@ class LogisticsService {
     // 5. LISTAS DE PRECIOS MULTINIVEL
     // ==========================================
     static async getPriceLists(companyId = 'default') {
+        const effectiveCompanyId = companyId || 'default';
         let lists = await PriceList.findAll({
-            where: { companyId: companyId || 'default' },
-            include: [{ model: ProductPrice, as: 'ProductPrices' }],
+            where: { companyId: effectiveCompanyId },
+            include: [{ model: ProductPrice, as: 'ProductPrices', where: { companyId: effectiveCompanyId }, required: false }],
             order: [['isDefault', 'DESC'], ['createdAt', 'ASC']]
         });
 
@@ -816,51 +830,75 @@ class LogisticsService {
     }
 
     static async deletePriceList(id, companyId = 'default') {
-        const priceList = await PriceList.findOne({ where: { id, companyId: companyId || 'default' } });
+        const effectiveCompanyId = companyId || 'default';
+        const priceList = await PriceList.findOne({ where: { id, companyId: effectiveCompanyId } });
         if (!priceList) throw new Error('Lista de precios no encontrada');
         if (priceList.isDefault) throw new Error('No se puede eliminar la lista de precios predeterminada');
 
-        await ProductPrice.destroy({ where: { priceListId: id } });
+        await ProductPrice.destroy({ where: { priceListId: id, companyId: effectiveCompanyId } });
         await priceList.destroy();
         return { success: true, message: 'Lista de precios eliminada' };
     }
 
-    static async setProductPrice(priceListId, productId, price, minQuantity = 1) {
-        let pp = await ProductPrice.findOne({ where: { priceListId, productId } });
+    static async setProductPrice(priceListId, productId, price, minQuantity = 1, companyId = 'default') {
+        const effectiveCompanyId = companyId || 'default';
+        const priceList = await PriceList.findOne({ where: { id: priceListId, companyId: effectiveCompanyId } });
+        if (!priceList) throw new Error('Lista de precios no encontrada');
+
+        const product = await Product.findOne({ where: { id: productId, companyId: effectiveCompanyId } });
+        if (!product) throw new Error('Producto no encontrado');
+
+        const parsedPrice = parseFloat(price);
+        if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+            throw new Error('Precio inválido');
+        }
+        const parsedMinQty = Number.isFinite(parseFloat(minQuantity)) && parseFloat(minQuantity) > 0
+            ? parseFloat(minQuantity)
+            : 1;
+
+        let pp = await ProductPrice.findOne({
+            where: { priceListId, productId, minQuantity: parsedMinQty, companyId: effectiveCompanyId }
+        });
         if (pp) {
-            await pp.update({ price: parseFloat(price) || 0, minQuantity: parseFloat(minQuantity) || 1 });
+            await pp.update({ price: parsedPrice, minQuantity: parsedMinQty });
         } else {
             pp = await ProductPrice.create({
                 id: 'pp_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+                companyId: effectiveCompanyId,
                 priceListId,
                 productId,
-                price: parseFloat(price) || 0,
-                minQuantity: parseFloat(minQuantity) || 1
+                price: parsedPrice,
+                minQuantity: parsedMinQty
             });
         }
         return pp;
     }
 
-    static async calculatePriceForProduct(productId, priceListId = null, quantity = 1) {
-        const product = await Product.findByPk(productId);
+    static async calculatePriceForProduct(productId, priceListId = null, quantity = 1, companyId = 'default') {
+        const effectiveCompanyId = companyId || 'default';
+        const product = await Product.findOne({ where: { id: productId, companyId: effectiveCompanyId } });
         if (!product) return 0;
         const basePrice = parseFloat(product.price) || 0;
 
         if (!priceListId) return basePrice;
 
-        const priceList = await PriceList.findByPk(priceListId);
+        const priceList = await PriceList.findOne({ where: { id: priceListId, companyId: effectiveCompanyId } });
         if (!priceList || !priceList.isActive) return basePrice;
 
-        if (priceList.type === 'FIXED') {
-            const customPrice = await ProductPrice.findOne({
-                where: { 
-                    priceListId, 
-                    productId,
-                    minQuantity: { [Op.lte]: quantity }
-                },
-                order: [['minQuantity', 'DESC']]
-            });
-            if (customPrice) return parseFloat(customPrice.price) || basePrice;
+        const customPrice = await ProductPrice.findOne({
+            where: {
+                companyId: effectiveCompanyId,
+                priceListId,
+                productId,
+                minQuantity: { [Op.lte]: quantity }
+            },
+            order: [['minQuantity', 'DESC']]
+        });
+        if (customPrice && customPrice.price !== null && customPrice.price !== undefined) {
+            const fixedVal = parseFloat(customPrice.price);
+            if (Number.isFinite(fixedVal) && fixedVal >= 0) {
+                return fixedVal;
+            }
         }
 
         // Porcentaje sobre base

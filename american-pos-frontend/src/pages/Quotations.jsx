@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import api from '../services/api';
+import { db } from '../services/db';
 import { FileText, Plus, Search, Trash2, ExternalLink, Calendar, CheckCircle, Clock, Eye, Printer, X, FileDown, MessageCircle, AlertTriangle } from 'lucide-react';
 import { formatMoney, fetchGlobalSettings, formatStock, formatStockUnit } from '../utils/format';
 import { downloadFormalDocumentPdf } from '../utils/mobilePdfReceipt';
@@ -53,9 +54,27 @@ export default function Quotations() {
         try {
             setLoading(true);
             const res = await api.get('/quotations');
-            setQuotations(res.data);
+            const remote = Array.isArray(res.data) ? res.data : [];
+            setQuotations(remote);
+            try {
+                if (remote.length > 0 && typeof db?.putAll === 'function') {
+                    await db.putAll('quotations', remote);
+                }
+            } catch (cacheErr) {
+                console.warn('[Quotations] No se pudo actualizar caché local:', cacheErr?.message || cacheErr);
+            }
         } catch (error) {
             console.error('Error fetching quotations:', error);
+            try {
+                const cached = typeof db?.getAll === 'function' ? await db.getAll('quotations') : [];
+                if (Array.isArray(cached) && cached.length > 0) {
+                    setQuotations(cached.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)));
+                    toast('Mostrando cotizaciones locales (modo offline)', { icon: '📡' });
+                    return;
+                }
+            } catch (offlineErr) {
+                console.warn('[Quotations] Error leyendo caché offline:', offlineErr?.message || offlineErr);
+            }
             toast.error('Error al cargar cotizaciones');
         } finally {
             setLoading(false);
@@ -83,9 +102,13 @@ export default function Quotations() {
 
     const handleConvertToSale = async (quote) => {
         try {
-            const { data } = await api.post(`/quotations/${quote.id}/convert`, { useCurrentPrices: false });
+            // Revalidación read-only (sin convertedSaleId) solicitando precios actualizados del catálogo
+            const { data } = await api.post(`/quotations/${quote.id}/convert`, { recalculatePrices: true });
             const priceChanges = Array.isArray(data?.priceChanges) ? data.priceChanges : [];
             const stockWarnings = Array.isArray(data?.stockWarnings) ? data.stockWarnings : [];
+            const recalculatedItems = Array.isArray(data?.items) && data.items.length > 0
+                ? data.items
+                : (Array.isArray(data?.updatedItems) && data.updatedItems.length > 0 ? data.updatedItems : (quote.items || []));
 
             if (priceChanges.length > 0 || stockWarnings.length > 0) {
                 const warnings = [];
@@ -102,15 +125,16 @@ export default function Quotations() {
                     variant: 'warning',
                     confirmText: 'Cargar con precios actuales',
                     action: () => {
-                        const updatedItems = Array.isArray(data?.updatedItems) && data.updatedItems.length > 0
-                            ? data.updatedItems
-                            : (quote.items || []);
-                        navigate('/pos', { state: { fromQuote: { ...quote, items: updatedItems } } });
+                        navigate('/pos', { state: { fromQuote: { ...quote, items: recalculatedItems } } });
                     }
                 });
                 return;
             }
         } catch (err) {
+            if (err?.response?.status === 409) {
+                toast.error(err.response?.data?.error || 'Esta cotización ya fue convertida previamente.');
+                return;
+            }
             console.warn('[Quotations] Verificación previa de conversión omitida:', err?.message);
         }
         navigate('/pos', { state: { fromQuote: quote } });
@@ -140,10 +164,12 @@ export default function Quotations() {
             return;
         }
         const num = quote.quotationNumber || `#${String(quote.id || '').slice(-6).toUpperCase()}`;
-        const itemsText = (Array.isArray(quote.items) ? quote.items : [])
+        const allItems = Array.isArray(quote.items) ? quote.items : [];
+        const itemsText = allItems
             .slice(0, 12)
             .map(it => `• ${formatStock(it.quantity, 3)} ${formatStockUnit(it.stockUnit || 'u')} x ${it.name} — ${formatMoney(it.subtotal || (Number(it.price) * Number(it.quantity)))}`)
             .join('\n');
+        const extraItemsLine = allItems.length > 12 ? `… (+${allItems.length - 12} artículo(s) más en el PDF adjunto)` : null;
         const msg = [
             `*PRESUPUESTO ${num}*`,
             businessSettings?.name ? `Empresa: ${businessSettings.name}` : null,
@@ -151,6 +177,7 @@ export default function Quotations() {
             quote.projectName ? `Obra / Referencia: ${quote.projectName}` : null,
             '',
             itemsText,
+            extraItemsLine,
             '',
             `*TOTAL COTIZADO: ${formatMoney(quote.total)}*`,
             quote.validUntil || quote.expiresAt ? `Validez hasta: ${new Date(quote.validUntil || quote.expiresAt).toLocaleDateString()}` : null
@@ -337,7 +364,7 @@ export default function Quotations() {
 
             {/* Modal de Detalle */}
             {isModalOpen && selectedQuote && (
-                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-white dark:bg-slate-900/50 backdrop-blur-sm p-4 animate-in fade-in duration-300">
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 dark:bg-slate-950/70 backdrop-blur-sm p-4 animate-in fade-in duration-300">
                     <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[90dvh] border dark:border-slate-700 animate-in zoom-in-95 duration-300 pb-safe">
                         <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-700 flex justify-between items-center bg-slate-50 dark:bg-slate-800 shrink-0">
                             <h2 className="text-xl font-bold text-slate-800 dark:text-white">Detalles de Cotización</h2>

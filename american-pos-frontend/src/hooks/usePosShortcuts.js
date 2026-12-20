@@ -79,6 +79,7 @@ export const usePosShortcuts = (props) => {
 
             // F4: Focus Search
             if (e.key === 'F4') {
+                if (isActionModalOpen || isCheckoutOpen || isReceiptOpen) return;
                 e.preventDefault();
                 if (searchInputRef.current?.value) {
                     setSearchTerm('');
@@ -141,13 +142,13 @@ export const usePosShortcuts = (props) => {
             }
             
             // F3: Add Manual Item
-            if (e.key === 'F3' && !isActionModalOpen) {
+            if (e.key === 'F3' && !isActionModalOpen && !isCheckoutOpen && !isReceiptOpen) {
                 e.preventDefault();
                 setActionDialog({ isOpen: true, type: 'ADD_MANUAL', data: { defaultValue: 'Varios' } });
             }
             
-            // F6 (sin Shift/Alt/Ctrl): Clear Cart Direct (evita colisión con Shift+F6 de Control de Caja)
-            if (e.key === 'F6' && !e.shiftKey && !e.altKey && !e.ctrlKey && cartLength > 0 && !isActionModalOpen) {
+            // F6 (sin Shift/Alt/Ctrl): Clear Cart Direct (evita colisión con Shift+F6 de Control de Caja y nunca vacía durante cobro)
+            if (e.key === 'F6' && !e.shiftKey && !e.altKey && !e.ctrlKey && cartLength > 0 && !isActionModalOpen && !isCheckoutOpen && !isReceiptOpen) {
                 e.preventDefault();
                 const { handleClearCart } = propsRef.current;
                 if (typeof handleClearCart === 'function') {
@@ -172,7 +173,7 @@ export const usePosShortcuts = (props) => {
             // CTRL + S: Save Quotation
             if (e.ctrlKey && e.key === 's') {
                 e.preventDefault();
-                if (cartLength > 0) handleSaveQuotation();
+                if (cartLength > 0 && !isActionModalOpen && !isCheckoutOpen && !isReceiptOpen) handleSaveQuotation();
             }
             
             // Delete: Remove last item from cart

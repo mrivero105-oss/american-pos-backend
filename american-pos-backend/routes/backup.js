@@ -4,7 +4,7 @@ const { exec, execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
-const { requirePermission } = require('../middleware/auth');
+const { isSuperAdmin } = require('../middleware/auth');
 const validate = require('../middleware/validate');
 const {
     exploreBackupSchema,
@@ -94,14 +94,36 @@ const readFileHead = (targetPath, numBytes = 16) => {
     }
 };
 
-// Inspección anti-RCE para respaldos .sql antes de pasarlos a psql:
-// bloquea metacomandos psql (\!, \i, \o, \g |, \copy, etc.) y COPY ... PROGRAM fuera de bloques COPY FROM stdin
+// Inspección anti-RCE multilínea para respaldos .sql antes de pasarlos a psql:
+// bloquea metacomandos psql (\!, \i, \o, \g |, \copy, etc.), COPY ... PROGRAM (incluso multilínea
+// o con comentarios /*...*/ intercalados), funciones peligrosas de superusuario y lenguaje C.
 const assertSafeSqlBackupFile = async (sqlPath) => {
     const readline = require('readline');
     const stream = fs.createReadStream(sqlPath, { encoding: 'utf8' });
     const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
     let inCopyStdin = false;
+    let inBlockComment = false;
     let lineNo = 0;
+    let statementBuf = '';
+    let statementStartLine = 1;
+
+    const inspectSqlStatement = (rawStmt, startLine) => {
+        const normalized = String(rawStmt || '').replace(/\s+/g, ' ').trim();
+        if (!normalized) return;
+
+        if (/\bCOPY\b[\s\S]*\bPROGRAM\b/i.test(normalized)) {
+            throw new Error(`SECURITY_BLOCK: El archivo SQL contiene una sentencia COPY ... PROGRAM prohibida (línea ${startLine}).`);
+        }
+        if (/\b(?:lo_import|lo_export|pg_read_file|pg_read_binary_file|pg_write_file|pg_ls_dir|pg_execute_server_program)\s*\(/i.test(normalized)) {
+            throw new Error(`SECURITY_BLOCK: El archivo SQL invoca una función de sistema/archivos prohibida (línea ${startLine}).`);
+        }
+        if (/\b(?:ALTER|CREATE)\s+(?:ROLE|USER)\b/i.test(normalized)) {
+            throw new Error(`SECURITY_BLOCK: El archivo SQL intenta crear o alterar roles PostgreSQL (línea ${startLine}).`);
+        }
+        if (/\bCREATE\b[\s\S]*\b(?:FUNCTION|PROCEDURE)\b[\s\S]*\bLANGUAGE\s+(?:'?c'?|'?internal'?|'?plpython\w*'?|'?plperl\w*'?|'?plsh'?)\b/i.test(normalized)) {
+            throw new Error(`SECURITY_BLOCK: El archivo SQL intenta registrar una función en lenguaje no confiable (línea ${startLine}).`);
+        }
+    };
 
     try {
         for await (const rawLine of rl) {
@@ -113,21 +135,90 @@ const assertSafeSqlBackupFile = async (sqlPath) => {
                 }
                 continue;
             }
-            if (!trimmed || trimmed.startsWith('--')) continue;
 
-            if (/^COPY\s+.+\s+FROM\s+stdin\s*;/i.test(trimmed)) {
-                inCopyStdin = true;
-                continue;
-            }
-            if (/\bCOPY\b[\s\S]*\bPROGRAM\b/i.test(trimmed)) {
-                throw new Error(`SECURITY_BLOCK: El archivo SQL contiene una sentencia COPY ... PROGRAM prohibida (línea ${lineNo}).`);
-            }
             if (trimmed.startsWith('\\')) {
                 // Solo se permiten directivas seguras emitidas por pg_dump (\restrict, \unrestrict)
                 if (!/^\\(?:restrict|unrestrict)\b/i.test(trimmed)) {
                     throw new Error(`SECURITY_BLOCK: El archivo SQL contiene un metacomando psql no permitido en la línea ${lineNo}.`);
                 }
+                continue;
             }
+
+            // Eliminar comentarios /* ... */ multilínea y -- de línea preservando delimitadores
+            let cleanLine = '';
+            let i = 0;
+            let inSingleQuote = false;
+            while (i < rawLine.length) {
+                const ch = rawLine[i];
+                const next = rawLine[i + 1];
+                if (inBlockComment) {
+                    if (ch === '*' && next === '/') {
+                        inBlockComment = false;
+                        cleanLine += ' ';
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    continue;
+                }
+                if (ch === "'") {
+                    inSingleQuote = !inSingleQuote;
+                    cleanLine += ch;
+                    i += 1;
+                    continue;
+                }
+                if (!inSingleQuote && ch === '/' && next === '*') {
+                    inBlockComment = true;
+                    cleanLine += ' ';
+                    i += 2;
+                    continue;
+                }
+                if (!inSingleQuote && ch === '-' && next === '-') {
+                    break;
+                }
+                cleanLine += ch;
+                i += 1;
+            }
+
+            const cleanedTrim = cleanLine.trim();
+            if (!cleanedTrim) continue;
+
+            // Detectar metacomandos psql que puedan aparecer tras espacios o en la misma línea
+            if (cleanedTrim.startsWith('\\') && !/^\\(?:restrict|unrestrict)\b/i.test(cleanedTrim)) {
+                throw new Error(`SECURITY_BLOCK: El archivo SQL contiene un metacomando psql no permitido en la línea ${lineNo}.`);
+            }
+
+            if (!statementBuf) statementStartLine = lineNo;
+            statementBuf += (statementBuf ? ' ' : '') + cleanedTrim;
+
+            // Cortar por punto y coma fuera de comillas simples
+            let parts = [];
+            let cur = '';
+            let q = false;
+            for (let k = 0; k < statementBuf.length; k++) {
+                const c = statementBuf[k];
+                if (c === "'") q = !q;
+                if (c === ';' && !q) {
+                    parts.push(cur + ';');
+                    cur = '';
+                } else {
+                    cur += c;
+                }
+            }
+            statementBuf = cur.trim();
+
+            for (const stmt of parts) {
+                const sTrim = stmt.trim();
+                inspectSqlStatement(sTrim, statementStartLine);
+                if (/^COPY\s+.+\s+FROM\s+stdin\s*;$/i.test(sTrim)) {
+                    inCopyStdin = true;
+                }
+                statementStartLine = lineNo;
+            }
+        }
+
+        if (statementBuf.trim()) {
+            inspectSqlStatement(statementBuf, statementStartLine);
         }
     } finally {
         rl.close();
@@ -303,7 +394,8 @@ const restoreExtractedSnapshotDir = async (tempExtractPath, mediaRootDir) => {
     } catch (_cErr) {}
 };
 
-router.use(requirePermission('canManageSettings'));
+// Los respaldos PostgreSQL abarcan la instancia completa y ejecutan psql con privilegios elevados: solo Dueño/SuperAdmin
+router.use(isSuperAdmin);
 
 const getAllowedBackupRoots = () => {
     const os = require('os');
@@ -700,8 +792,11 @@ const executeUnifiedRestore = async (resolvedSourcePath, password, res) => {
 
     try {
         if (path.extname(resolvedSourcePath).toLowerCase() === '.enc' || backupEncryptionService.isEncrypted(resolvedSourcePath)) {
-            const os = require('os');
-            const rawDecrypted = path.join(os.tmpdir(), `isaac_restore_plain_${Date.now()}_${Math.random().toString(16).slice(2, 8)}.bin`);
+            const privateRestoreDir = path.join(backupDir, '.tmp_restore');
+            if (!fs.existsSync(privateRestoreDir)) {
+                fs.mkdirSync(privateRestoreDir, { recursive: true, mode: 0o700 });
+            }
+            const rawDecrypted = path.join(privateRestoreDir, `isaac_restore_plain_${Date.now()}_${Math.random().toString(16).slice(2, 8)}.bin`);
             backupEncryptionService.decryptFile(resolvedSourcePath, rawDecrypted, password);
 
             const head = readFileHead(rawDecrypted, 16);
@@ -879,4 +974,5 @@ router.delete('/:filename', async (req, res) => {
     }
 });
 
+router.assertSafeSqlBackupFile = assertSafeSqlBackupFile;
 module.exports = router;

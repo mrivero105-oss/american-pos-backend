@@ -4,7 +4,7 @@ import { consolidateLooseUnitsToWholesale } from '../utils/productFamilies';
 import { playScanSound, playErrorSound, playDeleteSound } from '../utils/sounds';
 import { speakAI } from '../utils/tts';
 import { hapticTap } from '../utils/haptics';
-import { isFractionalProduct, formatStockUnit, isScaleWeighedProduct } from '../utils/format';
+import { isFractionalProduct, formatStockUnit, isScaleWeighedProduct, resolvePriceListUnitPrice } from '../utils/format';
 
 /**
  * useCartManager - Enterprise Modular Cart Controller
@@ -19,6 +19,7 @@ export function useCartManager({
     setCart,
     localCart,
     allProducts,
+    activePriceList = null,
     stationConfig = {},
     uiHelpers = {}
 }) {
@@ -171,6 +172,7 @@ export function useCartManager({
 
         let itemPrice = Number(product.price);
         let displayName = product.name;
+        const isBaseUnitItem = !presId && !isBulkSale && !isMidBulkSale;
         if (presId) {
             itemPrice = Number(presentation.price);
             const cleanPrName = String(presentation.name || '').trim();
@@ -183,6 +185,18 @@ export function useCartManager({
             itemPrice = midBulkPrice;
             displayName = `${product.name} (${midBulkUnitName} x${unitsPerMidBulk})`;
         }
+
+        const baseUnlistedPrice = itemPrice;
+        const applyTariffIfNeeded = (qtyVal) => {
+            if (!activePriceList || product.isCustom || isServiceItem) return baseUnlistedPrice;
+            return resolvePriceListUnitPrice({
+                basePrice: baseUnlistedPrice,
+                activePriceList,
+                productId: product.id,
+                quantity: qtyVal,
+                isBaseUnitItem
+            });
+        };
 
         // State Update (Cart)
         setCart(currentCart => {
@@ -213,17 +227,27 @@ export function useCartManager({
                 if (newQty === 0) {
                     newCart.splice(existingIndex, 1);
                 } else {
-                    newCart[existingIndex] = { ...newCart[existingIndex], quantity: newQty };
+                    const updatedPrice = applyTariffIfNeeded(newQty);
+                    newCart[existingIndex] = {
+                        ...newCart[existingIndex],
+                        quantity: newQty,
+                        _baseUnitPrice: newCart[existingIndex]._baseUnitPrice ?? baseUnlistedPrice,
+                        _appliedPriceListId: activePriceList?.id ? String(activePriceList.id) : null,
+                        price: updatedPrice
+                    };
                     if (finalQtyOffset > 0 && !product.isCustom) speakAI(`${displayName}, ahora son ${newQty}`);
                 }
             } else if (finalQtyOffset > 0) {
+                const pricedForQty = applyTariffIfNeeded(finalQtyOffset);
                 newCart = [...currentCart, { 
                     ...product, 
                     id: cartItemId,
                     productId: product.id,
                     name: displayName,
                     originalName: product.name,
-                    price: itemPrice,
+                    price: pricedForQty,
+                    _baseUnitPrice: baseUnlistedPrice,
+                    _appliedPriceListId: activePriceList?.id ? String(activePriceList.id) : null,
                     presentationId: presId || null,
                     presentationName: presentation?.name || null,
                     factorConversion: effectiveMultiplier,
@@ -262,7 +286,8 @@ export function useCartManager({
         setActionDialog, 
         setCart, 
         setLastAddedId, 
-        setSelectedIndex
+        setSelectedIndex,
+        activePriceList
     ]);
 
     /**
@@ -307,7 +332,22 @@ export function useCartManager({
         }
 
         addToCartOptimistic(prev => {
-            const mapped = prev.map(p => p.id === id ? { ...p, quantity } : p);
+            const mapped = prev.map(p => {
+                if (p.id !== id) return p;
+                if (activePriceList && !p.isCustom && !isServiceItem) {
+                    const isBaseUnit = !p.presentationId && !p.isBulk && !p.isMidBulk;
+                    const baseRef = Number(p._baseUnitPrice ?? p.price) || 0;
+                    const nextPrice = resolvePriceListUnitPrice({
+                        basePrice: baseRef,
+                        activePriceList,
+                        productId: baseProductId,
+                        quantity,
+                        isBaseUnitItem: isBaseUnit
+                    });
+                    return { ...p, quantity, _baseUnitPrice: baseRef, _appliedPriceListId: String(activePriceList.id), price: nextPrice };
+                }
+                return { ...p, quantity };
+            });
             return consolidateLooseUnitsToWholesale(mapped, product);
         });
 
@@ -316,7 +356,7 @@ export function useCartManager({
             const unitLabel = isFractional ? formatStockUnit(product.stockUnit, isScaleWeighedProduct(product)) : (item.isBulk ? (product.bulkUnitName || 'paquetes') : (item.isMidBulk ? (product.midBulkUnitName || 'medias') : 'unidades'));
             speakAI(`Actualizado a ${quantity} ${unitLabel}`);
         }
-    }, [allProducts, showNotification, addToCartOptimistic]);
+    }, [allProducts, showNotification, addToCartOptimistic, activePriceList]);
 
     /**
      * Cycle between unit, mid-bulk, bulk, or dynamic presentations
@@ -357,7 +397,17 @@ export function useCartManager({
 
                 const baseName = item.originalName || product.name || item.name;
                 const newCartItemId = targetPres ? `${baseProductId}__pres_${targetPres.id}` : baseProductId;
-                const newPrice = targetPres ? Number(targetPres.price) : Number(product.price);
+                const baseNewPrice = targetPres ? Number(targetPres.price) : Number(product.price);
+                const isBaseAfterToggle = !targetPres;
+                const newPrice = activePriceList && !item.isCustom && !item.isService
+                    ? resolvePriceListUnitPrice({
+                        basePrice: baseNewPrice,
+                        activePriceList,
+                        productId: baseProductId,
+                        quantity: item.quantity,
+                        isBaseUnitItem: isBaseAfterToggle
+                    })
+                    : baseNewPrice;
                 const cleanTargetName = String(targetPres?.name || '').trim();
                 const hasFactorInTargetName = /\(\d+/.test(cleanTargetName) || /x\s*\d+/i.test(cleanTargetName);
                 const newDisplayName = targetPres
@@ -377,6 +427,8 @@ export function useCartManager({
                     isBulk: false,
                     isMidBulk: false,
                     isAutoConsolidated: false,
+                    _baseUnitPrice: baseNewPrice,
+                    _appliedPriceListId: activePriceList?.id ? String(activePriceList.id) : null,
                     price: newPrice,
                     Presentations: presList
                 };
@@ -430,6 +482,17 @@ export function useCartManager({
                 stateLabel = midBulkUnitName;
             }
 
+            const baseNewPrice = newPrice;
+            const pricedAfterToggle = activePriceList && !item.isCustom && !item.isService
+                ? resolvePriceListUnitPrice({
+                    basePrice: baseNewPrice,
+                    activePriceList,
+                    productId: baseProductId,
+                    quantity: item.quantity,
+                    isBaseUnitItem: !isNextBulk && !isNextMid
+                })
+                : baseNewPrice;
+
             const newCart = [...currentCart];
             newCart[itemIndex] = {
                 ...item,
@@ -439,7 +502,9 @@ export function useCartManager({
                 originalName: baseName,
                 isBulk: isNextBulk,
                 isMidBulk: isNextMid,
-                price: newPrice,
+                _baseUnitPrice: baseNewPrice,
+                _appliedPriceListId: activePriceList?.id ? String(activePriceList.id) : null,
+                price: pricedAfterToggle,
                 unitsPerBulk: unitsPerBulk,
                 bulkPrice: bulkPrice,
                 bulkUnitName: bulkUnitName,
@@ -453,7 +518,7 @@ export function useCartManager({
             if (!product.isCustom) speakAI(`Cambiado a ${stateLabel}`);
             return newCart;
         });
-    }, [allProducts, setCart]);
+    }, [allProducts, setCart, activePriceList]);
 
     /**
      * Apply tier wholesale suggestion

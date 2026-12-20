@@ -11,8 +11,20 @@ const precision = require('../utils/precision');
 
 async function generateNextQuotationNumber(companyId) {
     try {
-        const count = await Quotation.count({ where: { companyId } });
-        return `COT-${String(count + 1).padStart(6, '0')}`;
+        const existing = await Quotation.findAll({
+            where: { companyId },
+            attributes: ['quotationNumber'],
+            raw: true
+        });
+        let maxNum = 0;
+        for (const row of (existing || [])) {
+            const m = String(row?.quotationNumber || '').match(/(\d+)$/);
+            if (m) {
+                const n = parseInt(m[1], 10);
+                if (Number.isFinite(n) && n > maxNum) maxNum = n;
+            }
+        }
+        return `COT-${String(maxNum + 1).padStart(6, '0')}`;
     } catch (_) {
         return `COT-${String(Date.now()).slice(-6)}`;
     }
@@ -99,7 +111,7 @@ const buildQuotationOwnerScope = (req, id = null) => {
 };
 
 // GET quotation by ID
-router.get('/:id', async (req, res) => {
+router.get('/:id', requirePermission(['canAccessPOS', 'canManageQuotations', 'canViewSalesHistory']), async (req, res) => {
     try {
         const quote = await Quotation.findOne({
             where: buildQuotationOwnerScope(req, req.params.id)
@@ -177,10 +189,22 @@ router.post('/:id/convert', requirePermission(['canAccessPOS', 'canManageQuotati
 
         const { recalculatePrices = false, convertedSaleId = null } = req.body || {};
         if (convertedSaleId) {
+            if (quote.status === 'converted' && quote.convertedSaleId && String(quote.convertedSaleId) !== String(convertedSaleId)) {
+                return res.status(409).json({
+                    error: 'Esta cotización ya fue convertida a venta previamente.',
+                    convertedSaleId: quote.convertedSaleId
+                });
+            }
             await quote.update({ status: 'converted', convertedSaleId: String(convertedSaleId) });
             return res.json({
                 success: true,
                 quotation: decorateQuotationExpiration(quote)
+            });
+        }
+        if (quote.status === 'converted') {
+            return res.status(409).json({
+                error: 'Esta cotización ya fue convertida a venta previamente.',
+                convertedSaleId: quote.convertedSaleId || null
             });
         }
 

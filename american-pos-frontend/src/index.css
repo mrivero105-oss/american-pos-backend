@@ -203,6 +203,9 @@ button, a, input, select, textarea, [role="button"], .card-tactical, .touch-mani
   --color-primary-900: var(--app-primary-900);
   --color-primary-950: var(--app-primary-950);
 
+  --color-slate-750: #293548;
+  --color-slate-850: #172033;
+
   --color-midnight-50: #f8fafc;
   --color-midnight-100: #f1f5f9;
   --color-midnight-200: #e2e8f0;
@@ -1086,19 +1089,19 @@ html:not(.dark) {
 }
 /* MOBILE_STRIP_DESKTOP_END */
 
-/* Soft & Ergonomic Dark Mode Typography (No harsh white halation) */
-.dark:not(.oled) .text-slate-900,
-.dark:not(.oled) .text-slate-800,
-.dark:not(.oled) .text-slate-700 {
+/* Soft & Ergonomic Dark Mode Typography (No harsh white halation, preservando contraste sobre superficies claras .bg-white) */
+.dark:not(.oled) .text-slate-900:not(.bg-white):not(.bg-white *),
+.dark:not(.oled) .text-slate-800:not(.bg-white):not(.bg-white *),
+.dark:not(.oled) .text-slate-700:not(.bg-white):not(.bg-white *) {
   color: #e2e8f0 !important;
 }
 
-.dark:not(.oled) .text-slate-600,
-.dark:not(.oled) .text-slate-500 {
+.dark:not(.oled) .text-slate-600:not(.bg-white):not(.bg-white *),
+.dark:not(.oled) .text-slate-500:not(.bg-white):not(.bg-white *) {
   color: #94a3b8 !important;
 }
 
-.dark:not(.oled) .text-slate-400 {
+.dark:not(.oled) .text-slate-400:not(.bg-white):not(.bg-white *) {
   color: #64748b !important;
 }
 

@@ -3,6 +3,7 @@ const { sequelize } = require('../connection');
 
 const ProductPrice = sequelize.define('ProductPrice', {
     id: { type: DataTypes.STRING, primaryKey: true },
+    companyId: { type: DataTypes.STRING, allowNull: false, defaultValue: 'default' },
     priceListId: { type: DataTypes.STRING, allowNull: false },
     productId: { type: DataTypes.STRING, allowNull: false },
     price: { 

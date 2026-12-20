@@ -6,7 +6,7 @@
  * estadísticas extendidas e índices B-Tree/GIN.
  */
 
-const TARGET_SCHEMA_VERSION = 240601;
+const TARGET_SCHEMA_VERSION = 240602;
 const POST_CONNECT_SCHEMA_MARKER = `post_connect:${TARGET_SCHEMA_VERSION}`;
 
 // Conservado por compatibilidad de exportación; el esquema en PostgreSQL se gestiona vía runPostConnectMigrations
@@ -456,6 +456,7 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "quotationNumber" VARCHAR(64);',
             'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "customerPhone" VARCHAR(80);',
             'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "customerEmail" VARCHAR(160);',
+            'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "customerDocument" VARCHAR(80);',
             'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "projectName" VARCHAR(255);',
             'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "branchId" VARCHAR(255);',
             'ALTER TABLE "Quotations" ADD COLUMN IF NOT EXISTS "subtotal" NUMERIC(20, 6) DEFAULT 0;',
@@ -476,8 +477,9 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             'ALTER TABLE "Promotions" ADD COLUMN IF NOT EXISTS "minQuantityUnit" VARCHAR(20) DEFAULT \'kg\';',
             'ALTER TABLE "Promotions" ADD COLUMN IF NOT EXISTS "minUnits" INTEGER DEFAULT 0;',
 
-            // BranchStocks
-            'ALTER TABLE "BranchStocks" ADD COLUMN IF NOT EXISTS "companyId" VARCHAR(255) DEFAULT \'default\';'
+            // BranchStocks & ProductPrices (aislamiento multi-tenant + RLS)
+            'ALTER TABLE "BranchStocks" ADD COLUMN IF NOT EXISTS "companyId" VARCHAR(255) DEFAULT \'default\';',
+            'ALTER TABLE "ProductPrices" ADD COLUMN IF NOT EXISTS "companyId" VARCHAR(255) DEFAULT \'default\';'
         ];
 
         for (const sql of pgAlters) {
@@ -801,7 +803,22 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             // La tabla puede no existir aún en la primera corrida
         }
 
+        // 5b. Backfill de companyId en ProductPrices desde PriceLists (para RLS PG16)
+        try {
+            await sequelize.query(`
+                UPDATE "ProductPrices" pp
+                SET "companyId" = pl."companyId"
+                FROM "PriceLists" pl
+                WHERE pp."priceListId" = pl."id"
+                  AND pl."companyId" IS NOT NULL
+                  AND (pp."companyId" IS NULL OR pp."companyId" = 'default')
+            `);
+        } catch (_ppBackfillErr) {
+            // La tabla puede no existir aún en entornos parciales
+        }
+
         const indexes = [
+            'CREATE INDEX IF NOT EXISTS idx_product_prices_company_list_prod ON "ProductPrices" ("companyId", "priceListId", "productId", "minQuantity" DESC)',
             'CREATE INDEX IF NOT EXISTS idx_products_company ON "Products"("companyId")',
             'CREATE INDEX IF NOT EXISTS idx_products_category ON "Products"("category")',
             'CREATE INDEX IF NOT EXISTS idx_products_barcode ON "Products"("barcode")',

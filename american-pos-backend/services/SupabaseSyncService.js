@@ -1489,7 +1489,8 @@ class SupabaseSyncService {
                 const prodAttributes = [
                     'id', 'companyId', 'barcode', 'name', 'category', 'price', 'priceBs', 'stockQuantity', 'stock',
                     'minStock', 'unitsPerBulk', 'bulkPrice', 'bulkPriceBs', 'unitsPerMidBulk', 'midBulkPrice', 'midBulkPriceBs',
-                    'taxStatus', 'isSoldByWeight', 'isFractional', 'allowNegative', 'stockUnit', 'imageUri', 'status'
+                    'taxStatus', 'isSoldByWeight', 'isFractional', 'allowNegative', 'stockUnit', 'imageUri', 'status',
+                    'sku', 'brand', 'location', 'specs'
                 ];
                 let prodOffset = 0;
                 let prodSyncedTotal = 0;
@@ -1823,7 +1824,11 @@ class SupabaseSyncService {
 
                 try {
                     await runWithTenantContext({ companyId: targetCompanyId, userId: reqUser.id, isSuperAdmin: true }, async () => {
-                        await SaleService.processSale(reqUser, saleData, { allowOfflineBackfill: true });
+                        await SaleService.processSale(reqUser, saleData, {
+                            isOfflineSync: true,
+                            bypassShiftCheck: true,
+                            bypassStockCheck: true
+                        });
                     });
 
                     await axios.patch(

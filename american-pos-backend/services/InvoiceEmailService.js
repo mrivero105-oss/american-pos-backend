@@ -52,10 +52,20 @@ class InvoiceEmailService {
     return firstSegment.toUpperCase();
   }
 
+  _escapeHtml(val) {
+    return String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   /**
    * Builds the complete inline-styled HTML email body for an invoice.
    */
   _buildInvoiceHtml(sale, saleItems, businessInfo, recipientName, documentTitle, invoiceNumber) {
+    const esc = (v) => this._escapeHtml(v);
     const saleDate = sale.date ? new Date(sale.date) : new Date();
     const formattedDate = saleDate.toLocaleDateString('es-ES', {
       year: 'numeric',
@@ -79,7 +89,7 @@ class InvoiceEmailService {
               ${qty}
             </td>
             <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; font-size: 14px; color: #334155;">
-              ${item.name || item.description || 'Producto'}
+              ${esc(item.name || item.description || 'Producto')}
             </td>
             <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; text-align: right; font-size: 14px; color: #334155;">
               ${this._formatMoney(unitPrice)}
@@ -156,19 +166,19 @@ class InvoiceEmailService {
               </tr>
               <tr>
                 <td style="font-size: 13px; color: #334155; padding: 4px 0;">
-                  <strong>Clave de Acceso:</strong> ${sale.sriAccessKey}
+                  <strong>Clave de Acceso:</strong> ${esc(sale.sriAccessKey)}
                 </td>
               </tr>
               ${sale.sriAuthNumber ? `
               <tr>
                 <td style="font-size: 13px; color: #334155; padding: 4px 0;">
-                  <strong>Número de Autorización:</strong> ${sale.sriAuthNumber}
+                  <strong>Número de Autorización:</strong> ${esc(sale.sriAuthNumber)}
                 </td>
               </tr>` : ''}
               ${sale.sriEnvironment ? `
               <tr>
                 <td style="font-size: 13px; color: #334155; padding: 4px 0;">
-                  <strong>Ambiente:</strong> ${sale.sriEnvironment}
+                  <strong>Ambiente:</strong> ${esc(sale.sriEnvironment)}
                 </td>
               </tr>` : ''}
             </table>
@@ -177,14 +187,18 @@ class InvoiceEmailService {
       </table>`;
     }
 
-    // Business details
-    const businessName = businessInfo.name || 'Mi Negocio';
+    // Business details (sanitizados contra inyección HTML)
+    const businessName = esc(businessInfo.name || 'Mi Negocio');
     const country = String(businessInfo.country || '').toLowerCase();
     const taxLabel = (country === 'ecuador' || country === 'ec') ? 'RUC' : (country === 'colombia' || country === 'co' ? 'NIT' : 'RIF');
-    const businessRif = businessInfo.rif || businessInfo.taxId || '';
-    const businessAddress = businessInfo.address || '';
-    const businessPhone = businessInfo.phone || '';
-    const businessEmail = businessInfo.email || process.env.EMAIL_USER || '';
+    const businessRif = esc(businessInfo.rif || businessInfo.taxId || '');
+    const businessAddress = esc(businessInfo.address || '');
+    const businessPhone = esc(businessInfo.phone || '');
+    const businessEmail = esc(businessInfo.email || process.env.EMAIL_USER || '');
+    const safeDocumentTitle = esc(documentTitle);
+    const safeInvoiceNumber = esc(invoiceNumber);
+    const safeRecipientName = esc(recipientName || 'Cliente General');
+    const safePaymentDisplay = esc(paymentDisplay);
 
     return `
 <!DOCTYPE html>
@@ -192,7 +206,7 @@ class InvoiceEmailService {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${documentTitle} #${invoiceNumber}</title>
+  <title>${safeDocumentTitle} #${safeInvoiceNumber}</title>
 </head>
 <body style="margin: 0; padding: 0; background-color: #f1f5f9; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; -webkit-font-smoothing: antialiased;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f1f5f9; padding: 32px 16px;">
@@ -215,7 +229,7 @@ class InvoiceEmailService {
                   </td>
                   <td style="text-align: right; vertical-align: top;">
                     <span style="display: inline-block; background-color: #10b981; color: #ffffff; font-size: 12px; font-weight: 700; padding: 6px 16px; border-radius: 20px; text-transform: uppercase; letter-spacing: 0.05em;">
-                      ${documentTitle}
+                      ${safeDocumentTitle}
                     </span>
                   </td>
                 </tr>
@@ -233,17 +247,17 @@ class InvoiceEmailService {
                       <tr>
                         <td style="width: 50%; vertical-align: top;">
                           <p style="margin: 0 0 4px 0; font-size: 11px; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.1em;">Número</p>
-                          <p style="margin: 0 0 16px 0; font-size: 18px; font-weight: 800; color: #0f172a;">#${invoiceNumber}</p>
+                          <p style="margin: 0 0 16px 0; font-size: 18px; font-weight: 800; color: #0f172a;">#${safeInvoiceNumber}</p>
 
                           <p style="margin: 0 0 4px 0; font-size: 11px; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.1em;">Fecha</p>
-                          <p style="margin: 0; font-size: 14px; color: #334155;">${formattedDate} — ${formattedTime}</p>
+                          <p style="margin: 0; font-size: 14px; color: #334155;">${esc(formattedDate)} — ${esc(formattedTime)}</p>
                         </td>
                         <td style="width: 50%; vertical-align: top; text-align: right;">
                           <p style="margin: 0 0 4px 0; font-size: 11px; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.1em;">Cliente</p>
-                          <p style="margin: 0 0 16px 0; font-size: 16px; font-weight: 700; color: #0f172a;">${recipientName || 'Cliente General'}</p>
+                          <p style="margin: 0 0 16px 0; font-size: 16px; font-weight: 700; color: #0f172a;">${safeRecipientName}</p>
 
                           <p style="margin: 0 0 4px 0; font-size: 11px; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.1em;">Método de Pago</p>
-                          <p style="margin: 0; font-size: 14px; color: #334155;">${paymentDisplay}</p>
+                          <p style="margin: 0; font-size: 14px; color: #334155;">${safePaymentDisplay}</p>
                         </td>
                       </tr>
                     </table>

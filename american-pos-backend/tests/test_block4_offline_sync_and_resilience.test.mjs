@@ -226,8 +226,8 @@ test('4E. Verificación estática de resiliencia en frontend (db.js, localDb.js,
         'utf8'
     );
     assert.ok(
-        usePosDataSrc.includes("await db.replaceAllAtomic('products', sortedServer)"),
-        'usePOSData debe sincronizar productos con replaceAllAtomic'
+        usePosDataSrc.includes('persistProductsWithOfflineProtection(serverProducts)'),
+        'usePOSData debe sincronizar productos con persistProductsWithOfflineProtection (atómico + protección de stock offline)'
     );
 
     const backupHelperSrc = fs.readFileSync(

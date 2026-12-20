@@ -334,7 +334,7 @@ export default function MobileCheckoutModal({
                     <span>Presupuesto Comercial sin Impacto en Caja</span>
                   </div>
                   <p className={`text-[11px] ${T.textSecondary}`}>
-                    Se generará un presupuesto formal a nombre del cliente seleccionado y se enviará por WhatsApp con el desglose de productos y vigencia de 3 días. No rebajará inventario ni sumará dinero a la caja.
+                    Se generará un presupuesto formal a nombre del cliente seleccionado y se enviará por WhatsApp con el desglose de productos y vigencia de 7 días. No rebajará inventario ni sumará dinero a la caja.
                   </p>
                 </div>
 

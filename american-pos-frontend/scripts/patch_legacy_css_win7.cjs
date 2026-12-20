@@ -166,8 +166,26 @@ function unwrapConvertedSupportsBlocks(css, colorMap) {
 }
 
 /**
+ * Inyecta fallback `vh` inmediatamente antes de declaraciones `(min-|max-)?height` con `dvh`
+ * para WebViews Android < 108 (minSdkVersion=24) y Electron 22 / Chromium 108.
+ */
+function addDvhFallbacks(css) {
+    let dvhFallbacksAdded = 0;
+    const out = css.replace(
+        /(^|[;{])\s*((?:min-|max-)?height)\s*:\s*([^;{}]*?\d+(?:\.\d+)?dvh[^;{}]*)/gi,
+        (full, sep, prop, val) => {
+            const vhVal = val.replace(/(\d+(?:\.\d+)?)dvh\b/gi, '$1vh');
+            if (vhVal === val) return full;
+            dvhFallbacksAdded += 1;
+            return `${sep}${prop}:${vhVal};${prop}:${val}`;
+        }
+    );
+    return { css: out, dvhFallbacksAdded };
+}
+
+/**
  * Post-procesa una hoja CSS completa de Tailwind v4 para máxima compatibilidad visual en
- * Electron 22 / Chromium 108 (Windows 7 / 8 / 8.1).
+ * Electron 22 / Chromium 108 (Windows 7 / 8 / 8.1) y Android WebView API 24+.
  */
 function patchLegacyCssForChromium108(css) {
     const colorMap = extractCssColorMap(css);
@@ -175,16 +193,18 @@ function patchLegacyCssForChromium108(css) {
 
     const unwrapped = unwrapConvertedSupportsBlocks(css, colorMap);
     const inlinePass = replaceInlineColorMix(unwrapped.css, colorMap);
-    const afterCount = (inlinePass.css.match(/color-mix\(/gi) || []).length;
+    const dvhPass = addDvhFallbacks(inlinePass.css);
+    const afterCount = (dvhPass.css.match(/color-mix\(/gi) || []).length;
 
     return {
-        css: inlinePass.css,
+        css: dvhPass.css,
         stats: {
             colorVarsIndexed: colorMap.size,
             colorMixBefore: beforeCount,
             colorMixAfter: afterCount,
             unwrappedSupportsBlocks: unwrapped.unwrappedBlocks,
-            inlineReplacements: unwrapped.totalReplacements + inlinePass.replacements
+            inlineReplacements: unwrapped.totalReplacements + inlinePass.replacements,
+            dvhFallbacksAdded: dvhPass.dvhFallbacksAdded
         }
     };
 }
@@ -226,6 +246,7 @@ if (require.main === module) {
 module.exports = {
     hexToRgbTuple,
     extractCssColorMap,
+    addDvhFallbacks,
     patchLegacyCssForChromium108,
     patchCssDirectory
 };

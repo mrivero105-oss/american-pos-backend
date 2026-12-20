@@ -184,7 +184,8 @@ test('HW-4: Flujo real PG16 — Producto ferretero en metros, tarifa contratista
         id: `pl_${uid}`,
         code: `CONT_${uid.slice(-6).toUpperCase()}`,
         name: 'Tarifa Contratista -10%',
-        defaultPercentage: -10,
+        type: 'PERCENTAGE',
+        percentageAdjustment: -10,
         isActive: true,
         companyId
     });
@@ -234,8 +235,16 @@ test('HW-4: Flujo real PG16 — Producto ferretero en metros, tarifa contratista
     });
 
     // 1. Venta fraccionada de 2.5 m con tarifa contratista (-10% -> $9.00/m => $22.50 total)
+    //    Ejecutada con ROL CAJERO REAL (canModifyPrices: false, sin bypass admin)
+    const cashierActor = {
+        id: actorUser.id,
+        username: actorUser.username || 'cajero_test',
+        role: 'cashier',
+        permissions: { canAccessPOS: true, canModifyPrices: false },
+        companyId
+    };
     const saleResult = await SaleService.processSale(
-        { id: actorUser.id, username: actorUser.username || 'admin', role: 'admin', companyId },
+        cashierActor,
         {
             id: `SALE-${uid}`,
             cashShiftId: testShift.id,
@@ -265,7 +274,30 @@ test('HW-4: Flujo real PG16 — Producto ferretero en metros, tarifa contratista
     const sale = saleResult?.sale || saleResult;
 
     createdSaleId = sale.id;
-    assert.equal(Number(sale.total), 22.5, 'SaleService debe validar tarifa contratista -10% ($9.00 x 2.5m = $22.50) sin INTEGRITY_ERROR');
+    assert.equal(Number(sale.total), 22.5, 'SaleService debe aceptar tarifa contratista -10% ($9.00 x 2.5m = $22.50) incluso para rol cashier sin canModifyPrices');
+
+    // 1b. El mismo cajero NO puede inventar un precio arbitrario ($5.00/m)
+    await assert.rejects(
+        () => SaleService.processSale(cashierActor, {
+            id: `SALE-BAD-${uid}`,
+            cashShiftId: testShift.id,
+            registerId: testShift.registerId,
+            registerName: testShift.registerName,
+            customerId: customer.id,
+            customerName: customer.name,
+            priceListId: priceList.id,
+            paymentMethod: 'cash_usd',
+            paymentMethods: [{ method: 'cash_usd', currency: 'USD', amount: 5 }],
+            currency: 'USD',
+            exchangeRate: 1100,
+            subtotal: 5,
+            tax: 0,
+            total: 5,
+            items: [{ productId: product.id, id: product.id, name: product.name, quantity: 1, price: 5.0, stockUnit: 'm' }]
+        }),
+        /INTEGRITY_ERROR/,
+        'Cajero real no debe poder alterar precio por debajo de la tarifa oficial de la lista'
+    );
 
     const refreshed = await Product.findByPk(product.id);
     assert.equal(Number(refreshed.stockQuantity), 47.5, 'El inventario en metros debe descontar exactamente 2.5 m (50 -> 47.5)');
@@ -296,6 +328,187 @@ test('HW-4: Flujo real PG16 — Producto ferretero en metros, tarifa contratista
     assert.equal(loadedQuote.projectName, 'Remodelación Local Centro');
     assert.equal(loadedQuote.customerPhone, '04125551234');
     assert.equal(Number(loadedQuote.subtotal), 112.5);
+});
+
+test('HW-5: Regresión P0 v7 — Zod productUpdateSchema sin borrado a 0, ProductPrice multi-tenant, reverseEntriesByReference, redeemPoints seguro y backup anti-RCE multilínea', async (t) => {
+    const os = require('os');
+    const models = require(path.join(backendRoot, 'database/models/index.js'));
+    const { sequelize } = require(path.join(backendRoot, 'database/connection.js'));
+    const { Product, PriceList, ProductPrice, Customer, CreditHistory, JournalEntry, JournalEntryLine, Sale, CashShift, User } = models;
+    const { productUpdateSchema } = require(path.join(backendRoot, 'schemas/productSchema.js'));
+    const LogisticsService = require(path.join(backendRoot, 'services/LogisticsService.js'));
+    const AccountingEngineService = require(path.join(backendRoot, 'services/AccountingEngineService.js'));
+    const CustomerService = require(path.join(backendRoot, 'services/CustomerService.js'));
+    const CashShiftService = require(path.join(backendRoot, 'services/cash/CashShiftService.js'));
+    const backupRouter = require(path.join(backendRoot, 'routes/backup.js'));
+
+    // 1. Zod productUpdateSchema NO debe inyectar 0 en campos omitidos y debe permitir status='inactive'
+    const partial = productUpdateSchema.safeParse({ body: { name: 'Nombre Actualizado', status: 'inactive' } });
+    assert.equal(partial.success, true);
+    assert.equal(partial.data.body.price, undefined, 'price omitido no debe rellenarse con 0');
+    assert.equal(partial.data.body.cost, undefined, 'cost omitido no debe rellenarse con 0');
+    assert.equal(partial.data.body.stockQuantity, undefined, 'stockQuantity omitido no debe rellenarse con 0');
+    assert.equal(partial.data.body.unitsPerBulk, undefined, 'unitsPerBulk omitido no debe rellenarse con 0');
+    assert.equal(partial.data.body.status, 'inactive');
+
+    // 2. Backup anti-RCE multilínea: debe bloquear COPY ... PROGRAM dividido en líneas y comentarios /*...*/
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'isaac-sql-guard-'));
+    const badMultilineSql = path.join(tmpDir, 'bad_multi.sql');
+    const badCommentSql = path.join(tmpDir, 'bad_comment.sql');
+    const badLoExportSql = path.join(tmpDir, 'bad_lo.sql');
+    const goodDumpSql = path.join(tmpDir, 'good_dump.sql');
+    fs.writeFileSync(badMultilineSql, 'COPY public.t\nFROM\nPROGRAM \'id\';\n', 'utf8');
+    fs.writeFileSync(badCommentSql, 'COPY public.t FROM /* evade */ PROGRAM \'whoami\';\n', 'utf8');
+    fs.writeFileSync(badLoExportSql, 'SELECT lo_export(12345, \'/tmp/pwn\');\n', 'utf8');
+    fs.writeFileSync(goodDumpSql, '-- safe pg_dump\nCOPY public."Products" (id, name) FROM stdin;\n1\tTornillo\n\\.\nSELECT 1;\n', 'utf8');
+
+    t.after(() => {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    });
+
+    await assert.rejects(() => backupRouter.assertSafeSqlBackupFile(badMultilineSql), /SECURITY_BLOCK/);
+    await assert.rejects(() => backupRouter.assertSafeSqlBackupFile(badCommentSql), /SECURITY_BLOCK/);
+    await assert.rejects(() => backupRouter.assertSafeSqlBackupFile(badLoExportSql), /SECURITY_BLOCK/);
+    await assert.doesNotReject(() => backupRouter.assertSafeSqlBackupFile(goodDumpSql));
+
+    // 3. PG16 real: ProductPrice escalonado + aislamiento tenant + reverseEntriesByReference + redeemPoints + CashShiftService sin albarán pendiente
+    const uid = `p0v7_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const actorUser = await User.findOne({ where: { companyId: '2' } }) || await User.findOne();
+    const companyId = String(actorUser?.companyId || '2');
+    const createdIds = { prod: null, pl: null, cust: null, shift: null, note: null };
+
+    t.after(async () => {
+        try {
+            if (createdIds.note) await Sale.destroy({ where: { id: createdIds.note } });
+            if (createdIds.shift) await CashShift.destroy({ where: { id: createdIds.shift } });
+            if (createdIds.cust) {
+                await CreditHistory.destroy({ where: { customerId: createdIds.cust } });
+                await Customer.destroy({ where: { id: createdIds.cust } });
+            }
+            if (createdIds.pl) {
+                await ProductPrice.destroy({ where: { priceListId: createdIds.pl } });
+                await PriceList.destroy({ where: { id: createdIds.pl } });
+            }
+            if (createdIds.prod) await Product.destroy({ where: { id: createdIds.prod } });
+            await sequelize.query('DELETE FROM "JournalEntryLines" WHERE "journalEntryId" IN (SELECT id FROM "JournalEntries" WHERE "referenceId" = :rid)', { replacements: { rid: `exp_${uid}` } }).catch(() => {});
+            await sequelize.query('DELETE FROM "JournalEntries" WHERE "referenceId" = :rid', { replacements: { rid: `exp_${uid}` } }).catch(() => {});
+        } catch {}
+    });
+
+    const prod = await Product.create({
+        id: `prod_${uid}`,
+        name: `Tubo PVC ${uid}`,
+        barcode: `770${Date.now().toString().slice(-9)}`,
+        price: 20,
+        cost: 10,
+        stockQuantity: 100,
+        stockUnit: 'm',
+        companyId
+    });
+    createdIds.prod = prod.id;
+
+    const pl = await PriceList.create({
+        id: `pl_${uid}`,
+        code: `FIX_${uid.slice(-6).toUpperCase()}`,
+        name: 'Lista Fija Escalonada',
+        type: 'FIXED',
+        percentageAdjustment: 0,
+        isActive: true,
+        companyId
+    });
+    createdIds.pl = pl.id;
+
+    // 3a. Precios escalonados por volumen (minQuantity 1 -> $18, minQuantity 10 -> $15) + bloqueo cross-tenant
+    await LogisticsService.setProductPrice(pl.id, prod.id, 18, 1, companyId);
+    await LogisticsService.setProductPrice(pl.id, prod.id, 15, 10, companyId);
+    const pQty2 = await LogisticsService.calculatePriceForProduct(prod.id, pl.id, 2, companyId);
+    const pQty12 = await LogisticsService.calculatePriceForProduct(prod.id, pl.id, 12, companyId);
+    assert.equal(pQty2, 18, 'Cantidad 2 debe resolver escalón minQuantity=1 ($18)');
+    assert.equal(pQty12, 15, 'Cantidad 12 debe resolver escalón minQuantity=10 ($15)');
+    await assert.rejects(
+        () => LogisticsService.setProductPrice(pl.id, prod.id, 1, 1, 'otro_tenant_999'),
+        /no encontrada/,
+        'Otro tenant no debe poder sobrescribir precios de una lista ajena'
+    );
+
+    // 3b. AccountingEngineService.reverseEntriesByReference real contra Sequelize (alias 'Lines')
+    await AccountingEngineService.seedDefaultChartOfAccounts(companyId);
+    const accCaja = await AccountingEngineService.findAccountByCode('1.1.1.01.001', companyId);
+    const accGasto = await AccountingEngineService.findAccountByCode('6.1.2.01.001', companyId);
+    const origEntry = await AccountingEngineService.createEntry({
+        companyId,
+        entryDate: new Date().toISOString().split('T')[0],
+        description: `Gasto prueba ${uid}`,
+        entryType: 'AUTOMATIC',
+        currency: 'USD',
+        exchangeRate: 1,
+        referenceType: 'EXPENSE',
+        referenceId: `exp_${uid}`,
+        lines: [
+            { accountId: accGasto.id, description: 'Gasto', debit: 25, credit: 0 },
+            { accountId: accCaja.id, description: 'Caja', debit: 0, credit: 25 }
+        ]
+    });
+    const reversals = await AccountingEngineService.reverseEntriesByReference('EXPENSE', `exp_${uid}`, companyId, 'Edición test');
+    assert.equal(reversals.length, 1, 'reverseEntriesByReference debe crear contra-asiento sin SequelizeEagerLoadingError');
+    const reloadedOrig = await JournalEntry.findByPk(origEntry.id);
+    assert.equal(reloadedOrig.status, 'VOIDED');
+
+    // 3c. CustomerService.redeemLoyaltyPoints ignora pointValueUsd arbitrario del atacante
+    const cust = await Customer.create({
+        id: `cust_${uid}`,
+        name: `Cliente Puntos ${uid}`,
+        idDocument: `V-${Date.now().toString().slice(-8)}`,
+        creditBalance: 50,
+        loyaltyPoints: 10,
+        companyId
+    });
+    createdIds.cust = cust.id;
+    const redeemRes = await CustomerService.redeemLoyaltyPoints(
+        { id: actorUser?.id || 'u1', companyId, role: 'cashier' },
+        cust.id,
+        { pointsToRedeem: 5, mode: 'debt_reduction', pointValueUsd: 999999 }
+    );
+    assert.equal(redeemRes.valueInUsd, 5, 'El servidor debe ignorar pointValueUsd=999999 del cliente y aplicar tarifa oficial ($1/pt)');
+    assert.equal(redeemRes.newBalance, 45, 'Deuda debe reducirse en $5 exactos (50 -> 45)');
+
+    // 3d. CashShiftService.getShiftStats no debe sumar albaranes pendientes (nota_entrega)
+    const shift = await CashShift.create({
+        id: `sh_${uid}`,
+        userId: actorUser?.id || 'u1',
+        userName: 'cajero_albaran',
+        registerId: `reg_alb_${uid}`,
+        status: 'open',
+        openedAt: new Date(Date.now() - 60000).toISOString(),
+        initialAmount: 0,
+        companyId
+    });
+    createdIds.shift = shift.id;
+    const pendingNote = await Sale.create({
+        id: `note_${uid}`,
+        userId: actorUser?.id || 'u1',
+        companyId,
+        cashShiftId: shift.id,
+        registerId: shift.registerId,
+        date: new Date().toISOString(),
+        documentType: 'nota_entrega',
+        status: 'pending',
+        total: 120,
+        subtotal: 120,
+        tax: 0,
+        paymentMethod: 'cash'
+    });
+    createdIds.note = pendingNote.id;
+    const stats = await CashShiftService.getShiftStats(
+        companyId,
+        shift.openedAt,
+        shift.userId,
+        shift.registerId,
+        null,
+        null,
+        shift.id
+    );
+    assert.equal(Number(stats.totalSalesAmountUsd || 0), 0, 'Un albarán pendiente (nota_entrega) no debe inflar las ventas cobradas del turno');
 });
 
 after(async () => {

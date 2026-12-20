@@ -2,12 +2,38 @@ const { z } = require('zod');
 
 const numeric = z.coerce.number().nonnegative().default(0);
 const numericAllowNegative = z.coerce.number().default(0);
+const numericOptional = z.coerce.number().nonnegative().optional();
+const numericAllowNegativeOptional = z.coerce.number().optional();
+
+const presentationCreateSchema = z.object({
+    id: z.string().optional(),
+    name: z.string(),
+    factorConversion: z.coerce.number().positive(),
+    price: numeric,
+    cost: numericOptional,
+    barcode: z.string().nullable().optional(),
+    isDefaultPurchase: z.boolean().optional(),
+    isDefaultSale: z.boolean().optional(),
+    orderIndex: z.number().optional()
+});
+
+const presentationUpdateSchema = z.object({
+    id: z.string().optional(),
+    name: z.string(),
+    factorConversion: z.coerce.number().positive(),
+    price: numericOptional,
+    cost: numericOptional,
+    barcode: z.string().nullable().optional(),
+    isDefaultPurchase: z.boolean().optional(),
+    isDefaultSale: z.boolean().optional(),
+    orderIndex: z.number().optional()
+});
 
 const productSchema = z.object({
     body: z.object({
         name: z.string().min(1, 'El nombre es obligatorio'),
         price: numeric,
-        priceBs: numeric.optional(),
+        priceBs: numericOptional,
         cost: numeric,
         stockQuantity: numericAllowNegative,
         minStock: numeric,
@@ -26,32 +52,58 @@ const productSchema = z.object({
         unitsPerBulk: numeric,
         margin: numericAllowNegative,
         bulkCost: numeric,
-        bulkPrice: numeric.optional(),
-        bulkPriceBs: numeric.optional(),
+        bulkPrice: numericOptional,
+        bulkPriceBs: numericOptional,
         bulkBarcode: z.string().nullable().optional(),
         midBulkUnitName: z.string().optional(),
-        unitsPerMidBulk: numeric.optional(),
-        midBulkCost: numeric.optional(),
-        midBulkPrice: numeric.optional(),
-        midBulkPriceBs: numeric.optional(),
+        unitsPerMidBulk: numericOptional,
+        midBulkCost: numericOptional,
+        midBulkPrice: numericOptional,
+        midBulkPriceBs: numericOptional,
         midBulkBarcode: z.string().nullable().optional(),
         imageUri: z.string().nullable().optional(),
-        presentations: z.array(z.object({
-            id: z.string().optional(),
-            name: z.string(),
-            factorConversion: z.coerce.number().positive(),
-            price: numeric,
-            cost: numeric.optional(),
-            barcode: z.string().nullable().optional(),
-            isDefaultPurchase: z.boolean().optional(),
-            isDefaultSale: z.boolean().optional(),
-            orderIndex: z.number().optional()
-        })).optional()
+        presentations: z.array(presentationCreateSchema).optional()
     }).passthrough()
 });
 
+// En actualizaciones parciales (PUT /products/:id) ningún campo numérico ausente
+// debe recibir `.default(0)` porque sobrescribiría precio, costo o stock a 0.
 const productUpdateSchema = z.object({
-    body: productSchema.shape.body.partial().passthrough()
+    body: z.object({
+        name: z.string().min(1, 'El nombre es obligatorio').optional(),
+        price: numericOptional,
+        priceBs: numericOptional,
+        cost: numericOptional,
+        stockQuantity: numericAllowNegativeOptional,
+        minStock: numericOptional,
+        category: z.string().optional(),
+        barcode: z.string().optional(),
+        taxStatus: z.enum(['gravable', 'exento']).optional(),
+        isSoldByWeight: z.boolean().optional(),
+        isFractional: z.boolean().optional(),
+        stockUnit: z.string().max(40).optional(),
+        sku: z.string().trim().max(128).nullable().optional(),
+        brand: z.string().trim().max(160).nullable().optional(),
+        location: z.string().trim().max(160).nullable().optional(),
+        specs: z.string().trim().max(1000).nullable().optional(),
+        supplierId: z.string().nullable().optional(),
+        bulkUnitName: z.string().optional(),
+        unitsPerBulk: numericOptional,
+        margin: numericAllowNegativeOptional,
+        bulkCost: numericOptional,
+        bulkPrice: numericOptional,
+        bulkPriceBs: numericOptional,
+        bulkBarcode: z.string().nullable().optional(),
+        midBulkUnitName: z.string().optional(),
+        unitsPerMidBulk: numericOptional,
+        midBulkCost: numericOptional,
+        midBulkPrice: numericOptional,
+        midBulkPriceBs: numericOptional,
+        midBulkBarcode: z.string().nullable().optional(),
+        imageUri: z.string().nullable().optional(),
+        status: z.enum(['active', 'inactive']).optional(),
+        presentations: z.array(presentationUpdateSchema).optional()
+    }).passthrough()
 });
 
 const stockCountSchema = z.object({

@@ -210,6 +210,7 @@ export default function MobileEmbeddedModuleHost({
           onBackToPOS={() => setActiveModule('pos')}
           onLoadQuotationToCart={onLoadQuotationToCart}
           onShareQuotationWhatsApp={(quote) => shareReceiptWhatsApp(quote)}
+          onPrintQuotation={(quote) => handlePrintBluetoothReceipt?.(quote)}
           showToast={showToast}
         />
       </NativeViewContainer>

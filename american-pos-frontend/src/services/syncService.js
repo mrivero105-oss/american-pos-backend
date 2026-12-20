@@ -1308,5 +1308,5 @@ export const syncService = {
     }
 };
 
-export { persistCollectionAtomically, getPendingOfflineStockDeductions, getPendingQueuedEntityIds };
+export { persistCollectionAtomically, persistProductsWithOfflineProtection, getPendingOfflineStockDeductions, getPendingQueuedEntityIds };
 export default syncService;

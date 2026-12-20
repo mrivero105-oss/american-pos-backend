@@ -73,6 +73,15 @@ class AccountingEngineService {
         return this._seqInitPromise;
     }
 
+    static _isDebitNature(nature) {
+        const n = String(nature || '').toUpperCase().trim();
+        return n === 'DEBIT' || n === 'DEUDORA';
+    }
+
+    static _isCreditNature(nature) {
+        return !this._isDebitNature(nature);
+    }
+
     static _isBankMethod(methodStr) {
         const mKey = String(methodStr || '')
             .normalize('NFD')
@@ -340,7 +349,7 @@ class AccountingEngineService {
                 // 2) Bulk insert de líneas del asiento
                 // 3) 1 único UPDATE atómico con CTE ORDER BY id ASC FOR UPDATE al final (ventana de lock < 1 ms, cero deadlocks)
                 const accountMetaRows = await AccountCatalog.findAll({
-                    where: { id: { [Op.in]: uniqueAccountIds } },
+                    where: { id: { [Op.in]: uniqueAccountIds }, companyId },
                     attributes: ['id', 'code', 'name', 'nature', 'isSelectable'],
                     raw: true,
                     transaction: t
@@ -373,7 +382,7 @@ class AccountingEngineService {
                         lineOrder: line._origIdx + 1
                     });
 
-                    const deltaUSD = account.nature === 'DEBIT'
+                    const deltaUSD = this._isDebitNature(account.nature)
                         ? precision.subtract(debitVal, creditVal)
                         : precision.subtract(creditVal, debitVal);
                     const deltaVES = precision.round(precision.multiply(deltaUSD, rate), 2);
@@ -429,7 +438,7 @@ class AccountingEngineService {
             let accountMap = new Map();
             if (typeof AccountCatalog.findAll === 'function' && uniqueAccountIds.length > 0) {
                 const lockedAccounts = await AccountCatalog.findAll({
-                    where: { id: { [Op.in]: uniqueAccountIds } },
+                    where: { id: { [Op.in]: uniqueAccountIds }, companyId },
                     order: [['id', 'ASC']],
                     lock: t?.LOCK?.UPDATE,
                     transaction: t
@@ -442,7 +451,7 @@ class AccountingEngineService {
             const linesToInsert = [];
             for (const line of sortedLines) {
                 const account = accountMap.get(String(line.accountId)) || await AccountCatalog.findOne({
-                    where: { id: line.accountId },
+                    where: { id: line.accountId, companyId },
                     lock: t?.LOCK?.UPDATE,
                     transaction: t
                 });
@@ -467,7 +476,7 @@ class AccountingEngineService {
                 });
 
                 // Actualizar saldos acumulados de la cuenta en USD y VES exactos
-                const deltaUSD = account.nature === 'DEBIT'
+                const deltaUSD = this._isDebitNature(account.nature)
                     ? precision.subtract(debitVal, creditVal)
                     : precision.subtract(creditVal, debitVal);
                 const deltaVES = precision.round(precision.multiply(deltaUSD, rate), 2);
@@ -932,6 +941,69 @@ class AccountingEngineService {
     }
 
     /**
+     * Asiento contable NIIF por canje de puntos de fidelidad aplicado a reducción de CxC.
+     * Débito: 4.1.2.01.001 (Descuentos en Ventas)
+     * Crédito: 1.1.2.01.001 (Clientes Nacionales por Cobrar)
+     */
+    static async generateLoyaltyRedemptionEntry(info, companyId = 'default', transaction = null) {
+        try {
+            const round2 = (n) => precision.round(n || 0, 2);
+            const amountUsd = round2(info?.amountUsd ?? 0);
+            if (amountUsd <= 0) return null;
+
+            const rateRaw = precision.parseNumericInput(info?.exchangeRate);
+            const rate = rateRaw > 0 ? rateRaw : 1;
+
+            let accDiscount = await this.findAccountByCode('4.1.2.01.001', companyId, transaction);
+            let accCxC = await this.findAccountByCode('1.1.2.01.001', companyId, transaction);
+
+            if (!accDiscount || !accCxC) {
+                await this.seedDefaultChartOfAccounts(companyId, transaction);
+                accDiscount = accDiscount || await this.findAccountByCode('4.1.2.01.001', companyId, transaction);
+                accCxC = accCxC || await this.findAccountByCode('1.1.2.01.001', companyId, transaction);
+            }
+
+            if (!accDiscount || !accCxC) {
+                throw new Error('Cuentas contables de Descuentos (4.1.2.01.001) o CxC (1.1.2.01.001) no encontradas.');
+            }
+
+            const customerLabel = info?.customerName || info?.customerId || 'Cliente';
+            const ptsLabel = info?.points ? ` (${info.points} pts)` : '';
+            const lines = [
+                {
+                    accountId: accDiscount.id,
+                    description: `Canje puntos fidelidad ${customerLabel}${ptsLabel}`,
+                    debit: amountUsd,
+                    credit: 0
+                },
+                {
+                    accountId: accCxC.id,
+                    description: `Amortización CxC por puntos ${customerLabel}${ptsLabel}`,
+                    debit: 0,
+                    credit: amountUsd
+                }
+            ];
+
+            return await this.createEntry({
+                companyId,
+                entryDate: info?.date ? String(info.date).split('T')[0] : new Date().toISOString().split('T')[0],
+                description: `Canje de puntos de fidelidad ${customerLabel}${ptsLabel}`,
+                entryType: 'AUTOMATIC',
+                currency: 'USD',
+                exchangeRate: rate,
+                referenceType: 'LOYALTY_REDEMPTION',
+                referenceId: info?.id || null,
+                userId: info?.userId || null,
+                lines,
+                transaction
+            });
+        } catch (err) {
+            console.error('[Accounting] Error al generar asiento de canje de puntos:', err.message);
+            throw err;
+        }
+    }
+
+    /**
      * Reversa contablemente (contra-asiento NIIF en espejo + marca VOIDED) todos los asientos POSTED
      * asociados a un documento origen (ej. edición o eliminación de un Gasto).
      */
@@ -945,7 +1017,7 @@ class AccountingEngineService {
                 referenceId: String(referenceId),
                 status: 'POSTED'
             },
-            include: [{ model: JournalEntryLine, as: 'lines' }],
+            include: [{ model: JournalEntryLine, as: 'Lines' }],
             ...txOpt
         });
 
@@ -953,8 +1025,9 @@ class AccountingEngineService {
 
         const reversals = [];
         for (const orig of originalEntries) {
-            const origLines = Array.isArray(orig.lines) && orig.lines.length > 0
-                ? orig.lines
+            const loadedLines = orig.Lines || orig.lines;
+            const origLines = Array.isArray(loadedLines) && loadedLines.length > 0
+                ? loadedLines
                 : await JournalEntryLine.findAll({ where: { journalEntryId: orig.id }, ...txOpt });
             if (!origLines || origLines.length === 0) continue;
 
@@ -1384,7 +1457,7 @@ class AccountingEngineService {
             const debit = precision.round(line.debit || 0, 2);
             const credit = precision.round(line.credit || 0, 2);
 
-            const movementDelta = account.nature === 'DEBIT'
+            const movementDelta = this._isDebitNature(account.nature)
                 ? precision.subtract(debit, credit)
                 : precision.subtract(credit, debit);
             runningBalance = precision.round(precision.add(runningBalance, movementDelta), 2);
@@ -1463,7 +1536,7 @@ class AccountingEngineService {
             let bal = precision.parseNumericInput(acc.balanceUSD);
             const post = postDeltas[acc.id];
             if (post) {
-                const postDelta = acc.nature === 'DEBIT'
+                const postDelta = this._isDebitNature(acc.nature)
                     ? precision.subtract(post.debit, post.credit)
                     : precision.subtract(post.credit, post.debit);
                 bal = precision.subtract(bal, postDelta);
@@ -1473,7 +1546,7 @@ class AccountingEngineService {
             let debitBalance = 0;
             let creditBalance = 0;
 
-            if (acc.nature === 'DEBIT') {
+            if (this._isDebitNature(acc.nature)) {
                 if (bal >= 0) debitBalance = bal;
                 else creditBalance = Math.abs(bal);
             } else {
@@ -1537,7 +1610,7 @@ class AccountingEngineService {
             let bal = precision.parseNumericInput(acc.balanceUSD);
             const post = postDeltas[acc.id];
             if (post) {
-                const postDelta = acc.nature === 'DEBIT'
+                const postDelta = this._isDebitNature(acc.nature)
                     ? precision.subtract(post.debit, post.credit)
                     : precision.subtract(post.credit, post.debit);
                 bal = precision.subtract(bal, postDelta);
@@ -1546,19 +1619,19 @@ class AccountingEngineService {
 
             if (acc.accountType === 'ASSET') {
                 assets.push({ code: acc.code, name: acc.name, balance: bal });
-                totalAssets = precision.add(totalAssets, acc.nature === 'DEBIT' ? bal : -bal);
+                totalAssets = precision.add(totalAssets, this._isDebitNature(acc.nature) ? bal : -bal);
             } else if (acc.accountType === 'LIABILITY') {
                 liabilities.push({ code: acc.code, name: acc.name, balance: bal });
-                totalLiabilities = precision.add(totalLiabilities, acc.nature === 'CREDIT' ? bal : -bal);
+                totalLiabilities = precision.add(totalLiabilities, this._isCreditNature(acc.nature) ? bal : -bal);
             } else if (acc.accountType === 'EQUITY') {
                 equity.push({ code: acc.code, name: acc.name, balance: bal });
-                totalEquity = precision.add(totalEquity, acc.nature === 'CREDIT' ? bal : -bal);
+                totalEquity = precision.add(totalEquity, this._isCreditNature(acc.nature) ? bal : -bal);
             } else if (acc.accountType === 'REVENUE') {
-                totalRevenue = precision.add(totalRevenue, acc.nature === 'CREDIT' ? bal : -bal);
+                totalRevenue = precision.add(totalRevenue, this._isCreditNature(acc.nature) ? bal : -bal);
             } else if (acc.accountType === 'COST') {
-                totalCost = precision.add(totalCost, acc.nature === 'DEBIT' ? bal : -bal);
+                totalCost = precision.add(totalCost, this._isDebitNature(acc.nature) ? bal : -bal);
             } else if (acc.accountType === 'EXPENSE') {
-                totalExpense = precision.add(totalExpense, acc.nature === 'DEBIT' ? bal : -bal);
+                totalExpense = precision.add(totalExpense, this._isDebitNature(acc.nature) ? bal : -bal);
             }
         }
 

@@ -33,8 +33,9 @@ function registerUpdaterIpc({
         if (electronUpdaterInstance) return electronUpdaterInstance;
         try {
             const { autoUpdater } = require('electron-updater');
-            autoUpdater.autoDownload = true;
-            autoUpdater.autoInstallOnAppQuit = true;
+            // Seguridad fail-closed: nunca descargar ni instalar automáticamente sin verificación RSA-2048 previa
+            autoUpdater.autoDownload = false;
+            autoUpdater.autoInstallOnAppQuit = false;
             autoUpdater.allowDowngrade = false;
             const electronVer = String(process.versions?.electron || '');
             if (/^22\./.test(electronVer)) {
@@ -117,8 +118,33 @@ function registerUpdaterIpc({
         }
     });
 
+    const getPrivateUpdatesDir = () => {
+        const dir = path.join(app.getPath('userData'), 'updates');
+        if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        }
+        return dir;
+    };
+
+    const verifyInstallerSha512 = async (filePath, expectedSha512Base64) => {
+        const actualDigest = await new Promise((resolve, reject) => {
+            const hash = crypto.createHash('sha512');
+            const stream = fs.createReadStream(filePath);
+            stream.on('data', (chunk) => hash.update(chunk));
+            stream.on('end', () => resolve(hash.digest()));
+            stream.on('error', reject);
+        });
+        const expectedDigest = Buffer.from(String(expectedSha512Base64 || '').trim(), 'base64');
+        return expectedDigest.length === 64 && actualDigest.length === expectedDigest.length && crypto.timingSafeEqual(actualDigest, expectedDigest);
+    };
+
     ipcMain.handle('check-for-updates', async (event) => {
         if (!verifyIpcSender(event)) return { success: false, error: 'Acceso denegado' };
+        const ipcUser = await getAuthenticatedIpcUser();
+        if (!isPrivilegedIpcRole(ipcUser)) {
+            log('[SECURITY] Bloqueado IPC check-for-updates sin rol privilegiado.');
+            return { success: false, error: 'Se requiere sesión de Administrador para buscar actualizaciones.' };
+        }
         const updater = getAutoUpdater();
         if (updater) {
             try {
@@ -209,6 +235,11 @@ function registerUpdaterIpc({
         if (updater) {
             try {
                 await updater.downloadUpdate();
+                global.lastVerifiedRsaUpdate = {
+                    verified: true,
+                    version: preCheckedMeta?.version || null,
+                    verifiedAt: Date.now()
+                };
                 return { success: true, rsaVerified: true };
             } catch (e) {
                 log(`electronUpdaterInstance error: ${e.message}`);
@@ -262,9 +293,9 @@ function registerUpdaterIpc({
                 }
 
                 log(`Fallback download: descargando ${url} manualmente en segundo plano...`);
-                const tempDir = os.tmpdir();
-                const exePath = path.join(tempDir, `IsaacPOS-Update-${Date.now()}.exe`);
-                const writer = fs.createWriteStream(exePath);
+                const updatesDir = getPrivateUpdatesDir();
+                const exePath = path.join(updatesDir, `IsaacPOS-Update-${Date.now()}.exe`);
+                const writer = fs.createWriteStream(exePath, { mode: 0o600 });
 
                 try {
                     const response = await axios({
@@ -323,9 +354,10 @@ function registerUpdaterIpc({
             return { success: false, error: 'Se requiere sesión de Administrador para instalar actualizaciones.' };
         }
         if (global.downloadedUpdatePath) {
-            const tempDir = os.tmpdir();
+            const updatesDir = getPrivateUpdatesDir();
             const resolvedPath = path.resolve(global.downloadedUpdatePath);
-            const isValidPath = resolvedPath.startsWith(path.resolve(tempDir)) &&
+            const relToUpdates = path.relative(path.resolve(updatesDir), resolvedPath);
+            const isValidPath = Boolean(relToUpdates) && !relToUpdates.startsWith('..') && !path.isAbsolute(relToUpdates) &&
                 resolvedPath.endsWith('.exe') &&
                 path.basename(resolvedPath).startsWith('IsaacPOS-Update-') &&
                 fs.existsSync(resolvedPath);
@@ -345,15 +377,8 @@ function registerUpdaterIpc({
             }
 
             try {
-                const actualDigest = await new Promise((resolve, reject) => {
-                    const hash = crypto.createHash('sha512');
-                    const stream = fs.createReadStream(resolvedPath);
-                    stream.on('data', (chunk) => hash.update(chunk));
-                    stream.on('end', () => resolve(hash.digest()));
-                    stream.on('error', reject);
-                });
-                const expectedDigest = Buffer.from(expectedSha512.trim(), 'base64');
-                if (expectedDigest.length !== 64 || actualDigest.length !== expectedDigest.length || !crypto.timingSafeEqual(actualDigest, expectedDigest)) {
+                const preHashOk = await verifyInstallerSha512(resolvedPath, expectedSha512);
+                if (!preHashOk) {
                     log(`[SECURITY] Blocked corrupted/tampered update binary (SHA-512 mismatch): ${resolvedPath}`);
                     try { fs.unlinkSync(resolvedPath); } catch (_) {}
                     global.downloadedUpdatePath = null;
@@ -418,6 +443,15 @@ function registerUpdaterIpc({
             try {
                 markQuittingAfterBackup();
                 await performGracefulShutdown();
+                // Anti-TOCTOU: re-verificar SHA-512 justo antes de spawn() tras el apagado ordenado
+                const postShutdownHashOk = await verifyInstallerSha512(resolvedPath, expectedSha512);
+                if (!postShutdownHashOk) {
+                    log(`[SECURITY] Anti-TOCTOU bloqueó instalación: el binario cambió durante el apagado (${resolvedPath}).`);
+                    try { fs.unlinkSync(resolvedPath); } catch (_) {}
+                    global.downloadedUpdatePath = null;
+                    global.downloadedUpdateMeta = null;
+                    return { success: false, error: 'Actualización bloqueada: el archivo cambió antes de ejecutarse (anti-TOCTOU).' };
+                }
                 const { spawn } = require('child_process');
                 spawn(resolvedPath, ['/S'], { detached: true, stdio: 'ignore' }).unref();
                 app.quit();
@@ -428,6 +462,10 @@ function registerUpdaterIpc({
         }
         const updater = typeof global.__getIsaacAutoUpdater === 'function' ? global.__getIsaacAutoUpdater() : electronUpdaterInstance;
         if (updater) {
+            if (!global.lastVerifiedRsaUpdate?.verified) {
+                log('[SECURITY] Bloqueado quitAndInstall sin verificación RSA-2048 previa.');
+                return { success: false, error: 'Actualización bloqueada: no existe firma RSA-2048 verificada para esta sesión.' };
+            }
             markQuittingAfterBackup();
             await performGracefulShutdown();
             updater.quitAndInstall();

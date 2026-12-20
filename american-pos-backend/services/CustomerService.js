@@ -1,6 +1,7 @@
 const { Customer, Sale, CreditHistory, AuditLog, CashShift } = require('../database/models');
 const { sequelize } = require('../database/connection');
-const { generateRobustId } = require('../utils/helpers');
+const { generateRobustId, readJsonAsync, getUserSettings } = require('../utils/helpers');
+const { SETTINGS_FILE } = require('../config/paths');
 const { Op } = require('sequelize');
 const precision = require('../utils/precision');
 
@@ -301,7 +302,7 @@ class CustomerService {
             if (!customer) throw new Error('Cliente no encontrado');
 
             const oldBalance = Number(customer.creditBalance) || 0;
-            const rate = Number(exchangeRate) > 0 ? Number(exchangeRate) : 1;
+            let rate = Number(exchangeRate) > 0 ? Number(exchangeRate) : 0;
 
             // Detección robusta de si el instrumento de pago opera en Bolívares (VES), Binance (USDT) o USD
             const methodKey = String(method || 'cash').toLowerCase().trim();
@@ -309,6 +310,18 @@ class CustomerService {
             const isVesMethod = !isBinanceMethod && (['cash_bs', 'efectivo_bs', 'pago_movil', 'pagomovil', 'biopago', 'transfer_bs', 'ves', 'bs'].includes(methodKey) ||
                                 methodKey.includes('_bs') || methodKey.endsWith('bs') || methodKey.includes('ves') || methodKey.includes('movil'));
             const isVesInputCurrency = String(currency).toUpperCase() === 'VES';
+
+            if ((isVesMethod || isVesInputCurrency) && (!rate || rate <= 1)) {
+                try {
+                    const allSettings = await readJsonAsync(SETTINGS_FILE);
+                    const userSettings = getUserSettings(allSettings, companyId);
+                    const officialRate = Number(userSettings?.exchangeRate || userSettings?.bcvRate || 0);
+                    if (officialRate > 1) {
+                        rate = officialRate;
+                    }
+                } catch (_) {}
+            }
+            if (!rate || rate <= 0) rate = 1;
 
             let amountInUsd = 0;
             let physicalMovementAmount = 0;
@@ -626,10 +639,24 @@ class CustomerService {
      */
     async redeemLoyaltyPoints(reqUser, customerId, data) {
         const { companyId } = reqUser;
-        const { pointsToRedeem, mode = 'debt_reduction', pointValueUsd = 1.0 } = data;
-        const pts = Number(pointsToRedeem);
+        const { pointsToRedeem, points, mode = 'debt_reduction' } = data || {};
+        const pts = Number(pointsToRedeem ?? points);
 
-        if (!pts || pts <= 0) throw new Error('La cantidad de puntos debe ser mayor a 0');
+        if (!Number.isFinite(pts) || pts <= 0) throw new Error('La cantidad de puntos debe ser mayor a 0');
+
+        // Fuente de verdad del servidor: JAMÁS confiar en pointValueUsd enviado por el cliente
+        let serverPointValueUsd = 1.0;
+        let serverRate = 1.0;
+        try {
+            const allSettings = await readJsonAsync(SETTINGS_FILE);
+            const userSettings = getUserSettings(allSettings, companyId);
+            const configuredVal = Number(userSettings?.loyaltyPointValueUsd ?? userSettings?.businessInfo?.loyaltyPointValueUsd);
+            if (Number.isFinite(configuredVal) && configuredVal > 0 && configuredVal <= 100) {
+                serverPointValueUsd = configuredVal;
+            }
+            const cfgRate = Number(userSettings?.exchangeRate || userSettings?.bcvRate || 1);
+            if (Number.isFinite(cfgRate) && cfgRate > 0) serverRate = cfgRate;
+        } catch (_) {}
 
         return await sequelize.transaction(async (t) => {
             const customer = await Customer.findOne({
@@ -649,7 +676,7 @@ class CustomerService {
                 throw new Error('El cliente no posee deuda pendiente para amortizar con puntos.');
             }
 
-            const pVal = Number(pointValueUsd) > 0 ? Number(pointValueUsd) : 1.0;
+            const pVal = serverPointValueUsd;
             const requestedUsd = precision.round(precision.multiply(pts, pVal), 2);
             const effectivePts = (mode === 'debt_reduction' && requestedUsd > newBalance)
                 ? Math.min(pts, Math.ceil(precision.divide(newBalance, pVal)))
@@ -665,7 +692,7 @@ class CustomerService {
                 description = `Canje de ${effectivePts} puntos: Abono de $${deductionAmount} a deuda`;
 
                 // Registrar en CreditHistory
-                await CreditHistory.create({
+                const creditHistoryEntry = await CreditHistory.create({
                     id: generateRobustId(),
                     customerId,
                     userId: reqUser.id,
@@ -677,6 +704,21 @@ class CustomerService {
                     description,
                     paymentMethod: 'puntos_fidelidad'
                 }, { transaction: t });
+
+                // Asiento contable NIIF atómico (Débito Descuentos en Ventas vs Crédito CxC Clientes)
+                const AccountingEngineService = require('./AccountingEngineService');
+                if (typeof AccountingEngineService.generateLoyaltyRedemptionEntry === 'function') {
+                    await AccountingEngineService.generateLoyaltyRedemptionEntry({
+                        id: creditHistoryEntry.id,
+                        customerId,
+                        customerName: customer.name,
+                        amountUsd: deductionAmount,
+                        points: effectivePts,
+                        exchangeRate: serverRate,
+                        date: new Date().toISOString().split('T')[0],
+                        userId: String(reqUser.id || '')
+                    }, companyId, t);
+                }
             }
 
             await customer.update({
@@ -689,6 +731,7 @@ class CustomerService {
             return {
                 success: true,
                 redeemedPoints: effectivePts,
+                pointValueUsd: pVal,
                 valueInUsd,
                 remainingPoints,
                 newBalance,

@@ -57,6 +57,7 @@ export default function MobileBulkSelectModal({
   const dedupPresentations = getDeduplicatedPresentations(product, unitPriceUSD);
 
   const totalStockUnits = Number(product.stockQuantity ?? product.stock ?? 0);
+  const allowNegative = Boolean(product.allowNegative || product.isService || product.stockQuantity === '∞');
 
   // Presentación actualmente seleccionada
   let activePriceUSD = unitPriceUSD;
@@ -84,6 +85,7 @@ export default function MobileBulkSelectModal({
     }
   }
 
+  const isOutOfStockForSelection = !allowNegative && activeMaxQty <= 0;
   const safeQty = Math.max(0.001, Number(quantity) || 1);
   const lineTotalUSD = activePriceUSD * safeQty;
   const lineTotalBS = lineTotalUSD * exchangeRate;
@@ -100,8 +102,13 @@ export default function MobileBulkSelectModal({
   };
 
   const handleConfirm = () => {
+    if (isOutOfStockForSelection) {
+      triggerHaptic(25);
+      return;
+    }
     triggerHaptic(15);
-    const finalQty = Math.max(0.001, Number(quantity) || 1);
+    const rawFinalQty = Math.max(0.001, Number(quantity) || 1);
+    const finalQty = !allowNegative && activeMaxQty > 0 ? Math.min(activeMaxQty, rawFinalQty) : rawFinalQty;
     onConfirmSelection?.({
       product,
       type: selectedType, // 'unit' | 'mid' | 'bulk' | 'pres_...'
@@ -302,15 +309,17 @@ export default function MobileBulkSelectModal({
 
               <button
                 type="button"
+                disabled={isOutOfStockForSelection || (!allowNegative && Number(quantity) >= activeMaxQty)}
                 onClick={() => {
                   triggerHaptic(10);
                   const step = (selectedType === 'unit' && isFractionalBase) ? 0.5 : 1;
                   setQuantity(prev => {
                     const next = Number(((Number(prev) || 0) + step).toFixed(3));
-                    return activeMaxQty > 0 ? Math.min(activeMaxQty, next) : next;
+                    if (!allowNegative) return Math.min(Math.max(0, activeMaxQty), next);
+                    return next;
                   });
                 }}
-                className={`w-9 h-9 rounded-lg ${T.btnGhost} border ${T.border || 'border-slate-700'} flex items-center justify-center font-bold text-base cursor-pointer active:scale-90`}
+                className={`w-9 h-9 rounded-lg ${T.btnGhost} border ${T.border || 'border-slate-700'} flex items-center justify-center font-bold text-base cursor-pointer active:scale-90 disabled:opacity-35 disabled:cursor-not-allowed`}
               >
                 <Plus size={14} />
               </button>
@@ -320,7 +329,7 @@ export default function MobileBulkSelectModal({
           {/* Botones de Cantidad Rápida (acotados al stock disponible) */}
           <div className="flex items-center gap-1.5 justify-center">
             {(selectedType === 'unit' && isFractionalBase ? [0.5, 1, 2, 5, 10] : [1, 2, 3, 5, 10]).map(n => {
-              const disabled = activeMaxQty > 0 && n > activeMaxQty;
+              const disabled = isOutOfStockForSelection || (!allowNegative && n > activeMaxQty);
               return (
                 <button
                   key={n}
@@ -328,7 +337,7 @@ export default function MobileBulkSelectModal({
                   disabled={disabled}
                   onClick={() => {
                     triggerHaptic(10);
-                    setQuantity(activeMaxQty > 0 ? Math.min(activeMaxQty, n) : n);
+                    setQuantity(!allowNegative ? Math.min(activeMaxQty, n) : n);
                   }}
                   className={`flex-1 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer disabled:opacity-35 ${
                     Number(quantity) === n
@@ -359,11 +368,12 @@ export default function MobileBulkSelectModal({
 
           <button
             type="button"
+            disabled={isOutOfStockForSelection}
             onClick={handleConfirm}
-            className="flex-1 py-2.5 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-sm transition-colors"
+            className="flex-1 py-2.5 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-600 disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer shadow-sm transition-colors"
           >
             <ShoppingCart size={16} />
-            <span>Agregar al Carrito</span>
+            <span>{isOutOfStockForSelection ? 'Sin stock disponible' : 'Agregar al Carrito'}</span>
           </button>
         </div>
       </div>

@@ -150,7 +150,7 @@ export default function Settings() {
     const fetchOfflineSales = async () => {
         try {
             const sales = await db.getAll('sales');
-            setOfflineSales((Array.isArray(sales) ? sales : []).filter(s => s.status === 'pending'));
+            setOfflineSales((Array.isArray(sales) ? sales : []).filter(s => s.status === 'pending_sync' || s.status === 'pending'));
         } catch (err) { console.error(err); }
     };
 

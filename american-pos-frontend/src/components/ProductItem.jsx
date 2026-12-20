@@ -201,11 +201,11 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
             if (typeof navigator !== 'undefined' && navigator.vibrate) {
                 try { navigator.vibrate(60); } catch { /* Vibración háptica opcional no soportada */ }
             }
-            if (onEdit) {
+            if (isAdmin && onEdit) {
                 onEdit(product);
             }
         }, 500); // 500ms long press standard threshold
-    }, [onEdit, product]);
+    }, [isAdmin, onEdit, product]);
 
     const cancelPress = useCallback(() => {
         setIsHolding(false);
@@ -826,9 +826,9 @@ const ProductItem = memo(function ProductItem({ product, onAdd, onEdit, isAdmin,
                 }`}></div>
 
                 <div className="w-10 h-10 min-w-[40px] min-h-[40px] aspect-square rounded-lg overflow-hidden shrink-0 bg-slate-100 dark:bg-slate-900 flex items-center justify-center border border-slate-200 dark:border-white/20 shadow-sm">
-                    {(product.imageUrl || product.imageUri) ? (
+                    {resolvedImageUrl ? (
                         <CachedImage 
-                            src={product.imageUrl || product.imageUri} 
+                            src={resolvedImageUrl} 
                             alt={product.name}
                             loading="lazy"
                             className="w-full h-full object-cover object-center block saturate-[1.1] contrast-[1.05]"

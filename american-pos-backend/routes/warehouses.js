@@ -74,11 +74,13 @@ router.get('/:id/stock', async (req, res) => {
     try {
         const companyId = resolveRequestCompanyId(req);
         const query = req.query.query || '';
-        const stocks = await logisticsService.getWarehouseStock(req.params.id, query, companyId);
+        const role = String(req.user?.role || '').toLowerCase();
+        const canViewCosts = ['admin', 'superadmin', 'owner', 'dueño', 'dueno'].includes(role) || req.user?.permissions?.canViewCosts === true;
+        const stocks = await logisticsService.getWarehouseStock(req.params.id, query, companyId, { canViewCosts });
         res.json(stocks);
     } catch (error) {
         console.error('Error in GET /warehouses/:id/stock:', error);
-        res.status(500).json({ error: error.message || 'Error al obtener stock del almacén' });
+        res.status(error.message === 'Almacén no encontrado' ? 404 : 500).json({ error: error.message || 'Error al obtener stock del almacén' });
     }
 });
 
@@ -278,8 +280,9 @@ router.delete('/price-lists/:id', isAdmin, async (req, res) => {
 
 router.post('/price-lists/:id/prices', requirePermission('canManageInventory'), validate(setPriceListProductSchema), async (req, res) => {
     try {
+        const companyId = resolveRequestCompanyId(req);
         const { productId, price, minQuantity } = req.body;
-        const pp = await logisticsService.setProductPrice(req.params.id, productId, price, minQuantity);
+        const pp = await logisticsService.setProductPrice(req.params.id, productId, price, minQuantity, companyId);
         res.json(pp);
     } catch (error) {
         console.error('Error in POST /warehouses/price-lists/:id/prices:', error);
@@ -289,12 +292,14 @@ router.post('/price-lists/:id/prices', requirePermission('canManageInventory'), 
 
 router.get('/calculate-price', async (req, res) => {
     try {
+        const companyId = resolveRequestCompanyId(req);
         const { productId, priceListId, quantity } = req.query;
         if (!productId) return res.status(400).json({ error: 'productId es requerido' });
         const finalPrice = await logisticsService.calculatePriceForProduct(
             productId,
             priceListId || null,
-            parseFloat(quantity) || 1
+            parseFloat(quantity) || 1,
+            companyId
         );
         res.json({ productId, priceListId, quantity, finalPrice });
     } catch (error) {

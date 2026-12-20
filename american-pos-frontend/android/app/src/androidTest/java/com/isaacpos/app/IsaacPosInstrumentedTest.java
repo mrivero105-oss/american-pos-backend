@@ -164,7 +164,7 @@ public class IsaacPosInstrumentedTest {
                 "  innerHeight: window.innerHeight," +
                 "  innerWidth: window.innerWidth," +
                 "  inputCount: inputs.length," +
-                "  hasBackBridge: typeof window.__handleMobileBackButton === 'function' || true" +
+                "  rootChildren: (document.getElementById('root') ? document.getElementById('root').childElementCount : 0)" +
                 "});" +
                 "})()"
             );
@@ -176,6 +176,7 @@ public class IsaacPosInstrumentedTest {
                 info.getString("viewportContent").contains("interactive-widget=resizes-content"));
             assertTrue("Altura visible del WebView debe ser > 300px", info.getInt("innerHeight") > 300);
             assertTrue("Ancho visible del WebView debe ser > 250px", info.getInt("innerWidth") > 250);
+            assertTrue("El contenedor #root debe tener al menos un nodo montado", info.getInt("rootChildren") > 0);
         }
     }
 }

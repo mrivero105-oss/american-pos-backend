@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { Product } = require('../../database/models');
+const { fetchSafeImageBuffer } = require('../../utils/safeHttpImage');
 
 let AIServiceRef = null;
 const getAIService = () => (AIServiceRef || (AIServiceRef = require('../AIService')));
@@ -71,9 +72,12 @@ function externalizeBase64ProductImage(imageUri, productId = 'prod') {
     }
 }
 
-async function generateImageIA(productId) {
+async function generateImageIA(productId, reqUser = null) {
     try {
-        const product = await Product.findByPk(productId);
+        const companyId = reqUser?.companyId ? String(reqUser.companyId) : null;
+        const product = companyId
+            ? await Product.findOne({ where: { id: productId, companyId } })
+            : await Product.findByPk(productId);
         if (!product) throw new Error('Producto no encontrado');
 
         console.log(`[IA IMAGE] Buscando imagen real para: ${product.name}`);
@@ -85,40 +89,26 @@ async function generateImageIA(productId) {
             throw new Error('No se encontró ninguna imagen válida en la búsqueda');
         }
 
-        let buffer = null;
+        let downloaded = null;
         for (const imageUrl of imageUrls) {
             try {
-                console.log(`[IA IMAGE] Intentando descargar imagen desde: ${imageUrl}`);
-                const response = await fetch(imageUrl, {
-                    headers: {
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                        'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
-                    }
-                });
-
-                if (response.ok) {
-                    const contentType = response.headers.get('content-type') || '';
-                    if (!contentType.toLowerCase().startsWith('image/')) {
-                        console.warn(`[IA IMAGE] URL devolvió un tipo no válido (${contentType}), omitiendo: ${imageUrl}`);
-                        continue;
-                    }
-                    const arrayBuffer = await response.arrayBuffer();
-                    buffer = Buffer.from(arrayBuffer);
-                    break;
-                } else {
-                    console.warn(`[IA IMAGE] Error ${response.status} al descargar: ${imageUrl}`);
-                }
+                console.log(`[IA IMAGE] Intentando descargar imagen segura desde: ${imageUrl}`);
+                // Protección anti-SSRF + verificación de magic bytes raster (excluye SVG/HTML/IPs privadas)
+                downloaded = await fetchSafeImageBuffer(imageUrl, { timeoutMs: 12000, maxBytes: 5 * 1024 * 1024 });
+                if (downloaded?.buffer?.length) break;
             } catch (err) {
-                console.warn(`[IA IMAGE] Excepción al descargar ${imageUrl}:`, err.message);
+                console.warn(`[IA IMAGE] Descarga segura bloqueada o fallida para ${imageUrl}:`, err.message);
             }
         }
 
-        if (!buffer) {
-            throw new Error('Las restricciones del servidor (ej. Error 403) bloquearon la descarga de todas las imágenes candidatas.');
+        if (!downloaded || !downloaded.buffer) {
+            throw new Error('Las restricciones del servidor o la validación de seguridad bloquearon la descarga de todas las imágenes candidatas.');
         }
 
-        const filename = `ai_product_${productId}_${Date.now()}.jpg`;
-        const imageUri = saveAndReplicateProductImage(filename, buffer);
+        const safeExt = downloaded.ext || 'jpg';
+        const safeProdId = String(productId || 'prod').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48) || 'prod';
+        const filename = `ai_product_${safeProdId}_${Date.now()}.${safeExt}`;
+        const imageUri = saveAndReplicateProductImage(filename, downloaded.buffer);
         await product.update({ imageUri, imageUrl: null });
 
         return { imageUri };
@@ -128,13 +118,16 @@ async function generateImageIA(productId) {
     }
 }
 
-async function searchImagesIA(productId, fallbackName = '', fallbackCategory = '') {
+async function searchImagesIA(productId, fallbackName = '', fallbackCategory = '', reqUser = null) {
     try {
         let name = (fallbackName || '').trim();
         let category = (fallbackCategory || '').trim();
+        const companyId = reqUser?.companyId ? String(reqUser.companyId) : null;
 
         if (productId && productId !== 'new' && !productId.toString().startsWith('local-')) {
-            const product = await Product.findByPk(productId);
+            const product = companyId
+                ? await Product.findOne({ where: { id: productId, companyId } })
+                : await Product.findByPk(productId);
             if (product) {
                 name = name || product.name;
                 category = category || product.category;

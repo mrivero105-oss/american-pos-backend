@@ -901,7 +901,7 @@ router.post('/', idempotencyMiddleware, validate(saleSchema), async (req, res) =
         setImmediate(async () => {
             try {
                 const { SETTINGS_FILE } = require('../config/paths');
-                const { readJson, getUserSettings } = require('../utils/helpers');
+                const { readJsonAsync, getUserSettings } = require('../utils/helpers');
                 const allSettings = (await readJsonAsync(SETTINGS_FILE));
                 const userSettings = getUserSettings(allSettings, req.user.companyId);
                 const bizInfo = userSettings?.businessInfo || {};

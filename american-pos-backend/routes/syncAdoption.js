@@ -233,13 +233,24 @@ function registerSyncAdoptionRoutes(app, deps = {}) {
                 for (const plain of products) {
                     const pid = String(plain.id);
                     plain.BranchStocks = (bsMap.get(pid) || []).map((bs) => ({ ...bs, quantity: Number(bs.quantity) || 0 }));
-                    plain.Variantes = varMap.get(pid) || [];
-                    plain.Presentations = (presMap.get(pid) || []).map((pr) => ({
-                        ...pr,
-                        factorConversion: Number(pr.factorConversion) || 1,
-                        price: Number(pr.price) || 0,
-                        ...(pr.cost !== undefined && pr.cost !== null ? { cost: Number(pr.cost) || 0 } : {})
-                    }));
+                    plain.Variantes = (varMap.get(pid) || []).map((v) => {
+                        if (canViewCosts) return v;
+                        const { cost: _vc, costo: _vco, precio_costo: _vpc, ...safeV } = v;
+                        return safeV;
+                    });
+                    plain.Presentations = (presMap.get(pid) || []).map((pr) => {
+                        const basePr = {
+                            ...pr,
+                            factorConversion: Number(pr.factorConversion) || 1,
+                            price: Number(pr.price) || 0
+                        };
+                        if (canViewCosts) {
+                            if (pr.cost !== undefined && pr.cost !== null) basePr.cost = Number(pr.cost) || 0;
+                        } else {
+                            delete basePr.cost;
+                        }
+                        return basePr;
+                    });
                     // Normalizar columnas DECIMAL(20,6) devueltas como string por PG16 cuando raw: true
                     for (const numField of ['price', 'priceBs', 'minStock', 'unitsPerBulk', 'bulkPrice', 'bulkPriceBs', 'unitsPerMidBulk', 'midBulkPrice', 'midBulkPriceBs', 'cost', 'bulkCost', 'midBulkCost', 'stockUnits']) {
                         if (plain[numField] !== undefined && plain[numField] !== null && plain[numField] !== '') {

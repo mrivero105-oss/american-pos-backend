@@ -246,7 +246,7 @@ router.get('/:id', async (req, res) => {
 });
 
 // POST / - Create customer (restringir creditLimit si el usuario no puede gestionar CxC)
-router.post('/', validate(customerSchema), async (req, res) => {
+router.post('/', requirePermission(['canManageCustomers', 'canAccessPOS']), validate(customerSchema), async (req, res) => {
     try {
         const body = { ...req.body };
         if (!canModifyCustomerCreditLimit(req.user)) {
@@ -266,7 +266,7 @@ router.post('/', validate(customerSchema), async (req, res) => {
 });
 
 // PUT /:id - Update customer
-router.put('/:id', validate(customerUpdateSchema), async (req, res) => {
+router.put('/:id', requirePermission(['canManageCustomers', 'canAccessPOS']), validate(customerUpdateSchema), async (req, res) => {
     try {
         const body = { ...req.body };
         if (!canModifyCustomerCreditLimit(req.user)) {
@@ -377,7 +377,7 @@ router.get('/:id/profile360', async (req, res) => {
 });
 
 // POST /:id/redeem-points - Redeem Loyalty Points
-router.post('/:id/redeem-points', validate(redeemPointsSchema), async (req, res) => {
+router.post('/:id/redeem-points', requirePermission(['canManageCustomers', 'canAccessPOS']), validate(redeemPointsSchema), async (req, res) => {
     try {
         const result = await customerService.redeemLoyaltyPoints(req.user, req.params.id, req.body);
         emitCustomersChanged(req, { action: 'redeem-points', customerId: req.params.id });

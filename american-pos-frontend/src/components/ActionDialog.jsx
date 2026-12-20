@@ -1190,7 +1190,7 @@ const ActionDialog = memo(function ActionDialog({ isOpen, onClose, type, data, o
                                                 </span>
                                                 {currentStock !== null && !isNaN(currentStock) && (
                                                     <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-                                                        Stock: {stockPieces !== null ? `${stockPieces} ${primaryWholesalePack.label}(s) · ` : ''}{currentStock.toFixed(2)} {weightUnit}
+                                                        Stock: {stockPieces !== null ? `${stockPieces} ${primaryWholesalePack?.label || data?.product?.bulkUnitName || 'pza'}(s) · ` : ''}{currentStock.toFixed(2)} {weightUnit}
                                                     </span>
                                                 )}
                                             </div>

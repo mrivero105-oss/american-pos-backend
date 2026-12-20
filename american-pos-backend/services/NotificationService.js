@@ -2,6 +2,13 @@ const nodemailer = require('nodemailer');
 const { readJsonAsync, getUserSettings } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
 
+const escapeHtml = (val) => String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 class NotificationService {
     constructor() {
         const user = process.env.EMAIL_USER;
@@ -36,9 +43,14 @@ class NotificationService {
             const isCritical = alert.severity === 'critical';
             const color = isCritical ? '#ef4444' : '#f59e0b';
             const icon = isCritical ? '🚨' : '⚠️';
+            const safeMsg = escapeHtml(alert.message || '');
+            const safeTitle = escapeHtml(String(alert.message || '').split(':')[0]);
+            const safeUserId = escapeHtml(alert.userId || 'Sistema');
+            const safeSeverity = escapeHtml(String(alert.severity || 'INFO').toUpperCase());
+            const safeAlertId = encodeURIComponent(String(alert.id || ''));
             
             // Asunto ultra-optimizado para escaneo
-            const subject = `${icon} ${alert.message.split(':')[0]} - ${alert.metadata?.differences?.usd ? '$' + Math.abs(alert.metadata.differences.usd) : 'Alerta'}`;
+            const subject = `${icon} ${String(alert.message || '').split(':')[0]} - ${alert.metadata?.differences?.usd ? '$' + Math.abs(alert.metadata.differences.usd) : 'Alerta'}`;
 
             const mailOptions = {
                 from: '"Isaac POS Intelligence" <security@isaacpos.com>',
@@ -50,23 +62,23 @@ class NotificationService {
                             <span style="font-size: 40px;">${icon}</span>
                         </div>
                         <div style="padding: 32px; text-align: center;">
-                            <h2 style="margin: 0; font-size: 24px; font-weight: 900; color: #0f172a; text-transform: uppercase; letter-spacing: -1px;">${alert.message.split(':')[0]}</h2>
-                            <p style="margin: 12px 0 0; font-size: 16px; color: #64748b; font-weight: 600;">${alert.message}</p>
+                            <h2 style="margin: 0; font-size: 24px; font-weight: 900; color: #0f172a; text-transform: uppercase; letter-spacing: -1px;">${safeTitle}</h2>
+                            <p style="margin: 12px 0 0; font-size: 16px; color: #64748b; font-weight: 600;">${safeMsg}</p>
                             
                             <div style="margin: 32px 0; padding: 24px; background: #f8fafc; border-radius: 20px; border: 1px dashed #e2e8f0;">
                                 <table style="width: 100%; border-collapse: collapse;">
                                     <tr>
                                         <td style="text-align: left; font-size: 11px; font-weight: 900; color: #94a3b8; text-transform: uppercase; letter-spacing: 1px;">Responsable</td>
-                                        <td style="text-align: right; font-size: 14px; font-weight: 800; color: #1e293b;">${alert.userId}</td>
+                                        <td style="text-align: right; font-size: 14px; font-weight: 800; color: #1e293b;">${safeUserId}</td>
                                     </tr>
                                     <tr>
                                         <td style="padding-top: 12px; text-align: left; font-size: 11px; font-weight: 900; color: #94a3b8; text-transform: uppercase; letter-spacing: 1px;">Severidad</td>
-                                        <td style="padding-top: 12px; text-align: right; font-size: 14px; font-weight: 800; color: ${color};">${alert.severity.toUpperCase()}</td>
+                                        <td style="padding-top: 12px; text-align: right; font-size: 14px; font-weight: 800; color: ${color};">${safeSeverity}</td>
                                     </tr>
                                 </table>
                             </div>
 
-                            <a href="http://localhost:3000/audit-alerts?id=${alert.id}" style="display: block; background: #0f172a; color: #ffffff; padding: 18px; text-decoration: none; border-radius: 16px; font-size: 14px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.1);">
+                            <a href="http://localhost:3000/audit-alerts?id=${safeAlertId}" style="display: block; background: #0f172a; color: #ffffff; padding: 18px; text-decoration: none; border-radius: 16px; font-size: 14px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.1);">
                                 Gestionar Incidencia
                             </a>
                         </div>
@@ -119,7 +131,7 @@ class NotificationService {
                             <h3 style="font-size: 10px; font-weight: 900; color: #94a3b8; text-transform: uppercase; letter-spacing: 2px; margin-bottom: 16px; border-bottom: 1px solid #f1f5f9; padding-bottom: 8px;">Puntos de Atención</h3>
                             ${alerts.map(a => `
                                 <div style="margin-bottom: 12px; padding: 12px; border-radius: 12px; background: #f8fafc; font-size: 13px; font-weight: 700; color: #1e293b;">
-                                    <span style="color: #ef4444;">•</span> ${a.message}
+                                    <span style="color: #ef4444;">•</span> ${escapeHtml(a.message || '')}
                                 </div>
                             `).join('')}
                         </div>

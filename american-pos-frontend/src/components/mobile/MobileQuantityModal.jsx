@@ -30,11 +30,13 @@ export default function MobileQuantityModal({
   isLight = false
 }) {
   const [valStr, setValStr] = useState('1');
+  const [hasStartedTyping, setHasStartedTyping] = useState(false);
 
   useEffect(() => {
     if (isOpen && item) {
       const initialQty = item.quantity !== undefined ? String(item.quantity) : '1';
       setValStr(initialQty);
+      setHasStartedTyping(false);
     }
   }, [isOpen, item]);
 
@@ -86,15 +88,26 @@ export default function MobileQuantityModal({
   };
 
   const handleDigit = (digit) => {
+    if (digit === '.' && !isFractional) {
+      triggerHaptic(20);
+      return;
+    }
     triggerHaptic(10);
+    const isFirstKey = !hasStartedTyping;
+    setHasStartedTyping(true);
     setValStr(prev => {
       let nextStr = prev;
-      // Si el valor inicial es '1' o '0' y el usuario presiona un dígito (sin punto), reemplazar
-      if (prev === '0' || (prev === '1' && digit !== '.' && valStr === String(item.quantity))) {
+      if (digit === '.') {
+        if (isFirstKey) {
+          nextStr = '0.';
+        } else if (prev.includes('.')) {
+          return prev;
+        } else {
+          nextStr = prev + '.';
+        }
+      } else if (isFirstKey || prev === '0') {
+        // Primer dígito al abrir reemplaza el valor inicial; los siguientes concatenan (permite escribir 10..19)
         nextStr = digit;
-      } else if (digit === '.') {
-        if (prev.includes('.')) return prev;
-        nextStr = prev + '.';
       } else {
         // Limitar a 3 decimales después del punto
         if (prev.includes('.')) {
@@ -117,6 +130,7 @@ export default function MobileQuantityModal({
 
   const handleBackspace = () => {
     triggerHaptic(12);
+    setHasStartedTyping(true);
     setValStr(prev => {
       if (prev.length <= 1) return '0';
       return prev.slice(0, -1);
@@ -126,10 +140,12 @@ export default function MobileQuantityModal({
   const handleClear = () => {
     triggerHaptic(15);
     setValStr('1');
+    setHasStartedTyping(false);
   };
 
   const handleAddPreset = (delta) => {
     triggerHaptic(12);
+    setHasStartedTyping(true);
     setValStr(prev => {
       const current = parseFloat(prev) || 0;
       const rawNext = Math.max(0.001, current + delta);
@@ -140,6 +156,7 @@ export default function MobileQuantityModal({
 
   const handleSetExactPreset = (exact) => {
     triggerHaptic(15);
+    setHasStartedTyping(true);
     const clamped = !isUnlimited ? Math.min(maxStock, exact) : exact;
     setValStr(formatQtyValue(clamped));
   };
@@ -151,8 +168,8 @@ export default function MobileQuantityModal({
       onApplyQuantity(product.id, 0); // Quitar del carrito
     } else {
       const clamped = !isUnlimited ? Math.min(maxStock, finalQty) : finalQty;
-      // Si es entero, redondear; si es decimal, hasta 3 decimales
-      const sanitized = isFractional ? Number(clamped.toFixed(3)) : Math.round(clamped * 1000) / 1000;
+      // Si es entero, redondear a entero estricto; si es fraccionable, hasta 3 decimales
+      const sanitized = isFractional ? Number(clamped.toFixed(3)) : Math.max(1, Math.round(clamped));
       onApplyQuantity(product.id, sanitized);
     }
     onClose();
@@ -288,8 +305,9 @@ export default function MobileQuantityModal({
 
             <button
               type="button"
+              disabled={!isFractional}
               onClick={() => handleDigit('.')}
-              className="h-12 rounded-lg bg-slate-800/80 hover:bg-slate-700 active:bg-slate-600 text-white font-mono font-bold text-2xl border border-slate-700/50 shadow-sm flex items-center justify-center cursor-pointer active:scale-95 transition-colors"
+              className="h-12 rounded-lg bg-slate-800/80 hover:bg-slate-700 active:bg-slate-600 disabled:opacity-30 disabled:cursor-not-allowed text-white font-mono font-bold text-2xl border border-slate-700/50 shadow-sm flex items-center justify-center cursor-pointer active:scale-95 transition-colors"
             >
               .
             </button>

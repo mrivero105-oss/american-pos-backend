@@ -203,22 +203,9 @@ class ProductionService {
      */
     static async completeProductionOrder(orderId, { quantityActual, userId = null, companyId = 'default', notes = '' }) {
         return await sequelize.transaction(async (t) => {
+            // PG16 no permite FOR UPDATE sobre LEFT OUTER JOIN (0A000): bloquear primero ProductionOrder sin include
             const order = await ProductionOrder.findOne({
                 where: { id: orderId, companyId },
-                include: [
-                    {
-                        model: BillOfMaterials,
-                        as: 'BOM',
-                        include: [
-                            {
-                                model: BillOfMaterialsItem,
-                                as: 'Items',
-                                include: [{ model: Product, as: 'ComponentProduct' }]
-                            },
-                            { model: Product, as: 'TargetProduct' }
-                        ]
-                    }
-                ],
                 transaction: t,
                 lock: t.LOCK ? t.LOCK.UPDATE : undefined
             });
@@ -226,7 +213,18 @@ class ProductionService {
             if (!order) throw new Error('Orden de producción no encontrada');
             if (order.status === 'COMPLETED') throw new Error('Esta orden ya fue completada previamente.');
 
-            const bom = order.BOM;
+            const bom = await BillOfMaterials.findOne({
+                where: { id: order.bomId, companyId },
+                include: [
+                    {
+                        model: BillOfMaterialsItem,
+                        as: 'Items',
+                        include: [{ model: Product, as: 'ComponentProduct' }]
+                    },
+                    { model: Product, as: 'TargetProduct' }
+                ],
+                transaction: t
+            });
             if (!bom) throw new Error('Receta asociada no encontrada');
 
             const actualQty = parseFloat(quantityActual) || parseFloat(order.quantityPlanned) || 1;
@@ -511,12 +509,14 @@ class ProductionService {
                 }
 
                 if (WarehouseStock && hasRealTx) {
-                    const ws = await WarehouseStock.findOne({
-                        where: { productId: compProduct.id, companyId },
-                        order: [['quantity', 'DESC']],
-                        transaction,
-                        lock: transaction?.LOCK?.UPDATE
-                    }).catch(() => null);
+                    const ws = await runInSavepoint(transaction, 'prod_kit_ws_deduct', async () => (
+                        WarehouseStock.findOne({
+                            where: { productId: compProduct.id, companyId },
+                            order: [['quantity', 'DESC']],
+                            transaction,
+                            lock: transaction?.LOCK?.UPDATE
+                        })
+                    )).catch(() => null);
                     if (ws) {
                         const nextWsQty = precision.round(precision.subtract(Number(ws.quantity || 0), qtyToDeduct), 4);
                         await ws.update({ quantity: nextWsQty }, { transaction });
@@ -591,12 +591,14 @@ class ProductionService {
             }
 
             if (WarehouseStock) {
-                const ws = await WarehouseStock.findOne({
-                    where: { productId: compProduct.id, companyId },
-                    order: [['quantity', 'DESC']],
-                    transaction,
-                    lock: transaction?.LOCK?.UPDATE
-                }).catch(() => null);
+                const ws = await runInSavepoint(transaction, 'prod_kit_ws_revert', async () => (
+                    WarehouseStock.findOne({
+                        where: { productId: compProduct.id, companyId },
+                        order: [['quantity', 'DESC']],
+                        transaction,
+                        lock: transaction?.LOCK?.UPDATE
+                    })
+                )).catch(() => null);
                 if (ws) {
                     const nextWsQty = precision.round(precision.add([Number(ws.quantity || 0), qtyToRestore]), 4);
                     await ws.update({ quantity: nextWsQty }, { transaction });

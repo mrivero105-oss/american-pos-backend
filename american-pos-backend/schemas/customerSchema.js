@@ -74,7 +74,9 @@ const registerCustomerPaymentSchema = z.object({
 const redeemPointsSchema = z.object({
     params: customerIdParam,
     body: z.object({
+        pointsToRedeem: z.coerce.number().positive('Los puntos a canjear deben ser mayores a 0').max(100000000).optional(),
         points: z.coerce.number().positive('Los puntos a canjear deben ser mayores a 0').max(100000000).optional(),
+        mode: z.enum(['debt_reduction', 'coupon', 'discount']).optional(),
         reward: z.string().max(256).optional().nullable()
     }).passthrough()
 });

@@ -1103,12 +1103,12 @@ class ProductService {
         return ProductImportService.applySupplierMapping(this, reqUser, mappings, invoiceOptions);
     }
 
-    async generateImageIA(productId) {
-        return productMediaService.generateImageIA(productId);
+    async generateImageIA(productId, reqUser = null) {
+        return productMediaService.generateImageIA(productId, reqUser);
     }
 
-    async searchImagesIA(productId, fallbackName = '', fallbackCategory = '') {
-        return productMediaService.searchImagesIA(productId, fallbackName, fallbackCategory);
+    async searchImagesIA(productId, fallbackName = '', fallbackCategory = '', reqUser = null) {
+        return productMediaService.searchImagesIA(productId, fallbackName, fallbackCategory, reqUser);
     }
 
     async downloadAndSetImage(productId, imageUrl, fallbackName = '', fallbackCategory = '', reqUser = null) {

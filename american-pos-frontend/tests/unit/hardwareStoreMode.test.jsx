@@ -6,7 +6,8 @@ import {
   formatPhysicalStock,
   isFractionalProduct,
   isScaleWeighedProduct,
-  getUnitQuickPresets
+  getUnitQuickPresets,
+  resolvePriceListUnitPrice
 } from '../../src/utils/format';
 import { createCatalogIndex, searchCatalogIndex } from '../../src/utils/catalogSearchEngine';
 import { getDeduplicatedPresentations } from '../../src/domain/productPresentations';
@@ -14,6 +15,10 @@ import { generateFormalDocumentPdfBase64 } from '../../src/utils/mobilePdfReceip
 import { formatSaleToEscPos } from '../../src/utils/escposFormatter';
 import MobileQuantityModal from '../../src/components/mobile/MobileQuantityModal';
 import MobileBulkSelectModal from '../../src/components/mobile/MobileBulkSelectModal';
+import MobilePreSaleSentModal from '../../src/components/mobile/MobilePreSaleSentModal';
+import { useCartCalculation } from '../../src/hooks/useCartCalculation';
+import { renderHook } from '@testing-library/react';
+import legacyCssPatcher from '../../scripts/patch_legacy_css_win7.cjs';
 
 describe('Adaptación Ferretería — Unidades por rubro, Búsqueda de medidas, PDF Carta y Modales Móviles', () => {
   beforeEach(() => {
@@ -199,5 +204,127 @@ describe('Adaptación Ferretería — Unidades por rubro, Búsqueda de medidas, 
     const unitEquivMatches = screen.getAllByText(/Sale a/i);
     expect(unitEquivMatches.length).toBe(1);
     expect(screen.getByText(/Por gal \(Detal\)/i)).toBeTruthy();
+  });
+
+  it('MobileQuantityModal permite escribir 12 desde cantidad inicial 1 y bloquea decimales en productos enteros', () => {
+    const onApply = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <MobileQuantityModal
+        isOpen={true}
+        onClose={onClose}
+        onApplyQuantity={onApply}
+        item={{
+          quantity: 1,
+          product: { id: 'p-int', name: 'Martillo 16oz', price: 12, stockQuantity: 50, stockUnit: 'und', isFractional: false }
+        }}
+      />
+    );
+    const dotBtn = screen.getByRole('button', { name: '.' });
+    expect(dotBtn.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '1' }));
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+    fireEvent.click(screen.getByText(/Aplicar/i));
+    expect(onApply).toHaveBeenCalledWith('p-int', 12);
+  });
+
+  it('MobileBulkSelectModal bloquea añadir cuando el stock disponible es 0', () => {
+    const onConfirm = vi.fn();
+    render(
+      <MobileBulkSelectModal
+        isOpen={true}
+        onClose={() => {}}
+        onConfirmSelection={onConfirm}
+        exchangeRate={50}
+        product={{
+          id: 'p-zero',
+          name: 'Cemento Gris',
+          price: 10,
+          stockQuantity: 0,
+          stockUnit: 'saco',
+          allowNegative: false,
+          unitsPerBulk: 10,
+          bulkPrice: 95,
+          bulkUnitName: 'Paleta'
+        }}
+      />
+    );
+    const confirmBtn = screen.getByRole('button', { name: /Sin stock disponible/i });
+    expect(confirmBtn.disabled).toBe(true);
+    fireEvent.click(confirmBtn);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('MobilePreSaleSentModal delega impresión Bluetooth en printPreSaleBluetoothReceipt', () => {
+    const printMock = vi.fn().mockResolvedValue(true);
+    render(
+      <MobilePreSaleSentModal
+        preSaleSentModal={{
+          code: 'PRE-001',
+          customerName: 'Obra Sur',
+          totalUSD: 45,
+          items: [{ name: 'Tubo PVC', quantity: 2, price: 22.5 }]
+        }}
+        onClose={() => {}}
+        T={{ modalCard: 'bg-slate-900', textPrimary: 'text-white', textSecondary: 'text-slate-300', border: 'border-slate-700', btnGhost: '' }}
+        printPreSaleBluetoothReceipt={printMock}
+        showToast={vi.fn()}
+      />
+    );
+    const printBtn = screen.getByRole('button', { name: /Imprimir/i });
+    fireEvent.click(printBtn);
+    expect(printMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('regresiones P0 v7: presets en gramos reales, resolvePriceListUnitPrice, IVA inclusivo/desactivable, PDF USD-only y fallback vh para dvh', () => {
+    // 1. Presets en gramos (g) devuelven 100g, 250g, 500g, 1000g (no 0.1)
+    const gramPresets = getUnitQuickPresets('g', true).map(p => p.val);
+    expect(gramPresets).toContain(100);
+    expect(gramPresets).toContain(500);
+    expect(gramPresets).not.toContain(0.1);
+
+    // 2. resolvePriceListUnitPrice aplica ProductPrice escalonado y percentageAdjustment en bultos
+    const pl = {
+      id: 'pl-1',
+      percentageAdjustment: -10,
+      ProductPrices: [
+        { productId: 'p1', minQuantity: 1, price: 18 },
+        { productId: 'p1', minQuantity: 10, price: 15 }
+      ]
+    };
+    expect(resolvePriceListUnitPrice({ basePrice: 20, activePriceList: pl, productId: 'p1', quantity: 2, isBaseUnitItem: true })).toBe(18);
+    expect(resolvePriceListUnitPrice({ basePrice: 20, activePriceList: pl, productId: 'p1', quantity: 10, isBaseUnitItem: true })).toBe(15);
+    expect(resolvePriceListUnitPrice({ basePrice: 100, activePriceList: pl, productId: 'p1', quantity: 1, isBaseUnitItem: false })).toBe(90);
+
+    // 3. useCartCalculation respeta ivaEnabled=false e IVA inclusivo cuando ivaEnabled=true
+    const cart = [{ id: '1', price: 100, quantity: 1, taxStatus: 'gravable' }];
+    const { result: resIvaOn } = renderHook(() => useCartCalculation(cart, 0, 50, 'USD', 16, 3, false, true));
+    expect(resIvaOn.current.total).toBe(100);
+    expect(resIvaOn.current.ivaAmount).toBeGreaterThan(13.7);
+    const { result: resIvaOff } = renderHook(() => useCartCalculation(cart, 0, 50, 'USD', 16, 3, false, false));
+    expect(resIvaOff.current.total).toBe(100);
+    expect(resIvaOff.current.ivaAmount).toBe(0);
+
+    // 4. PDF Carta preserva 90o / 2x4 y oculta Bs. en modo USD
+    const pdfUsd = generateFormalDocumentPdfBase64(
+      {
+        documentType: 'cotizacion',
+        quotationNumber: 'COT-000099',
+        customerName: 'Taller',
+        total: 30,
+        items: [{ name: 'Codo 90° Madera 2×4', quantity: 2, price: 15, subtotal: 30 }]
+      },
+      { name: 'Ferretería USD', currencyMode: 'USD' },
+      50
+    );
+    const decodedPdf = atob(pdfUsd.base64);
+    expect(decodedPdf).toContain('Codo 90o Madera 2x4');
+    expect(decodedPdf).not.toContain('TOTAL BS:');
+
+    // 5. patch_legacy_css_win7 agrega fallback vh antes de dvh para Android WebView < 108
+    const patched = legacyCssPatcher.addDvhFallbacks('.a{height:100dvh;max-height:92dvh}');
+    expect(patched.dvhFallbacksAdded).toBe(2);
+    expect(patched.css).toContain('height:100vh;height:100dvh');
+    expect(patched.css).toContain('max-height:92vh;max-height:92dvh');
   });
 });

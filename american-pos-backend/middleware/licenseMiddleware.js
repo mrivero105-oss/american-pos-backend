@@ -138,6 +138,7 @@ const verifyLicense = async (req, res, next) => {
                     ownBlockedLicense.machineId,
                     now
                 );
+                terminalLicenseCache.delete(cacheKey);
                 terminalLicenseCache.delete(terminalId);
                 return res.status(403).json({
                     error: 'licencia_suspendida',
@@ -187,6 +188,7 @@ const verifyLicense = async (req, res, next) => {
                     suspendedLicense.machineId,
                     now
                 );
+                terminalLicenseCache.delete(cacheKey);
                 terminalLicenseCache.delete(terminalId);
                 return res.status(403).json({
                     error: 'licencia_suspendida',
@@ -199,6 +201,7 @@ const verifyLicense = async (req, res, next) => {
                 });
             }
 
+            terminalLicenseCache.delete(cacheKey);
             terminalLicenseCache.delete(terminalId);
             return res.status(403).json({
                 error: 'licencia_requerida',
@@ -217,6 +220,7 @@ const verifyLicense = async (req, res, next) => {
             const validation = await licenseUtils.validateKey(activeLicense.licenseKey, targetValidateId);
 
             if (!validation.valid) {
+                terminalLicenseCache.delete(cacheKey);
                 terminalLicenseCache.delete(terminalId);
                 return res.status(403).json({
                     error: 'licencia_invalida',
@@ -232,6 +236,7 @@ const verifyLicense = async (req, res, next) => {
         if (!isServerHost && validatedClaims) {
             const planStr = String(validatedClaims.plan || '').toLowerCase();
             if (validatedClaims.allowMobile === false || planStr === 'pc_only' || planStr === 'single_pc') {
+                terminalLicenseCache.delete(cacheKey);
                 terminalLicenseCache.delete(terminalId);
                 return res.status(403).json({
                     error: 'plan_no_permite_terminales',

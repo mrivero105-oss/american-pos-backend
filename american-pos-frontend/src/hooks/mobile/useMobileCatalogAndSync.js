@@ -171,6 +171,15 @@ export function useMobileCatalogAndSync({
   const [products, setProducts] = useState([]);
   const [promotions, setPromotions] = useState([]);
   const [customers, setCustomers] = useState([]);
+  const [priceLists, setPriceLists] = useState(() => {
+    try {
+      const cached = localStorage.getItem('pos_cached_price_lists');
+      const parsed = cached ? JSON.parse(cached) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [isAudioMuted, setIsAudioMuted] = useState(() => isSoundMuted());
   const [printerSpoolerStatus, setPrinterSpoolerStatus] = useState(() => mobilePrinterService.getQueueStatus());
 
@@ -372,6 +381,7 @@ export function useMobileCatalogAndSync({
   const loadSettingsRef = useRef(null);
   const loadCustomersRef = useRef(null);
   const loadPromotionsRef = useRef(null);
+  const loadPriceListsRef = useRef(null);
   const loadSalesHistoryRef = useRef(null);
   const syncOfflineSalesQueueRef = useRef(null);
 
@@ -649,6 +659,18 @@ export function useMobileCatalogAndSync({
       }
     } catch {
       // Preservar promociones locales offline
+    }
+  }, []);
+
+  const loadPriceLists = useCallback(async () => {
+    if (cloudAuthAndDataService.isCloudOnlyMode()) return;
+    try {
+      const res = await api.get('/warehouses/price-lists/list', { timeout: 4000 });
+      const lists = Array.isArray(res.data) ? res.data : [];
+      setPriceLists(lists);
+      try { localStorage.setItem('pos_cached_price_lists', JSON.stringify(lists)); } catch { /* noop */ }
+    } catch {
+      // Preservar listas de precios locales offline
     }
   }, []);
 
@@ -1077,6 +1099,7 @@ export function useMobileCatalogAndSync({
     loadSettingsRef.current = loadSettings;
     loadCustomersRef.current = loadCustomers;
     loadPromotionsRef.current = loadPromotions;
+    loadPriceListsRef.current = loadPriceLists;
     loadSalesHistoryRef.current = loadSalesHistory;
     syncOfflineSalesQueueRef.current = syncOfflineSalesQueue;
   });
@@ -1103,6 +1126,7 @@ export function useMobileCatalogAndSync({
     const secondaryInitTimer = setTimeout(() => {
       loadCustomersRef.current?.();
       loadPromotionsRef.current?.();
+      loadPriceListsRef.current?.();
       loadSalesHistoryRef.current?.();
       countPendingOfflineSales();
     }, 800);
@@ -1429,6 +1453,7 @@ export function useMobileCatalogAndSync({
     products,
     setProducts,
     promotions,
+    priceLists,
     customers,
     setCustomers,
     isAudioMuted,
@@ -1439,6 +1464,7 @@ export function useMobileCatalogAndSync({
     syncOfflineSalesQueue,
     loadSettings,
     loadPromotions,
+    loadPriceLists,
     loadProducts,
     loadCustomers
   };
