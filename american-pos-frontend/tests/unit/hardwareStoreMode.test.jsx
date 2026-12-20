@@ -11,11 +11,15 @@ import {
 } from '../../src/utils/format';
 import { createCatalogIndex, searchCatalogIndex } from '../../src/utils/catalogSearchEngine';
 import { getDeduplicatedPresentations } from '../../src/domain/productPresentations';
-import { generateFormalDocumentPdfBase64 } from '../../src/utils/mobilePdfReceipt';
+import { generateFormalDocumentPdfBase64, generateThermalReceiptPdfBase64 } from '../../src/utils/mobilePdfReceipt';
 import { formatSaleToEscPos } from '../../src/utils/escposFormatter';
+import { encodeCode128BBits, renderCode128Svg } from '../../src/utils/code128Svg';
+import JsBarcode from 'jsbarcode';
 import MobileQuantityModal from '../../src/components/mobile/MobileQuantityModal';
 import MobileBulkSelectModal from '../../src/components/mobile/MobileBulkSelectModal';
 import MobilePreSaleSentModal from '../../src/components/mobile/MobilePreSaleSentModal';
+import MobileDeliveryNotesView from '../../src/components/mobile/MobileDeliveryNotesView';
+import MobileCatalogItemCard from '../../src/components/catalog-importer/MobileCatalogItemCard';
 import { useCartCalculation } from '../../src/hooks/useCartCalculation';
 import { renderHook } from '@testing-library/react';
 import legacyCssPatcher from '../../scripts/patch_legacy_css_win7.cjs';
@@ -326,5 +330,103 @@ describe('Adaptación Ferretería — Unidades por rubro, Búsqueda de medidas, 
     expect(patched.dvhFallbacksAdded).toBe(2);
     expect(patched.css).toContain('height:100vh;height:100dvh');
     expect(patched.css).toContain('max-height:92vh;max-height:92dvh');
+  });
+
+  it('Regresión P1 v7: CODE128 SVG idéntico a JsBarcode, PDF 80mm/Carta USD-only con IGTF y ficha ferretera en MobileCatalogItemCard', () => {
+    // 1. Paridad bit a bit CODE128B contra JsBarcode oficial
+    const sampleCode = 'PRE-12345';
+    const customBits = encodeCode128BBits(sampleCode);
+    const refEnc = {};
+    JsBarcode(refEnc, sampleCode, { format: 'CODE128B' });
+    const refBits = refEnc.encodings[0].data;
+    expect(customBits).toBe(refBits);
+
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    expect(renderCode128Svg(svg, sampleCode, { width: 2, height: 48 })).toBe(true);
+    expect(svg.querySelectorAll('rect').length).toBeGreaterThan(20);
+
+    // 2. PDF térmico 80mm respeta currencyMode='USD' aunque rate=100 y evita desborde de ancho
+    const thermalUsd = generateThermalReceiptPdfBase64(
+      {
+        invoiceNumber: 'T-0001',
+        customerName: 'Cliente Ferretero',
+        total: 25,
+        items: [{ name: 'Tubo PVC 1/2', quantity: 2, price: 12.5, subtotal: 25 }]
+      },
+      { name: 'FERRETERIA INDUSTRIAL MUY LARGA SA CA', currencyMode: 'USD' },
+      100
+    );
+    const thermalStr = atob(thermalUsd.base64);
+    expect(thermalStr).not.toContain('TOTAL BS:');
+    expect(thermalStr).toContain('TOTAL USD:');
+    expect(thermalStr).not.toMatch(/\/F2\s+10\s+Tf/);
+
+    // 3. PDF Carta USD-only omite Tasa Ref y muestra IGTF cuando aplica
+    const formalUsd = generateFormalDocumentPdfBase64(
+      {
+        documentType: 'nota_entrega',
+        invoiceNumber: 'NE-000012',
+        customerName: 'Obra Norte',
+        total: 103,
+        igtf: 3,
+        subtotal: 100,
+        items: [{ name: 'Cemento Gris', quantity: 10, price: 10, subtotal: 100 }]
+      },
+      { name: 'Ferretería USD', currencyMode: 'USD' },
+      100
+    );
+    const formalStr = atob(formalUsd.base64);
+    expect(formalStr).not.toContain('Tasa Ref:');
+    expect(formalStr).not.toContain('TOTAL BS:');
+    expect(formalStr).toContain('IGTF:');
+
+    // 4. MobileCatalogItemCard expone edición de SKU, Marca, Ubicación y Fraccionable
+    const onPropChange = vi.fn();
+    render(
+      <MobileCatalogItemCard
+        item={{
+          _rowId: 'r1',
+          externalName: 'Cable THW #12',
+          sku: 'CAB-12',
+          brand: 'Elecon',
+          location: 'P-3',
+          isFractional: true,
+          price: 10,
+          quantity: 1,
+          margin: 30,
+          stock: 5,
+          purchasedQuantity: 1
+        }}
+        realIndex={0}
+        importMode="INVOICE"
+        systemRate={50}
+        updateItemProperty={onPropChange}
+        openAiImageSearch={vi.fn()}
+        ProductSearcher={() => null}
+        isItemReadyToSave={() => true}
+        computeUnitCostExact={(p, q) => p / q}
+        computeSalesPriceExact={(p, q, m) => (p / q) * (1 + m / 100)}
+      />
+    );
+    expect(screen.getByLabelText('SKU Cable THW #12').value).toBe('CAB-12');
+    expect(screen.getByLabelText('Marca Cable THW #12').value).toBe('Elecon');
+    expect(screen.getByLabelText('Ubicación Cable THW #12').value).toBe('P-3');
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(onPropChange).toHaveBeenCalledWith(0, 'isFractional', false);
+
+    // 5. MobileDeliveryNotesView renderiza sin errores
+    const { unmount } = render(
+      <MobileDeliveryNotesView
+        T={{ bg: '', card: '', header: '', border: '' }}
+        isLight={false}
+        exchangeRate={50}
+        businessInfo={{ currencyMode: 'BOTH' }}
+        canVoidSales={false}
+        onBackToPOS={vi.fn()}
+        showToast={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Notas de Entrega')).toBeTruthy();
+    unmount();
   });
 });

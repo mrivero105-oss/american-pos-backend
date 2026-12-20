@@ -9,6 +9,7 @@ const MobileInventoryView = lazy(() => import('./MobileInventoryView'));
 const CatalogImporter = lazy(() => import('../../pages/CatalogImporter'));
 const MobileSalesView = lazy(() => import('./MobileSalesView'));
 const MobileQuotationsView = lazy(() => import('./MobileQuotationsView'));
+const MobileDeliveryNotesView = lazy(() => import('./MobileDeliveryNotesView'));
 const MobileCustomersView = lazy(() => import('./MobileCustomersView'));
 const MobileCashView = lazy(() => import('./MobileCashView'));
 const MobileExpensesView = lazy(() => import('./MobileExpensesView'));
@@ -94,6 +95,7 @@ export default function MobileEmbeddedModuleHost({
   canAdjustStockMobile,
   canViewCostsMobile,
   canManageSettingsMobile,
+  canVoidSalesMobile = false,
   showToast
 }) {
   if (activeModule === 'owner-dashboard' || activeModule === 'bi' || activeModule === 'reports' || activeModule === 'cash-monitoring') {
@@ -211,6 +213,27 @@ export default function MobileEmbeddedModuleHost({
           onLoadQuotationToCart={onLoadQuotationToCart}
           onShareQuotationWhatsApp={(quote) => shareReceiptWhatsApp(quote)}
           onPrintQuotation={(quote) => handlePrintBluetoothReceipt?.(quote)}
+          showToast={showToast}
+        />
+      </NativeViewContainer>
+    );
+  }
+
+  if (activeModule === 'delivery-notes') {
+    return (
+      <NativeViewContainer moduleKey={activeModule} loadingLabel="Cargando notas de entrega...">
+        <MobileDeliveryNotesView
+          T={T}
+          isLight={isLight}
+          exchangeRate={exchangeRate}
+          businessInfo={businessInfo}
+          canVoidSales={canVoidSalesMobile}
+          onBackToPOS={() => setActiveModule('pos')}
+          onViewTicket={(note) => setPrintedReceipt(note)}
+          onShareWhatsApp={(note) => shareReceiptWhatsApp(note)}
+          onPrintTicket={(note) => handlePrintBluetoothReceipt?.(note)}
+          onNoteConverted={() => loadSalesHistory?.({ forceRemote: true })}
+          onNoteCancelled={() => loadProducts?.({ forceRemote: true })}
           showToast={showToast}
         />
       </NativeViewContainer>

@@ -41,7 +41,7 @@ test('ProductStockService.syncPresentations borra todas las filas de product_pre
 
 test('ProductService.updateProduct adjunta Presentations actualizadas al objeto retornado', () => {
     const src = fs.readFileSync(path.join(backendRoot, 'services/ProductService.js'), 'utf8');
-    assert.match(src, /const currentPresentations = await ProductPresentation\.findAll\(/);
+    assert.match(src, /const currentPresentations = await runInSavepoint\(\s*t,\s*'product_update_fetch_pres',\s*\(\) =>\s*ProductPresentation\.findAll\(/);
     assert.match(src, /plainUpdated\.Presentations = currentPresentations \|\| \[\];/);
 });
 

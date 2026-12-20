@@ -50,7 +50,7 @@ async function recordFailedAttemptPersistent(supabaseAdmin: AdminClient, key: st
       .eq('rate_key', key)
       .maybeSingle();
     const prevLockMs = data?.lock_until ? Date.parse(String(data.lock_until)) : 0;
-    const prevAttempts = prevLockMs > now ? Number(data?.attempts || 0) : Number(data?.attempts || 0);
+    const prevAttempts = Number(data?.attempts || 0);
     const nextAttempts = (prevLockMs > 0 && prevLockMs <= now ? 0 : prevAttempts) + 1;
     const lockUntilIso = nextAttempts >= MAX_ATTEMPTS ? new Date(now + LOCK_MS).toISOString() : null;
     await supabaseAdmin
@@ -107,6 +107,10 @@ function getTrustedClientIp(req: Request): string {
 function getClientKey(req: Request, identifier: string): string {
   const ip = getTrustedClientIp(req);
   return `${ip}:${identifier}`;
+}
+
+function getIdentifierKey(identifier: string): string {
+  return `id:${identifier}`;
 }
 
 function checkRateLimit(key: string): { blocked: boolean; minutesLeft: number } {
@@ -202,13 +206,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
   });
 
   const rateKey = await sha256Hex(getClientKey(req, rawIdentifier));
-  const rateCheck = await checkRateLimitPersistent(supabaseAdmin, rateKey);
-  if (rateCheck.blocked) {
+  const idRateKey = await sha256Hex(getIdentifierKey(rawIdentifier));
+  const [rateCheck, idRateCheck] = await Promise.all([
+    checkRateLimitPersistent(supabaseAdmin, rateKey),
+    checkRateLimitPersistent(supabaseAdmin, idRateKey)
+  ]);
+  if (rateCheck.blocked || idRateCheck.blocked) {
+    const minutesLeft = Math.max(rateCheck.minutesLeft || 0, idRateCheck.minutesLeft || 0, 1);
     return jsonResponse(
       {
         success: false,
         locked: true,
-        error: `Demasiados intentos fallidos. Intenta de nuevo en ${rateCheck.minutesLeft} minuto(s).`
+        error: `Demasiados intentos fallidos. Intenta de nuevo en ${minutesLeft} minuto(s).`
       },
       429
     );
@@ -245,36 +254,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonResponse({ success: false, error: 'Credenciales inválidas' }, 401);
     }
 
-    const isActive = String(userRow.status || 'active').trim().toLowerCase() === 'active';
-    if (!isActive) {
-      // Asegurar revocación en Supabase Auth si el usuario fue desactivado en la PC
-      if (userRow.auth_user_id) {
-        await supabaseAdmin.auth.admin
-          .updateUserById(userRow.auth_user_id, {
-            app_metadata: {
-              pos_active: false,
-              pos_user_id: userRow.id,
-              pos_username: userRow.username,
-              pos_role: userRow.role || 'cashier',
-              pos_company_id: userRow.company_id || '2'
-            }
-          })
-          .catch(() => {});
-      }
-      bcrypt.compareSync(rawPassword, DUMMY_BCRYPT_HASH);
-      return jsonResponse(
-        { success: false, code: 'ACCOUNT_INACTIVE', error: 'Tu cuenta fue desactivada por el administrador.' },
-        401
-      );
-    }
-
-    // 2. Verificar contraseña (bcrypt) o supervisorPin (bcrypt directo o bcrypt(sha256(pin)))
+    // 2. Verificar únicamente contraseña completa en acceso remoto (nunca permitir PIN corto de supervisor salvo opt-in explícito >= 8 chars)
     let isMatch = false;
     if (isBcryptHash(userRow.password_hash)) {
       isMatch = bcrypt.compareSync(rawPassword, String(userRow.password_hash));
     }
 
-    if (!isMatch && isBcryptHash(userRow.supervisor_pin_hash)) {
+    const allowCloudSupervisorPin = Deno.env.get('ALLOW_CLOUD_SUPERVISOR_PIN_LOGIN') === 'true';
+    if (!isMatch && allowCloudSupervisorPin && rawPassword.length >= 8 && isBcryptHash(userRow.supervisor_pin_hash)) {
       isMatch = bcrypt.compareSync(rawPassword, String(userRow.supervisor_pin_hash));
       if (!isMatch) {
         const pinSha256 = await sha256Hex(rawPassword);
@@ -283,7 +270,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
 
     if (!isMatch) {
-      const failState = await recordFailedAttemptPersistent(supabaseAdmin, rateKey);
+      const [failState] = await Promise.all([
+        recordFailedAttemptPersistent(supabaseAdmin, rateKey),
+        recordFailedAttemptPersistent(supabaseAdmin, idRateKey)
+      ]);
       if (failState.locked) {
         return jsonResponse(
           {
@@ -297,15 +287,45 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonResponse({ success: false, error: 'Credenciales inválidas' }, 401);
     }
 
+    // Solo revelar estado inactivo DESPUÉS de verificar credenciales (evita enumeración de cuentas)
+    const isActive = String(userRow.status || 'active').trim().toLowerCase() === 'active';
+    if (!isActive) {
+      if (userRow.auth_user_id) {
+        await supabaseAdmin.auth.admin
+          .updateUserById(userRow.auth_user_id, {
+            ban_duration: '876000h',
+            app_metadata: {
+              pos_active: false,
+              pos_user_id: userRow.id,
+              pos_username: userRow.username,
+              pos_role: userRow.role || 'cashier',
+              pos_company_id: userRow.company_id ? String(userRow.company_id) : ''
+            }
+          })
+          .catch(() => {});
+      }
+      return jsonResponse(
+        { success: false, code: 'ACCOUNT_INACTIVE', error: 'Tu cuenta fue desactivada por el administrador.' },
+        401
+      );
+    }
+
     // Credenciales válidas -> limpiar rate-limit distribuido
-    await clearRateLimitPersistent(supabaseAdmin, rateKey);
+    await Promise.all([
+      clearRateLimitPersistent(supabaseAdmin, rateKey),
+      clearRateLimitPersistent(supabaseAdmin, idRateKey)
+    ]);
 
     // 3. Provisionar / sincronizar usuario en Supabase Auth con app_metadata autoritativo
     const authEmail = normalizeEmailForAuth(userRow.email, userRow.id);
-    const effectiveCompanyId =
-      userRow.company_id && !['default', 'admin', userRow.id].includes(String(userRow.company_id))
-        ? String(userRow.company_id)
-        : '2';
+    const rawCompanyId = userRow.company_id ? String(userRow.company_id).trim() : '';
+    if (!rawCompanyId || ['default', 'admin', String(userRow.id)].includes(rawCompanyId)) {
+      return jsonResponse(
+        { success: false, code: 'INVALID_TENANT', error: 'La cuenta no tiene una empresa válida asignada.' },
+        403
+      );
+    }
+    const effectiveCompanyId = rawCompanyId;
 
     const appMetadata = {
       pos_active: true,

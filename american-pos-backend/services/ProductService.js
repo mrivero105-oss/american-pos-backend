@@ -1,5 +1,5 @@
 const { Product, BranchStock, Supplier, AuditLog, StockMovement, SupplierProductMapping, Branch, VarianteProducto, ProductPresentation, WarehouseStock } = require('../database/models');
-const { sequelize } = require('../database/connection');
+const { sequelize, runInSavepoint } = require('../database/connection');
 const { generateRobustId, readJson, readJsonAsync, getUserSettings } = require('../utils/helpers');
 const { Op } = require('sequelize');
 const precision = require('../utils/precision');
@@ -342,7 +342,7 @@ class ProductService {
                     sequelize.literal(`COALESCE("Product"."barcode", '') ILIKE ${safePattern}`),
                     sequelize.literal(`COALESCE("Product"."bulkBarcode", '') ILIKE ${safePattern}`),
                     sequelize.literal(`COALESCE("Product"."midBulkBarcode", '') ILIKE ${safePattern}`),
-                    sequelize.literal(`COALESCE("Product"."sku", '') ILIKE ${safePattern}`),
+                    sequelize.literal(`LOWER(COALESCE("Product"."sku", '')) LIKE LOWER(${safePattern})`),
                     sequelize.literal(`public.immutable_unaccent(lower(COALESCE("Product"."brand", ''))) ILIKE public.immutable_unaccent(lower(${safePattern}))`),
                     sequelize.literal(`public.immutable_unaccent(lower(COALESCE("Product"."location", ''))) ILIKE public.immutable_unaccent(lower(${safePattern}))`),
                     sequelize.literal(`public.immutable_unaccent(lower(COALESCE("Product"."specs", ''))) ILIKE public.immutable_unaccent(lower(${safePattern}))`),
@@ -832,12 +832,14 @@ class ProductService {
                 );
             }
 
-            const createdPresentations = await ProductPresentation.findAll({
-                where: { productId },
-                order: [['orderIndex', 'ASC']],
-                raw: true,
-                transaction: t
-            }).catch(() => []);
+            const createdPresentations = await runInSavepoint(t, 'product_create_fetch_pres', () =>
+                ProductPresentation.findAll({
+                    where: { productId },
+                    order: [['orderIndex', 'ASC']],
+                    raw: true,
+                    transaction: t
+                })
+            ).catch(() => []);
 
             await t.commit();
             this.invalidateCatalogCache(companyId);
@@ -903,17 +905,19 @@ class ProductService {
             // Logic for Audit diff
             const changes = this._getDiff(oldProduct, updateData);
             if (changes.length > 0) {
-                await AuditLog.create({
-                    id: generateRobustId(),
-                    userId: reqUser.id,
-                    companyId: reqUser.companyId,
-                    action: 'PRODUCT_UPDATE',
-                    description: `Actualizado ${oldProduct.name}: ${changes.join(', ')}`,
-                    entityId: productId,
-                    oldValue: JSON.stringify(oldProduct),
-                    newValue: JSON.stringify(updateData),
-                    timestamp: new Date().toISOString()
-                }, { transaction: t }).catch(e => console.warn('AuditLog failed:', e.message));
+                await runInSavepoint(t, 'product_update_audit_log', () =>
+                    AuditLog.create({
+                        id: generateRobustId(),
+                        userId: reqUser.id,
+                        companyId: reqUser.companyId,
+                        action: 'PRODUCT_UPDATE',
+                        description: `Actualizado ${oldProduct.name}: ${changes.join(', ')}`,
+                        entityId: productId,
+                        oldValue: JSON.stringify(oldProduct),
+                        newValue: JSON.stringify(updateData),
+                        timestamp: new Date().toISOString()
+                    }, { transaction: t })
+                ).catch(e => console.warn('AuditLog failed:', e.message));
             }
 
             if (updateData) {
@@ -946,12 +950,14 @@ class ProductService {
                 );
             }
 
-            const currentPresentations = await ProductPresentation.findAll({
-                where: { productId },
-                order: [['orderIndex', 'ASC']],
-                raw: true,
-                transaction: t
-            }).catch(() => []);
+            const currentPresentations = await runInSavepoint(t, 'product_update_fetch_pres', () =>
+                ProductPresentation.findAll({
+                    where: { productId },
+                    order: [['orderIndex', 'ASC']],
+                    raw: true,
+                    transaction: t
+                })
+            ).catch(() => []);
             
             await t.commit();
             this.invalidateCatalogCache(companyId);

@@ -1,5 +1,5 @@
 const { CashShift, Sale, SaleItem, Product, CashMovement, User, Refund } = require('../../database/models');
-const { sequelize } = require('../../database/connection');
+const { sequelize, runInSavepoint } = require('../../database/connection');
 const { generateRobustId, readJsonAsync, getUserSettings } = require('../../utils/helpers');
 const { SETTINGS_FILE } = require('../../config/paths');
 const { Op } = require('sequelize');
@@ -441,7 +441,9 @@ module.exports = {
                         console.log(`[CASH] Auto-closing stale shift ${userActiveShift.id} for user ${userId} (${shiftAgeHours.toFixed(1)}h old)`);
                         let staleExpected = userActiveShift.expectedAmount ?? userActiveShift.initialAmount ?? 0;
                         try {
-                            const staleStats = await this.getShiftStats(userActiveShift.userId, userActiveShift.openedAt, companyId, userActiveShift.registerId, t, null, userActiveShift.id, userActiveShift.branchId);
+                            const staleStats = await runInSavepoint(t, 'open_shift_stale_stats', () =>
+                                this.getShiftStats(userActiveShift.userId, userActiveShift.openedAt, companyId, userActiveShift.registerId, t, null, userActiveShift.id, userActiveShift.branchId)
+                            );
                             if (staleStats) staleExpected = precision.round(precision.add([Number(userActiveShift.initialAmount) || 0, Number(staleStats.cashSalesTotal) || 0, Number(staleStats.movementsNetUsd) || 0]));
                         } catch (_) {}
                         await userActiveShift.update({
@@ -514,21 +516,23 @@ module.exports = {
 
                 await this._logAudit({ id: userId, companyId }, 'CASH_OPEN', `Caja abierta con base de ${initialAmountUsd}`, newShift.id, null, { initialAmount: initialAmountUsd, initialBreakdown }, t);
 
-                // VORTEX V2: Create an atomic movement for the auditor
+                // VORTEX V2: Create an atomic movement for the auditor (aislado con savepoint anti-25P02)
                 try {
-                    await CashMovement.create({
-                        id: `OPEN-${newShift.id}`,
-                        companyId,
-                        userId: String(userId),
-                        userName: newShift.userName,
-                        amount: initialAmountUsd,
-                        currency: 'USD',
-                        type: 'in',
-                        category: 'OPENING',
-                        reason: `Apertura de Turno - Caja ${newShift.registerId || '1'}`,
-                        timestamp: newShift.openedAt,
-                        shiftId: newShift.id
-                    }, { transaction: t });
+                    await runInSavepoint(t, 'open_shift_opening_movement', () =>
+                        CashMovement.create({
+                            id: `OPEN-${newShift.id}`,
+                            companyId,
+                            userId: String(userId),
+                            userName: newShift.userName,
+                            amount: initialAmountUsd,
+                            currency: 'USD',
+                            type: 'in',
+                            category: 'OPENING',
+                            reason: `Apertura de Turno - Caja ${newShift.registerId || '1'}`,
+                            timestamp: newShift.openedAt,
+                            shiftId: newShift.id
+                        }, { transaction: t })
+                    );
                 } catch (e) {
                     console.error('[VORTEX] Failed to log opening movement:', e.message);
                 }

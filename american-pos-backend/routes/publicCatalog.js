@@ -3,13 +3,22 @@ const router = express.Router();
 const { Op } = require('sequelize');
 const { Product, ProductPresentation, User } = require('../database/models');
 const PromotionService = require('../services/PromotionService');
-const { getUserSettings, readJsonAsync } = require('../utils/helpers');
+const { readJsonAsync } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
 const cache = require('../utils/cacheService');
 const { isSingleCurrencyCountry, buildPublicRegionMetadata } = require('../constants/regionPresets');
 const { isPrivateLanClient } = require('../utils/networkContext');
 const { verifyToken } = require('../middleware/auth');
+const { isSuperAdminRole } = require('../constants/roles');
 const { runWithTenantContext } = require('../database/tenantContext');
+
+const resolveExactCompanySettings = (allSettings, companyId) => {
+    if (!allSettings || typeof allSettings !== 'object') return null;
+    if (Object.prototype.hasOwnProperty.call(allSettings, companyId) && allSettings[companyId] && typeof allSettings[companyId] === 'object') {
+        return allSettings[companyId];
+    }
+    return null;
+};
 
 const requireLanOrAuthForPublicCatalog = (req, res, next) => {
     if (isPrivateLanClient(req) || process.env.ALLOW_PUBLIC_EXTERNAL_CATALOG === 'true') {
@@ -33,8 +42,14 @@ router.get('/display/feed', requireLanOrAuthForPublicCatalog, async (req, res) =
         if (!companyId || companyId === 'admin') {
             companyId = allSettings['2'] && !allSettings['default'] ? '2' : 'default';
         }
+        if (req.user && !isSuperAdminRole(req.user.role) && String(req.user.companyId || '') !== companyId) {
+            return res.status(403).json({ success: false, error: 'Acceso denegado a visor de otro comercio.' });
+        }
 
-        const userSettings = getUserSettings(allSettings, companyId) || {};
+        const userSettings = resolveExactCompanySettings(allSettings, companyId);
+        if (!userSettings) {
+            return res.status(404).json({ success: false, error: 'Comercio no encontrado.' });
+        }
         const bInfo = userSettings.businessInfo || {};
         const country = bInfo.country || '';
         const regionConfig = buildPublicRegionMetadata(country);
@@ -111,37 +126,47 @@ router.get('/display/feed', requireLanOrAuthForPublicCatalog, async (req, res) =
             name: binMethod.name || 'Binance Pay (USDT)'
         };
 
-        // Consultar productos activos con fotografía y stock disponible de la empresa solicitada (estrictamente sin costos)
-        const productsWithImage = await Product.findAll({
-            where: {
-                companyId,
-                status: 'active',
-                [Op.or]: [
-                    { stockQuantity: { [Op.gt]: 0 } },
-                    { stock: { [Op.gt]: 0 } }
-                ],
-                imageUri: {
-                    [Op.and]: [
-                        { [Op.ne]: null },
-                        { [Op.ne]: '' }
-                    ]
-                }
-            },
-            attributes: ['id', 'name', 'price', 'category', 'stock', 'stockQuantity', 'imageUri', 'isSoldByWeight', 'stockUnit'],
-            include: [
-                {
-                    model: ProductPresentation,
-                    as: 'Presentations',
-                    attributes: ['id', 'name', 'factorConversion', 'price'],
-                    required: false
-                }
-            ],
-            order: [['name', 'ASC']],
-            limit: Math.max(maxAutoProducts, 16)
-        }).catch((err) => {
-            console.error('[PublicCatalog] Error querying featured products:', err.message);
-            return [];
-        });
+        // Consultar productos activos con fotografía y stock disponible de la empresa solicitada (estrictamente bajo contexto RLS del tenant y sin costos)
+        const { productsWithImage, promos } = await runWithTenantContext(
+            { companyId, userId: 'public-display', isSuperAdmin: false },
+            async () => {
+                const prods = await Product.findAll({
+                    where: {
+                        companyId,
+                        status: 'active',
+                        [Op.or]: [
+                            { stockQuantity: { [Op.gt]: 0 } },
+                            { stock: { [Op.gt]: 0 } }
+                        ],
+                        imageUri: {
+                            [Op.and]: [
+                                { [Op.ne]: null },
+                                { [Op.ne]: '' }
+                            ]
+                        }
+                    },
+                    attributes: ['id', 'name', 'price', 'category', 'stock', 'stockQuantity', 'imageUri', 'isSoldByWeight', 'stockUnit'],
+                    include: [
+                        {
+                            model: ProductPresentation,
+                            as: 'Presentations',
+                            attributes: ['id', 'name', 'factorConversion', 'price'],
+                            required: false
+                        }
+                    ],
+                    order: [['name', 'ASC']],
+                    limit: Math.max(maxAutoProducts, 16)
+                }).catch((err) => {
+                    console.error('[PublicCatalog] Error querying featured products:', err.message);
+                    return [];
+                });
+                const activeProms = await PromotionService.getActivePromotions(companyId).catch((err) => {
+                    console.warn('[PublicCatalog] Aviso cargando promociones activas:', err.message);
+                    return [];
+                });
+                return { productsWithImage: prods, promos: activeProms };
+            }
+        );
 
         const productMap = new Map();
         const sanitizedFeatured = productsWithImage.map(rawProd => {
@@ -170,11 +195,12 @@ router.get('/display/feed', requireLanOrAuthForPublicCatalog, async (req, res) =
             return cleanItem;
         });
 
-        // Promociones activas reales del módulo de Ofertas
+        // Promociones activas reales del módulo de Ofertas (estrictamente filtradas al companyId solicitado)
         let activePromotions = [];
         try {
-            const promos = await PromotionService.getActivePromotions(companyId);
-            activePromotions = (Array.isArray(promos) ? promos : []).map(pr => {
+            activePromotions = (Array.isArray(promos) ? promos : [])
+                .filter((pr) => String((pr?.toJSON ? pr.toJSON() : pr)?.companyId || companyId) === companyId)
+                .map(pr => {
                 const rawP = typeof pr.toJSON === 'function' ? pr.toJSON() : pr;
                 const targetIds = Array.isArray(rawP.targetProductIds) ? rawP.targetProductIds : [];
                 let matchedProduct = null;
@@ -241,10 +267,13 @@ router.get('/:companyId', requireLanOrAuthForPublicCatalog, async (req, res) => 
         if (!companyId || companyId.length > 64) {
             return res.status(400).json({ error: 'Identificador de comercio inválido' });
         }
+        if (req.user && !isSuperAdminRole(req.user.role) && String(req.user.companyId || '') !== companyId) {
+            return res.status(403).json({ error: 'Acceso denegado al catálogo de otro comercio.' });
+        }
         
-        // Configuración de la empresa
+        // Configuración exacta de la empresa (sin fallback cruzado a otro tenant)
         const allSettings = (await readJsonAsync(SETTINGS_FILE));
-        const userSettings = getUserSettings(allSettings, companyId);
+        const userSettings = resolveExactCompanySettings(allSettings, companyId);
         
         if (!userSettings) {
             return res.status(404).json({ error: 'Comercio no encontrado' });

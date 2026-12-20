@@ -474,6 +474,24 @@ async function createLicenseGatewayApp(options = {}) {
                 });
             }
 
+            let hasVerifiedLicenseProof = false;
+            const providedKey = typeof req.body?.licenseKey === 'string' ? req.body.licenseKey.trim() : '';
+            if (providedKey && publicKeyPem) {
+                const check = verifyLicenseKeyProof(providedKey, rawMachineId, publicKeyPem);
+                if (!check.valid) {
+                    return res.status(403).json({
+                        success: false,
+                        error: `Prueba de licencia RSA inválida: ${check.reason || 'REJECTED'}`
+                    });
+                }
+                hasVerifiedLicenseProof = true;
+            } else if (process.env.REQUIRE_LICENSE_PROOF_ON_HEARTBEAT === 'true' && publicKeyPem) {
+                return res.status(403).json({
+                    success: false,
+                    error: 'Se requiere licenseKey RSA válida en /heartbeat.'
+                });
+            }
+
             const signed = signRemoteLease({
                 machineId: rawMachineId,
                 status: effectiveStatus,
@@ -482,17 +500,20 @@ async function createLicenseGatewayApp(options = {}) {
                 expiresAt: record.expires_at
             }, privateKeyPem);
 
+            // Solo mutar metadatos operativos si el cliente presentó prueba RSA válida (evita spoofing por machineId conocido)
             await store.upsertLicense({
                 machineId: rawMachineId,
-                customerName: record.customer_name || (req.body?.businessName ? String(req.body.businessName).slice(0, 120) : undefined),
+                customerName: hasVerifiedLicenseProof
+                    ? (record.customer_name || (req.body?.businessName ? String(req.body.businessName).slice(0, 120) : undefined))
+                    : undefined,
                 status: effectiveStatus,
                 suspendReason: effectiveReason,
                 graceDays,
-                appVersion: req.body?.appVersion ? String(req.body.appVersion).slice(0, 40) : undefined,
-                serverMachineId: req.body?.serverMachineId ? String(req.body.serverMachineId).slice(0, 128) : undefined,
-                lastIp: clientIp,
-                lastSeenAt: new Date().toISOString(),
-                graceUntil: signed.graceUntilIso
+                appVersion: hasVerifiedLicenseProof && req.body?.appVersion ? String(req.body.appVersion).slice(0, 40) : undefined,
+                serverMachineId: hasVerifiedLicenseProof && req.body?.serverMachineId ? String(req.body.serverMachineId).slice(0, 128) : undefined,
+                lastIp: hasVerifiedLicenseProof ? clientIp : undefined,
+                lastSeenAt: hasVerifiedLicenseProof ? new Date().toISOString() : undefined,
+                graceUntil: hasVerifiedLicenseProof ? signed.graceUntilIso : record.grace_until
             });
 
             res.json({

@@ -1325,6 +1325,48 @@ const DEFAULT_CUSTOMER_DISPLAY_CONFIG = {
     slides: []
 };
 
+const sanitizeDisplayImageUrl = (raw) => {
+    const val = typeof raw === 'string' ? raw.trim() : '';
+    if (!val) return '';
+    if (val.startsWith('/display_ads/') || val.startsWith('/uploads/') || val.startsWith('/product_images/')) {
+        return val;
+    }
+    try {
+        const parsed = new URL(val);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            return parsed.href;
+        }
+    } catch (_) {
+        // URL inválida o esquema peligroso (javascript:, data:, vbscript:)
+    }
+    return '';
+};
+
+const getSafeCompanyPrefix = (req) => {
+    const raw = (!req.user?.companyId || req.user?.companyId === 'default' || req.user?.companyId === 'admin')
+        ? '2'
+        : String(req.user.companyId);
+    return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || '2';
+};
+
+const hasValidRasterMagicBytes = (filePath) => {
+    try {
+        const fd = fs.openSync(filePath, 'r');
+        const buf = Buffer.alloc(12);
+        const bytesRead = fs.readSync(fd, buf, 0, 12, 0);
+        fs.closeSync(fd);
+        if (bytesRead < 4) return false;
+        if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+        if (bytesRead >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+            buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) return true;
+        if (buf.subarray(0, 4).toString('ascii') === 'GIF8') return true;
+        if (bytesRead >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return true;
+        return false;
+    } catch (_) {
+        return false;
+    }
+};
+
 const normalizeCustomerDisplayConfig = (raw = {}) => {
     const safeObj = (raw && typeof raw === 'object') ? raw : {};
     const rawSlides = Array.isArray(safeObj.slides) ? safeObj.slides : [];
@@ -1334,7 +1376,7 @@ const normalizeCustomerDisplayConfig = (raw = {}) => {
         .map((s, idx) => ({
             id: String(s.id || `slide_${Date.now()}_${idx}`),
             enabled: s.enabled !== false,
-            imageUrl: typeof s.imageUrl === 'string' ? s.imageUrl.trim() : '',
+            imageUrl: sanitizeDisplayImageUrl(s.imageUrl),
             badge: typeof s.badge === 'string' ? s.badge.trim().slice(0, 40) : '',
             title: typeof s.title === 'string' ? s.title.trim().slice(0, 120) : '',
             subtitle: typeof s.subtitle === 'string' ? s.subtitle.trim().slice(0, 220) : '',
@@ -1384,11 +1426,12 @@ const displayAdStorage = multer.diskStorage({
             cb(err);
         }
     },
-    filename: (_req, file, cb) => {
+    filename: (req, file, cb) => {
         const rawExt = path.extname(file.originalname || '').toLowerCase();
         const safeExt = ALLOWED_AD_EXTENSIONS.has(rawExt) ? rawExt : '.jpg';
+        const companyPrefix = getSafeCompanyPrefix(req);
         const unique = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        cb(null, `ad_${unique}${safeExt}`);
+        cb(null, `ad_${companyPrefix}__${unique}${safeExt}`);
     }
 });
 
@@ -1492,6 +1535,11 @@ router.post('/customer-display/upload', validate(customerDisplayUploadSchema), (
             return res.status(400).json({ success: false, error: 'No se recibió ningún archivo de imagen.' });
         }
 
+        if (!hasValidRasterMagicBytes(req.file.path)) {
+            try { fs.unlinkSync(req.file.path); } catch (_) {}
+            return res.status(400).json({ success: false, error: 'El archivo no corresponde a una imagen válida (JPG, PNG, GIF o WEBP).' });
+        }
+
         const relativeUrl = `/display_ads/${req.file.filename}`;
         res.json({
             success: true,
@@ -1509,6 +1557,11 @@ router.delete('/customer-display/upload/:filename', (req, res) => {
         const rawName = String(req.params.filename || '').trim();
         if (!rawName || path.basename(rawName) !== rawName || !/^ad_[a-zA-Z0-9_.-]+$/.test(rawName)) {
             return res.status(400).json({ success: false, error: 'Nombre de archivo inválido.' });
+        }
+        const companyPrefix = `ad_${getSafeCompanyPrefix(req)}__`;
+        const isSuper = ['superadmin', 'master', 'owner', 'dueño'].includes(String(req.user?.role || '').toLowerCase());
+        if (!isSuper && !rawName.startsWith(companyPrefix)) {
+            return res.status(403).json({ success: false, error: 'No tienes permiso para eliminar publicidad de otro comercio.' });
         }
         const targetFile = path.join(getDisplayAdsDirectory(), rawName);
         if (fs.existsSync(targetFile)) {

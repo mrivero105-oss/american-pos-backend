@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Search, Tag, Printer, VolumeX, Volume2, Columns2, Grid2x2, Cpu, LogOut, ChevronDown, ChevronRight, Zap, Monitor, Fingerprint, Edit2 } from 'lucide-react';
 import { isDollarOnlyCountry } from '../../utils/format';
 
-const OPERATIONAL_MODULE_IDS = ['pos', 'cash', 'sales', 'customers', 'inventory', 'importer', 'expenses', 'owner-dashboard', 'sync', 'settings'];
+const OPERATIONAL_MODULE_IDS = ['pos', 'cash', 'sales', 'quotations', 'delivery-notes', 'customers', 'inventory', 'importer', 'expenses', 'owner-dashboard', 'sync', 'settings'];
 
 export default function MobileSideNav({
   isOpen,

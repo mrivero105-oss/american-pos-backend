@@ -1,5 +1,5 @@
 const { Op } = require('sequelize');
-const { Refund, Sale, SaleItem, Product, BranchStock, StockMovement, AuditLog, Customer, CreditHistory, CashShift, CashMovement, Branch, ProductLot, SupervisorApproval } = require('../database/models');
+const { Refund, Sale, SaleItem, Product, BranchStock, StockMovement, AuditLog, Customer, CreditHistory, CashShift, CashMovement, Branch, ProductLot, SupervisorApproval, VarianteProducto, BillOfMaterials } = require('../database/models');
 const { sequelize, runInSavepoint } = require('../database/connection');
 const { generateRobustId, getUserSettings, readJsonAsync } = require('../utils/helpers');
 const { SETTINGS_FILE } = require('../config/paths');
@@ -94,6 +94,10 @@ class RefundService {
                 throw notFoundErr;
             }
             if (sale.status === 'refunded') throw new Error('Esta venta ya fue devuelta en su totalidad.');
+            if (sale.status === 'cancelled') throw new Error('No se puede devolver una venta anulada.');
+            if (String(sale.documentType || '').toLowerCase() === 'nota_entrega') {
+                throw new Error('No se puede devolver una nota de entrega directamente; conviértela a factura o anúlala desde Notas de Entrega.');
+            }
 
             // --- REGLA DE NEGOCIO: AUTORIZACIÓN DE DEVOLUCIONES ---
             const { isCompanyAdminRole } = require('../constants/roles');
@@ -537,65 +541,137 @@ class RefundService {
                             hasNonQuarantineItems = true;
                             returnedCostUsd = precision.add([returnedCostUsd, precision.multiply(lineUnitCost, item.quantity)]);
 
-                            const [branchStock] = await BranchStock.findOrCreate({
-                                where: { productId: product.id, branchId, companyId },
-                                defaults: { quantity: 0 },
-                                transaction: t
-                            });
-
-                            const stockBefore = Number(product.stockQuantity || product.stock || 0);
-                            const stockAfter = precision.add([stockBefore, unitsToRestore]);
-
-                            const updatePayload = { 
-                                stockQuantity: String(stockAfter), 
-                                stock: String(stockAfter),
-                                status: stockAfter > 0 ? 'active' : product.status
-                            };
-                            if (product.stockUnits !== null && product.stockUnits !== undefined) {
-                                const currentUnits = Number(product.stockUnits) || 0;
-                                const mayorMatch = String(item.name || item.originalItem?.name || '').match(/\((\d+(?:\.\d+)?)\s+[^)]+Mayor\)/i);
-                                const avgPieceWeight = (Number(product.unitsPerBulk) > 0 && Number(product.unitsPerBulk) !== 1)
-                                    ? Number(product.unitsPerBulk)
-                                    : (stockBefore > 0 && currentUnits > 0 ? (stockBefore / currentUnits) : 0);
-                                const restoredPieces = mayorMatch
-                                    ? Number(mayorMatch[1])
-                                    : (avgPieceWeight > 0 ? (unitsToRestore / avgPieceWeight) : 0);
-                                if (restoredPieces > 0) {
-                                    updatePayload.stockUnits = Math.round((currentUnits + restoredPieces) * 100) / 100;
-                                }
+                            // Detectar si fue un kit virtual (en SaleService.js, si el padre tenía stock <= 0 solo descontó componentes BOM)
+                            const hasRealTx = !t || (typeof t.commit === 'function' && Boolean(t.connection));
+                            let activeKitBom = null;
+                            if (BillOfMaterials && hasRealTx) {
+                                activeKitBom = await runInSavepoint(t, 'refund_check_kit_bom', () =>
+                                    BillOfMaterials.findOne({
+                                        where: { targetProductId: product.id, isKit: true, isActive: true, companyId },
+                                        attributes: ['id'],
+                                        transaction: t
+                                    })
+                                ).catch(() => null);
                             }
-                            await product.update(updatePayload, { transaction: t });
-                            await branchStock.increment('quantity', { by: unitsToRestore, transaction: t });
-
-                            // Si el producto devuelto es un Kit/Combo BOM, reponer también sus componentes atómicamente
-                            if (!t || (typeof t.commit === 'function' && Boolean(t.connection))) {
-                                try {
-                                    const ProductionService = require('./ProductionService');
-                                    await runInSavepoint(t, 'refund_revert_kit_bom', () =>
-                                        ProductionService.revertKitSaleDeduction(product.id, unitsToRestore, t, companyId, {
-                                            branchId,
-                                            referenceId: refund.id
-                                        })
-                                    );
-                                } catch (kitRevErr) {
-                                    console.warn('[RefundService] Aviso revirtiendo componentes BOM:', kitRevErr.message);
-                                }
+                            let wasVirtualKitParent = false;
+                            if (activeKitBom && StockMovement && hasRealTx) {
+                                const parentOutMove = await runInSavepoint(t, 'refund_check_parent_out', () =>
+                                    StockMovement.findOne({
+                                        where: { productId: product.id, referenceId: sale.id, type: 'OUT', companyId },
+                                        attributes: ['id'],
+                                        transaction: t
+                                    })
+                                ).catch(() => null);
+                                wasVirtualKitParent = !parentOutMove;
                             }
 
-                            await StockMovement.create({
-                                id: generateRobustId(),
-                                productId: product.id,
-                                userId,
-                                companyId,
-                                type: 'IN',
-                                quantity: unitsToRestore,
-                                stockBefore,
-                                stockAfter,
-                                reason: `Devolución Venta #${saleId.split('-').pop()}`,
-                                referenceId: refund.id,
-                                date: new Date().toISOString(),
-                                timestamp: new Date().toISOString()
-                            }, { transaction: t });
+                            if (!wasVirtualKitParent) {
+                                const [branchStock] = await BranchStock.findOrCreate({
+                                    where: { productId: product.id, branchId, companyId },
+                                    defaults: { quantity: 0 },
+                                    transaction: t
+                                });
+
+                                const stockBefore = Number(product.stockQuantity || product.stock || 0);
+                                const stockAfter = precision.add([stockBefore, unitsToRestore]);
+
+                                const updatePayload = { 
+                                    stockQuantity: String(stockAfter), 
+                                    stock: String(stockAfter),
+                                    status: stockAfter > 0 ? 'active' : product.status
+                                };
+                                if (product.stockUnits !== null && product.stockUnits !== undefined) {
+                                    const currentUnits = Number(product.stockUnits) || 0;
+                                    const mayorMatch = String(item.name || item.originalItem?.name || '').match(/\((\d+(?:\.\d+)?)\s+[^)]+Mayor\)/i);
+                                    const avgPieceWeight = (Number(product.unitsPerBulk) > 0 && Number(product.unitsPerBulk) !== 1)
+                                        ? Number(product.unitsPerBulk)
+                                        : (stockBefore > 0 && currentUnits > 0 ? (stockBefore / currentUnits) : 0);
+                                    const restoredPieces = mayorMatch
+                                        ? Number(mayorMatch[1])
+                                        : (avgPieceWeight > 0 ? (unitsToRestore / avgPieceWeight) : 0);
+                                    if (restoredPieces > 0) {
+                                        updatePayload.stockUnits = Math.round((currentUnits + restoredPieces) * 100) / 100;
+                                    }
+                                }
+                                await product.update(updatePayload, { transaction: t });
+                                await branchStock.increment('quantity', { by: unitsToRestore, transaction: t });
+
+                                // Reponer variante si el ítem referencia una variante perteneciente a este producto
+                                const reqVariantId = item.variantId || item.variante_id || item.originalItem?.variantId || item.originalItem?.variante_id;
+                                if (reqVariantId && VarianteProducto && hasRealTx) {
+                                    const variant = await VarianteProducto.findOne({
+                                        where: { id: String(reqVariantId), producto_id: product.id },
+                                        lock: t.LOCK.UPDATE,
+                                        transaction: t
+                                    });
+                                    if (variant) {
+                                        await variant.increment('stock', { by: unitsToRestore, transaction: t });
+                                    }
+                                }
+
+                                // Reponer lote activo/agotado cuando el producto usa trazabilidad por lotes
+                                if (ProductLot && hasRealTx) {
+                                    const targetBatch = item.batchNumber || item.originalItem?.batchNumber || null;
+                                    let lotToRestore = null;
+                                    if (targetBatch) {
+                                        lotToRestore = await ProductLot.findOne({
+                                            where: { productId: product.id, companyId, lotNumber: String(targetBatch), status: { [Op.in]: ['active', 'exhausted'] } },
+                                            lock: t.LOCK.UPDATE,
+                                            transaction: t
+                                        });
+                                    }
+                                    if (!lotToRestore) {
+                                        lotToRestore = await ProductLot.findOne({
+                                            where: { productId: product.id, companyId, status: { [Op.in]: ['active', 'exhausted'] } },
+                                            order: [['updatedAt', 'DESC'], ['createdAt', 'DESC']],
+                                            lock: t.LOCK.UPDATE,
+                                            transaction: t
+                                        });
+                                    }
+                                    if (lotToRestore) {
+                                        const nextLotQty = precision.round(precision.add([Number(lotToRestore.quantity) || 0, unitsToRestore]), 6);
+                                        await lotToRestore.update({ quantity: nextLotQty, status: 'active' }, { transaction: t });
+                                    }
+                                }
+
+                                await StockMovement.create({
+                                    id: generateRobustId(),
+                                    productId: product.id,
+                                    userId,
+                                    companyId,
+                                    type: 'IN',
+                                    quantity: unitsToRestore,
+                                    stockBefore,
+                                    stockAfter,
+                                    reason: `Devolución Venta #${saleId.split('-').pop()}`,
+                                    referenceId: refund.id,
+                                    date: new Date().toISOString(),
+                                    timestamp: new Date().toISOString()
+                                }, { transaction: t });
+                            }
+
+                            // Si el producto devuelto es un Kit/Combo BOM, reponer sus componentes atómicamente
+                            if (activeKitBom && hasRealTx) {
+                                const ProductionService = require('./ProductionService');
+                                if (wasVirtualKitParent) {
+                                    // Kit virtual: no se tocó el padre; si falla la reversión de componentes, abortar TX
+                                    await ProductionService.revertKitSaleDeduction(product.id, unitsToRestore, t, companyId, {
+                                        branchId,
+                                        referenceId: refund.id
+                                    });
+                                } else {
+                                    try {
+                                        await runInSavepoint(t, 'refund_revert_kit_bom', () =>
+                                            ProductionService.revertKitSaleDeduction(product.id, unitsToRestore, t, companyId, {
+                                                branchId,
+                                                referenceId: refund.id
+                                            })
+                                        );
+                                    } catch (kitRevErr) {
+                                        console.warn('[RefundService] Aviso revirtiendo componentes BOM:', kitRevErr.message);
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -126,7 +126,9 @@ class LicenseManager {
             const data = JSON.parse(payloadStr);
             const version = Number(data.v || 1);
 
-            if (version !== 2 && process.env.ALLOW_LEGACY_HMAC_LICENSES !== 'true') {
+            const allowLegacyHmac = process.env.ALLOW_LEGACY_HMAC_LICENSES === 'true' &&
+                !(process.env.NODE_ENV === 'production' && process.env.ISAAC_TEST_ISOLATED !== '1');
+            if (version !== 2 && !allowLegacyHmac) {
                 return {
                     valid: false,
                     requiresUpgrade: true,
@@ -210,7 +212,7 @@ class LicenseManager {
             : '';
         if (envPem) return envPem;
 
-        if (process.env.NODE_ENV !== 'production' || process.env.ALLOW_LOCAL_LICENSE_SIGNING === 'true') {
+        if (process.env.NODE_ENV !== 'production' || process.env.ISAAC_TEST_ISOLATED === '1') {
             const keyPath = path.join(__dirname, 'keys', 'private.pem');
             if (fs.existsSync(keyPath)) {
                 return fs.readFileSync(keyPath, 'utf8');
@@ -244,7 +246,9 @@ class LicenseManager {
         if (this.getPrivateKey()) {
             return this.generateKeyV2(machineId, duration, unit);
         }
-        if (process.env.ALLOW_LEGACY_HMAC_LICENSES === 'true') {
+        const allowLegacySign = process.env.ALLOW_LEGACY_HMAC_LICENSES === 'true' &&
+            !(process.env.NODE_ENV === 'production' && process.env.ISAAC_TEST_ISOLATED !== '1');
+        if (allowLegacySign) {
             const secret = process.env.OWNER_SECRET_KEY
                 || process.env.LICENSE_SECRET
                 || process.env.LICENSE_LEGACY_SECRET

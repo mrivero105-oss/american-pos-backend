@@ -6,7 +6,7 @@ const {
     ProductPresentation,
     VarianteProducto
 } = require('../../database/models');
-const { sequelize } = require('../../database/connection');
+const { sequelize, runInSavepoint } = require('../../database/connection');
 const { generateRobustId, readJsonAsync, getUserSettings } = require('../../utils/helpers');
 const { Op } = require('sequelize');
 const precision = require('../../utils/precision');
@@ -221,7 +221,9 @@ async function bulkPriceAdjustment(productService, reqUser, params) {
     let updatedCount = 0;
     await sequelize.transaction(async (t) => {
         if (typeof sequelize.getDialect === 'function' && sequelize.getDialect() === 'postgres' && t && t.connection) {
-            await sequelize.query("SET LOCAL app.bypass_audit_trigger = 'true';", { transaction: t }).catch(() => {});
+            await runInSavepoint(t, 'stock_bypass_audit_trigger', () =>
+                sequelize.query("SET LOCAL app.bypass_audit_trigger = 'true';", { transaction: t })
+            ).catch(() => {});
         }
         const products = await Product.findAll({
             where: whereClause,

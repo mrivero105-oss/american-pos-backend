@@ -244,6 +244,43 @@ export default function MobileCatalogItemCard({
                 </div>
             </div>
 
+            {/* Ficha ferretera compacta: SKU, Marca, Ubicación, Fraccionable */}
+            <div className="grid grid-cols-3 gap-1.5 pt-1">
+                <input
+                    type="text"
+                    value={item.sku ?? item.supplierCode ?? ''}
+                    onChange={(e) => updateItemProperty(realIndex, 'sku', e.target.value)}
+                    placeholder="SKU"
+                    aria-label={`SKU ${item.externalName}`}
+                    className="px-2 py-1 text-[10px] font-mono rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none"
+                />
+                <input
+                    type="text"
+                    value={item.brand ?? ''}
+                    onChange={(e) => updateItemProperty(realIndex, 'brand', e.target.value)}
+                    placeholder="Marca"
+                    aria-label={`Marca ${item.externalName}`}
+                    className="px-2 py-1 text-[10px] rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none"
+                />
+                <input
+                    type="text"
+                    value={item.location ?? ''}
+                    onChange={(e) => updateItemProperty(realIndex, 'location', e.target.value)}
+                    placeholder="Ubicación"
+                    aria-label={`Ubicación ${item.externalName}`}
+                    className="px-2 py-1 text-[10px] rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none"
+                />
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-[10px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                <input
+                    type="checkbox"
+                    checked={Boolean(item.isFractional)}
+                    onChange={(e) => updateItemProperty(realIndex, 'isFractional', e.target.checked)}
+                    className="w-3.5 h-3.5 rounded accent-primary-500"
+                />
+                Venta fraccionada / decimales (m, kg, L, gal)
+            </label>
+
             {/* Local Match / Linker Section */}
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
                 {item.isNew ? (

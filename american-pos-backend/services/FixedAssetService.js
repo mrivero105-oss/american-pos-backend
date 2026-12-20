@@ -32,9 +32,19 @@ class FixedAssetService {
 
         let assetCode = code;
         if (!assetCode) {
-            const count = await FixedAsset.count({ where: { companyId } });
             const prefix = (category || 'ACT').substring(0, 3).toUpperCase();
-            assetCode = `AF-${prefix}-${String(count + 1).padStart(4, '0')}`;
+            const existingAssets = await FixedAsset.findAll({
+                where: { companyId },
+                attributes: ['code'],
+                raw: true
+            });
+            const codeRegex = new RegExp(`^AF-${prefix}-(\\d+)$`, 'i');
+            const maxNum = existingAssets.reduce((max, row) => {
+                const m = String(row.code || '').match(codeRegex);
+                const n = m ? parseInt(m[1], 10) : 0;
+                return n > max ? n : max;
+            }, 0);
+            assetCode = `AF-${prefix}-${String(maxNum + 1).padStart(4, '0')}`;
         }
 
         return await FixedAsset.create({

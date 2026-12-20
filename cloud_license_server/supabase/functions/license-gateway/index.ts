@@ -504,6 +504,25 @@ Deno.serve(async (req: Request) => {
                 });
             }
 
+            let hasVerifiedLicenseProof = false;
+            const providedKey = typeof body?.licenseKey === 'string' ? body.licenseKey.trim() : '';
+            const hasConfiguredPubKey = Boolean((Deno.env.get('LICENSE_PUBLIC_KEY_PEM') || '').trim());
+            if (providedKey && hasConfiguredPubKey) {
+                const proof = await verifyLicenseKeyProof(providedKey, rawMachineId);
+                if (!proof.valid) {
+                    return jsonResponse({
+                        success: false,
+                        error: proof.reason || 'Prueba de licencia RSA v2 inválida en /heartbeat.'
+                    }, 403, corsHeaders);
+                }
+                hasVerifiedLicenseProof = true;
+            } else if (Deno.env.get('REQUIRE_LICENSE_PROOF_ON_HEARTBEAT') === 'true' && hasConfiguredPubKey) {
+                return jsonResponse({
+                    success: false,
+                    error: 'Se requiere licenseKey RSA v2 válida en /heartbeat.'
+                }, 403, corsHeaders);
+            }
+
             const signed = await signRemoteLease({
                 machineId: rawMachineId,
                 status: effectiveStatus,
@@ -512,19 +531,23 @@ Deno.serve(async (req: Request) => {
                 expiresAt: record.expires_at
             });
 
+            // Solo actualizar metadatos operativos si el cliente presentó prueba RSA válida
+            const updateFields: Record<string, unknown> = {
+                status: effectiveStatus,
+                suspend_reason: effectiveReason,
+                grace_days: graceDays
+            };
+            if (hasVerifiedLicenseProof) {
+                updateFields.last_seen_at = nowIso;
+                updateFields.last_ip = clientIp || record.last_ip;
+                updateFields.app_version = body?.appVersion ? String(body.appVersion).slice(0, 40) : record.app_version;
+                updateFields.server_machine_id = body?.serverMachineId ? String(body.serverMachineId).slice(0, 128) : record.server_machine_id;
+                updateFields.customer_name = record.customer_name || (body?.businessName ? String(body.businessName).slice(0, 120) : null);
+                updateFields.grace_until = signed.graceUntilIso;
+            }
             await supabaseAdmin
                 .from('cloud_licenses')
-                .update({
-                    status: effectiveStatus,
-                    suspend_reason: effectiveReason,
-                    grace_days: graceDays,
-                    last_seen_at: nowIso,
-                    last_ip: clientIp || record.last_ip,
-                    app_version: body?.appVersion ? String(body.appVersion).slice(0, 40) : record.app_version,
-                    server_machine_id: body?.serverMachineId ? String(body.serverMachineId).slice(0, 128) : record.server_machine_id,
-                    customer_name: record.customer_name || (body?.businessName ? String(body.businessName).slice(0, 120) : null),
-                    grace_until: signed.graceUntilIso
-                })
+                .update(updateFields)
                 .eq('machine_id_norm', normId);
 
             return jsonResponse({

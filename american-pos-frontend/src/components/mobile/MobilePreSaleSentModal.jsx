@@ -1,7 +1,7 @@
 import { useRef, useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Store, Share2, Copy, Check, Utensils, QrCode, Printer } from 'lucide-react';
-import JsBarcode from 'jsbarcode';
+import { renderCode128Svg } from '../../utils/code128Svg';
 import { formatStock, formatStockUnit } from '../../utils/format';
 import mobilePrinterService from '../../services/mobilePrinterService';
 
@@ -63,14 +63,12 @@ export default function MobilePreSaleSentModal({
   useEffect(() => {
     if (preSaleSentModal && preSaleSentModal.code && barcodeRef.current) {
       try {
-        JsBarcode(barcodeRef.current, String(preSaleSentModal.code), {
-          format: "CODE128",
+        renderCode128Svg(barcodeRef.current, String(preSaleSentModal.code), {
           width: 2,
           height: 48,
-          displayValue: false,
           margin: 0,
-          background: "#ffffff",
-          lineColor: "#0f172a"
+          background: '#ffffff',
+          lineColor: '#0f172a'
         });
       } catch (err) {
         console.warn('Fallo renderizando código de barras de preventa:', err);

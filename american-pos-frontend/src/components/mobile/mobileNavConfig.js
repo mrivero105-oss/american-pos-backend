@@ -16,6 +16,7 @@ export const MOBILE_MODULE_PERMISSIONS = {
   cash: 'canManageCashShift',
   sales: 'canViewSalesHistory',
   quotations: 'canAccessPOS',
+  'delivery-notes': 'canAccessPOS',
   customers: 'canManageCustomers',
   inventory: 'canManageInventory',
   importer: 'canImportCatalog',
@@ -34,7 +35,8 @@ export function buildMobileNavSections(hasPermission) {
         { id: 'pos', moduleId: 'pos', label: 'Punto de Venta', icon: Smartphone, desc: 'Catálogo y cobro en 2 toques', permission: 'canAccessPOS' },
         { id: 'cash', moduleId: 'cash', label: 'Caja y Turno', icon: Wallet, desc: 'Apertura, arqueo y Cierre Z', permission: 'canManageCashShift' },
         { id: 'sales', moduleId: 'sales', label: 'Ventas y Tickets', icon: FileText, desc: 'Historial, PDF y devoluciones', permission: 'canViewSalesHistory' },
-        { id: 'quotations', moduleId: 'quotations', label: 'Cotizaciones', icon: FileText, desc: 'Presupuestos PDF Carta y WhatsApp', permission: 'canAccessPOS' }
+        { id: 'quotations', moduleId: 'quotations', label: 'Cotizaciones', icon: FileText, desc: 'Presupuestos PDF Carta y WhatsApp', permission: 'canAccessPOS' },
+        { id: 'delivery-notes', moduleId: 'delivery-notes', label: 'Notas de Entrega', icon: FileText, desc: 'Albaranes, facturar o anular', permission: 'canAccessPOS' }
       ]
     },
     {

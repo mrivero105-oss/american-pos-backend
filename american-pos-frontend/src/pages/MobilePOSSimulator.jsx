@@ -281,6 +281,7 @@ export default function MobilePOSSimulator() {
   const canAdjustStockMobile = Boolean(hasPermission('canAdjustStock') || hasPermission('canManageInventory') || isSupervisorOrAdmin);
   const canViewCostsMobile = Boolean(hasPermission('canViewCosts') || isAdminRole);
   const canManageSettingsMobile = Boolean(hasPermission('canManageSettings') || isAdminRole);
+  const canVoidSalesMobile = Boolean(hasPermission('canVoidSales') || isAdminRole);
   const canApplyDiscountsMobile = hasPermission('canApplyDiscounts');
 
   // 4. Hook de Catálogo, Red, Tasas, Clientes y Sync en tiempo real
@@ -823,6 +824,7 @@ export default function MobilePOSSimulator() {
               canAdjustStockMobile={canAdjustStockMobile}
               canViewCostsMobile={canViewCostsMobile}
               canManageSettingsMobile={canManageSettingsMobile}
+              canVoidSalesMobile={canVoidSalesMobile}
               showToast={showToast}
             />
           ) : (

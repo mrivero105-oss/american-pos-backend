@@ -89,6 +89,7 @@ async function processOrderReception(orderId, userId, activeBranchId, t, company
 
     const order = await PurchaseOrder.findOne({
         where: whereOrder,
+        lock: t.LOCK ? t.LOCK.UPDATE : undefined,
         transaction: t
     });
 
@@ -125,6 +126,7 @@ async function processOrderReception(orderId, userId, activeBranchId, t, company
 
         const product = await Product.findOne({
             where: { id: item.productId, companyId: finalCompanyId },
+            lock: t.LOCK ? t.LOCK.UPDATE : undefined,
             transaction: t
         });
 
@@ -233,11 +235,19 @@ async function processOrderReception(orderId, userId, activeBranchId, t, company
 
             // Actualizar stock de la sucursal si aplica y hubo cambio
             if (activeBranchId && effectiveDeltaQty !== 0) {
-                let [branchStock] = await BranchStock.findOrCreate({
+                let branchStock = await BranchStock.findOne({
                     where: { productId: item.productId, branchId: activeBranchId, companyId: finalCompanyId },
-                    defaults: { quantity: 0 },
+                    lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                     transaction: t
                 });
+                if (!branchStock) {
+                    branchStock = await BranchStock.create({
+                        productId: item.productId,
+                        branchId: activeBranchId,
+                        companyId: finalCompanyId,
+                        quantity: 0
+                    }, { transaction: t });
+                }
                 const currentBranchStock = Number(branchStock.quantity) || 0;
                 const newBranchStock = precision.round(precision.add([currentBranchStock, effectiveDeltaQty]), 6);
                 await branchStock.update({ 
@@ -321,6 +331,7 @@ async function processOrderReception(orderId, userId, activeBranchId, t, company
     if (effectivePaymentMethod === 'credit' || targetPaymentStatus === 'unpaid') {
         const supplier = await require('../database/models').Supplier.findOne({ 
             where: { id: order.supplierId, companyId: finalCompanyId }, 
+            lock: t.LOCK ? t.LOCK.UPDATE : undefined,
             transaction: t 
         });
         if (supplier) {
@@ -881,6 +892,7 @@ router.delete('/:id', verifyToken, async (req, res) => {
     try {
         const order = await PurchaseOrder.findOne({
             where: { id: req.params.id, companyId: req.user.companyId },
+            lock: t.LOCK ? t.LOCK.UPDATE : undefined,
             transaction: t
         });
 
@@ -898,6 +910,7 @@ router.delete('/:id', verifyToken, async (req, res) => {
                 if (item.isReceived && item.receivedQuantity > 0) {
                     const prod = await Product.findOne({
                         where: { id: item.productId, companyId: req.user.companyId },
+                        lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                         transaction: t
                     });
                     if (prod) {
@@ -912,6 +925,7 @@ router.delete('/:id', verifyToken, async (req, res) => {
                         if (targetBranchId) {
                             const bs = await BranchStock.findOne({
                                 where: { productId: prod.id, branchId: targetBranchId, companyId: req.user.companyId },
+                                lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                                 transaction: t
                             });
                             if (bs) {
@@ -941,6 +955,7 @@ router.delete('/:id', verifyToken, async (req, res) => {
             if (order.paymentStatus === 'unpaid' && order.supplierId) {
                 const supp = await Supplier.findOne({
                     where: { id: order.supplierId, companyId: req.user.companyId },
+                    lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                     transaction: t
                 });
                 if (supp) {

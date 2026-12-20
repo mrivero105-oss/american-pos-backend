@@ -75,7 +75,9 @@ export function buildThermalReceiptPdfLines(sale, businessInfo = {}, exchangeRat
   const items = Array.isArray(sale?.items) ? sale.items : (Array.isArray(sale?.SaleItems) ? sale.SaleItems : []);
   const totalUSD = Number(sale?.totalUSD ?? sale?.total ?? 0);
   const rate = Number(sale?.exchangeRate || exchangeRate || 1);
-  const totalBS = Number(sale?.totalBS ?? (totalUSD * rate));
+  const effCurrencyMode = String(businessInfo?.currencyMode || sale?.currencyMode || '').toUpperCase();
+  const isUsdOnly = effCurrencyMode === 'USD' || rate <= 1;
+  const totalBS = isUsdOnly ? 0 : Number(sale?.totalBS ?? (totalUSD * rate));
   const taxUSD = Number(sale?.tax ?? sale?.taxUSD ?? 0);
   const discountUSD = Number(sale?.discount ?? 0);
   const igtfUSD = Number(sale?.igtf ?? sale?.igtfAmount ?? 0);
@@ -85,7 +87,7 @@ export function buildThermalReceiptPdfLines(sale, businessInfo = {}, exchangeRat
   const changeUSD = Number(sale?.changeUSD ?? sale?.changeAmount ?? 0);
 
   const lines = [];
-  lines.push({ text: centerText(companyName, cols), bold: true, size: 10 });
+  lines.push({ text: centerText(companyName.slice(0, 36), 36), bold: true, size: 9 });
   if (companyRif) lines.push({ text: centerText(`RIF: ${companyRif}`, cols), bold: false, size: 8 });
   if (companyPhone) lines.push({ text: centerText(`Tel: ${companyPhone}`, cols), bold: false, size: 8 });
   lines.push({ text: centerText(docLabel, cols), bold: true, size: 8.5 });
@@ -131,12 +133,12 @@ export function buildThermalReceiptPdfLines(sale, businessInfo = {}, exchangeRat
   if (igtfUSD > 0) {
     lines.push({ text: padRow('IGTF:', `$${igtfUSD.toFixed(2)}`, cols), bold: false, size: 8 });
   }
-  lines.push({ text: padRow('TOTAL USD:', `$${totalUSD.toFixed(2)}`, cols), bold: true, size: 10 });
-  if (totalBS > 0) {
+  lines.push({ text: padRow('TOTAL USD:', `$${totalUSD.toFixed(2)}`, cols), bold: true, size: 8.5 });
+  if (!isUsdOnly && totalBS > 0) {
     lines.push({
       text: padRow('TOTAL BS:', `Bs. ${totalBS.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, cols),
       bold: true,
-      size: 9
+      size: 8.5
     });
   }
   if (!isQuotation) {
@@ -163,7 +165,7 @@ export function buildThermalReceiptPdfLines(sale, businessInfo = {}, exchangeRat
 export function generateThermalReceiptPdfBase64(sale, businessInfo = {}, exchangeRate = 1) {
   const { lines, docNum } = buildThermalReceiptPdfLines(sale, businessInfo, exchangeRate);
   const pageWidth = 226; // ~80mm en puntos PDF (72 pt/inch)
-  const marginX = 14;
+  const marginX = 12; // 202 pt útiles: 38 chars @ 8.5pt = 193.8 pt sin desborde
   const marginTop = 20;
   const lineStep = 13;
   const pageHeight = Math.max(240, marginTop * 2 + lines.length * lineStep + 14);
@@ -246,9 +248,12 @@ export function generateFormalDocumentPdfBase64(doc, businessInfo = {}, exchange
   const rate = Number(doc?.exchangeRate || exchangeRate || 1);
   const totalUSD = Number(doc?.totalUSD ?? doc?.total ?? 0);
   const taxUSD = Number(doc?.tax ?? doc?.taxUSD ?? 0);
+  const igtfUSD = Number(doc?.igtf ?? doc?.igtfAmount ?? 0);
   const discountUSD = Number(doc?.discount ?? 0);
-  const subtotalUSD = Number(doc?.subtotal ?? Math.max(0, totalUSD - taxUSD + discountUSD));
-  const totalBS = Number(doc?.totalBS ?? (rate > 1 ? totalUSD * rate : 0));
+  const subtotalUSD = Number(doc?.subtotal ?? Math.max(0, totalUSD - taxUSD - igtfUSD + discountUSD));
+  const effCurrencyMode = String(businessInfo?.currencyMode || doc?.currencyMode || '').toUpperCase();
+  const isUsdOnlyDoc = effCurrencyMode === 'USD' || rate <= 1;
+  const totalBS = isUsdOnlyDoc ? 0 : Number(doc?.totalBS ?? (rate > 1 ? totalUSD * rate : 0));
 
   const pageWidth = 612; // Carta 8.5 in
   const pageHeight = 792; // Carta 11 in
@@ -262,8 +267,8 @@ export function generateFormalDocumentPdfBase64(doc, businessInfo = {}, exchange
   if (metaHeader) lines.push({ text: metaHeader, bold: false, size: 9 });
   if (companyAddr) lines.push({ text: companyAddr.slice(0, cols), bold: false, size: 8.5 });
   lines.push({ text: hrHeavy, bold: false, size: 8.5 });
-  lines.push({ text: padRow(docTitle, `Nro: ${docNum}`, cols), bold: true, size: 10.5 });
-  lines.push({ text: padRow(`Fecha: ${dateStr}`, validUntilStr ? `Valido hasta: ${validUntilStr}` : (rate > 1 ? `Tasa Ref: Bs ${rate.toFixed(2)}/$` : ''), cols), bold: false, size: 9 });
+  lines.push({ text: padRow(docTitle, `Nro: ${docNum}`, cols), bold: true, size: 10 });
+  lines.push({ text: padRow(`Fecha: ${dateStr}`, validUntilStr ? `Valido hasta: ${validUntilStr}` : (!isUsdOnlyDoc ? `Tasa Ref: Bs ${rate.toFixed(2)}/$` : ''), cols), bold: false, size: 9 });
   lines.push({ text: hr, bold: false, size: 8.5 });
   lines.push({ text: padRow(`Cliente: ${customerName.slice(0, 48)}`, customerDoc ? `CI/RIF: ${customerDoc}` : '', cols), bold: true, size: 9 });
   if (customerPhone || projectName) {
@@ -299,9 +304,10 @@ export function generateFormalDocumentPdfBase64(doc, businessInfo = {}, exchange
   if (taxUSD > 0) {
     lines.push({ text: padRow('', `IVA / IMP.:    $${taxUSD.toFixed(2).padStart(10, ' ')}`, cols), bold: false, size: 9 });
   }
-  const effCurrencyMode = String(businessInfo?.currencyMode || doc?.currencyMode || '').toUpperCase();
-  const isUsdOnlyDoc = effCurrencyMode === 'USD' || rate <= 1;
-  lines.push({ text: padRow(!isUsdOnlyDoc ? `Tasa Referencial: Bs. ${rate.toFixed(2)} / USD` : '', `TOTAL USD:     $${totalUSD.toFixed(2).padStart(10, ' ')}`, cols), bold: true, size: 10.5 });
+  if (igtfUSD > 0) {
+    lines.push({ text: padRow('', `IGTF:          $${igtfUSD.toFixed(2).padStart(10, ' ')}`, cols), bold: false, size: 9 });
+  }
+  lines.push({ text: padRow(!isUsdOnlyDoc ? `Tasa Referencial: Bs. ${rate.toFixed(2)} / USD` : '', `TOTAL USD:     $${totalUSD.toFixed(2).padStart(10, ' ')}`, cols), bold: true, size: 10 });
   if (!isUsdOnlyDoc && totalBS > 0) {
     const bsStr = `Bs. ${totalBS.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     lines.push({ text: padRow('', `TOTAL BS:   ${bsStr}`, cols), bold: true, size: 9.5 });
@@ -450,11 +456,13 @@ export async function shareThermalReceiptPdf({
   text = '',
   format = 'AUTO'
 }) {
-  const useFormalA4 = format === 'A4' || (format === 'AUTO' && String(sale?.documentType || '').toLowerCase() === 'cotizacion');
+  const docTypeLower = String(sale?.documentType || '').toLowerCase();
+  const useFormalA4 = format === 'A4' || (format === 'AUTO' && (docTypeLower === 'cotizacion' || docTypeLower === 'nota_entrega'));
   const { base64, dataUrl, filename } = useFormalA4
     ? generateFormalDocumentPdfBase64(sale, businessInfo, exchangeRate)
     : generateThermalReceiptPdfBase64(sale, businessInfo, exchangeRate);
-  const title = `${String(sale?.documentType || '').toLowerCase() === 'cotizacion' ? 'Cotización' : 'Comprobante'} ${sale?.quotationNumber || sale?.invoiceNumber || sale?.code || ''}`.trim();
+  const titleLabel = docTypeLower === 'cotizacion' ? 'Cotización' : (docTypeLower === 'nota_entrega' ? 'Nota de Entrega' : 'Comprobante');
+  const title = `${titleLabel} ${sale?.quotationNumber || sale?.invoiceNumber || sale?.code || ''}`.trim();
 
   // 1. Android Nativo (Capacitor): compartir PDF por FileProvider hacia WhatsApp / Share Sheet
   const nativePlugin = typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.()

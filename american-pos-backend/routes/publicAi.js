@@ -1,7 +1,8 @@
 const express = require('express');
 const router = express.Router();
-const { createIpRateLimiter, isPrivateLanClient } = require('../utils/networkContext');
+const { createIpRateLimiter, isPrivateLanClient, getEffectiveClientIp } = require('../utils/networkContext');
 const { verifyToken } = require('../middleware/auth');
+const { isSuperAdminRole } = require('../constants/roles');
 const validate = require('../middleware/validate');
 const { publicAiQuerySchema } = require('../schemas/miscRoutesSchema');
 let AIServiceRef = null;
@@ -31,8 +32,14 @@ const requireLanOrAuthForPublicAi = (req, res, next) => {
 router.post('/', requireLanOrAuthForPublicAi, publicAiLimiter, validate(publicAiQuerySchema), async (req, res) => {
     try {
         const { companyId, query, history = [] } = req.body;
+        const normalizedCompanyId = String(companyId || '').trim();
+        if (req.user && !isSuperAdminRole(req.user.role) && String(req.user.companyId || '') !== normalizedCompanyId) {
+            return res.status(403).json({ error: 'Acceso denegado al asistente de otro comercio.' });
+        }
+        const clientIp = getEffectiveClientIp(req) || req.ip || 'lan';
+        const safeSessionKey = `pub:${normalizedCompanyId}:${String(clientIp).slice(0, 64)}`;
 
-        const response = await getAIService().askCustomerBot(companyId, query, history);
+        const response = await getAIService().askCustomerBot(normalizedCompanyId, query, history, false, null, null, safeSessionKey);
         res.json({ response });
     } catch (error) {
         console.error('[AI_PUBLIC_ROUTE_ERROR]', error);

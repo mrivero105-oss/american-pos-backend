@@ -31,36 +31,42 @@ class CryptoService {
         }
     }
 
+    _allowEnvTrustOverride() {
+        return !(process.env.NODE_ENV === 'production' && process.env.ISAAC_TEST_ISOLATED !== '1' && this.publicKey);
+    }
+
     getPublicKey(kid = null) {
         const ring = this.getPublicKeyRing();
         if (kid && ring[kid]) {
             return ring[kid];
         }
-        const envPem = normalizePem(process.env.LICENSE_PUBLIC_KEY_PEM);
+        const envPem = this._allowEnvTrustOverride() ? normalizePem(process.env.LICENSE_PUBLIC_KEY_PEM) : '';
         return envPem || this.publicKey || Object.values(ring)[0] || null;
     }
 
     getPublicKeyRing() {
         const ring = { ...this.keyRing };
-        const envJson = process.env.LICENSE_PUBLIC_KEYS_JSON;
-        if (envJson && typeof envJson === 'string') {
-            try {
-                const parsed = JSON.parse(envJson);
-                if (parsed && typeof parsed === 'object') {
-                    for (const [kid, pem] of Object.entries(parsed)) {
-                        const clean = normalizePem(pem);
-                        if (clean.includes('PUBLIC KEY')) {
-                            ring[kid] = clean;
+        if (this._allowEnvTrustOverride()) {
+            const envJson = process.env.LICENSE_PUBLIC_KEYS_JSON;
+            if (envJson && typeof envJson === 'string') {
+                try {
+                    const parsed = JSON.parse(envJson);
+                    if (parsed && typeof parsed === 'object') {
+                        for (const [kid, pem] of Object.entries(parsed)) {
+                            const clean = normalizePem(pem);
+                            if (clean.includes('PUBLIC KEY')) {
+                                ring[kid] = clean;
+                            }
                         }
                     }
-                }
-            } catch (_) {}
-        }
-        const envPem = normalizePem(process.env.LICENSE_PUBLIC_KEY_PEM);
-        if (envPem) {
-            const activeKid = String(process.env.LICENSE_KEY_ID || 'v2-primary').trim();
-            ring.default = envPem;
-            ring[activeKid] = envPem;
+                } catch (_) {}
+            }
+            const envPem = normalizePem(process.env.LICENSE_PUBLIC_KEY_PEM);
+            if (envPem) {
+                const activeKid = String(process.env.LICENSE_KEY_ID || 'v2-primary').trim();
+                ring.default = envPem;
+                ring[activeKid] = envPem;
+            }
         }
         return ring;
     }
@@ -107,7 +113,9 @@ class CryptoService {
             }
 
             if (parsedVersion === 1) {
-                if (process.env.ALLOW_LEGACY_HMAC_LICENSES !== 'true') {
+                const allowLegacy = process.env.ALLOW_LEGACY_HMAC_LICENSES === 'true' &&
+                    !(process.env.NODE_ENV === 'production' && process.env.ISAAC_TEST_ISOLATED !== '1');
+                if (!allowLegacy) {
                     return { isValid: false, requiresUpgrade: true, legacyRejected: true };
                 }
 

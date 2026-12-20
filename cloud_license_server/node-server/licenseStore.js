@@ -246,7 +246,7 @@ class LicenseStore {
                 expires_at: payload.expiresAt !== undefined ? payload.expiresAt : (existing?.expires_at ?? null),
                 notes: payload.notes !== undefined ? payload.notes : (existing?.notes ?? null),
                 app_version: payload.appVersion !== undefined ? payload.appVersion : (existing?.app_version ?? null),
-                server_machine_id: payload.serverMachineId !== undefined ? payload.server_machine_id : (existing?.server_machine_id ?? null),
+                server_machine_id: payload.serverMachineId !== undefined ? payload.serverMachineId : (payload.server_machine_id !== undefined ? payload.server_machine_id : (existing?.server_machine_id ?? null)),
                 last_ip: payload.lastIp !== undefined ? payload.lastIp : (existing?.last_ip ?? null),
                 last_seen_at: payload.lastSeenAt !== undefined ? payload.lastSeenAt : (existing?.last_seen_at ?? null),
                 grace_until: payload.graceUntil !== undefined ? payload.graceUntil : (existing?.grace_until ?? null),

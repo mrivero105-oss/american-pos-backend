@@ -65,8 +65,17 @@ class LogisticsService {
         const id = 'wh_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
         let code = data.code ? data.code.toUpperCase().trim() : '';
         if (!code) {
-            const count = await Warehouse.count({ where: { companyId: companyId || 'default' } });
-            code = `ALM-${String(count + 1).padStart(2, '0')}`;
+            const existing = await Warehouse.findAll({
+                where: { companyId: companyId || 'default' },
+                attributes: ['code'],
+                raw: true
+            });
+            const maxNum = existing.reduce((max, row) => {
+                const m = String(row.code || '').match(/^ALM-(\d+)$/i);
+                const n = m ? parseInt(m[1], 10) : 0;
+                return n > max ? n : max;
+            }, 0);
+            code = `ALM-${String(maxNum + 1).padStart(2, '0')}`;
         }
 
         if (data.isDefaultSaleWarehouse) {
@@ -192,14 +201,15 @@ class LogisticsService {
         const effectiveCompanyId = companyId || 'default';
         const t = await sequelize.transaction();
         try {
-            const warehouse = await Warehouse.findOne({ where: { id: warehouseId, companyId: effectiveCompanyId }, transaction: t });
+            const warehouse = await Warehouse.findOne({ where: { id: warehouseId, companyId: effectiveCompanyId }, lock: t.LOCK.UPDATE, transaction: t });
             if (!warehouse) throw new Error('Almacén no encontrado');
 
-            const product = await Product.findOne({ where: { id: productId, companyId: effectiveCompanyId }, transaction: t });
+            const product = await Product.findOne({ where: { id: productId, companyId: effectiveCompanyId }, lock: t.LOCK.UPDATE, transaction: t });
             if (!product) throw new Error('Producto no encontrado');
 
             let whStock = await WarehouseStock.findOne({
                 where: { warehouseId, productId },
+                lock: t.LOCK.UPDATE,
                 transaction: t
             });
 
@@ -227,11 +237,19 @@ class LogisticsService {
 
             // Sincronizar también BranchStock si el almacén pertenece a una sucursal
             if (warehouse.branchId && BranchStock) {
-                const [bs] = await BranchStock.findOrCreate({
+                let bs = await BranchStock.findOne({
                     where: { branchId: warehouse.branchId, productId, companyId: companyId || 'default' },
-                    defaults: { quantity: 0 },
+                    lock: t.LOCK.UPDATE,
                     transaction: t
                 });
+                if (!bs) {
+                    bs = await BranchStock.create({
+                        branchId: warehouse.branchId,
+                        productId,
+                        companyId: companyId || 'default',
+                        quantity: 0
+                    }, { transaction: t });
+                }
                 const nextBs = Math.max(0, (parseFloat(bs.quantity) || 0) + diff);
                 await bs.update({ quantity: nextBs }, { transaction: t });
             }
@@ -314,8 +332,18 @@ class LogisticsService {
 
         const t = await sequelize.transaction();
         try {
-            const count = await StockTransfer.count({ where: { companyId: companyId || 'default' } });
-            const transferNumber = `TRF-${String(count + 1).padStart(6, '0')}`;
+            const existingTransfers = await StockTransfer.findAll({
+                where: { companyId: companyId || 'default' },
+                attributes: ['transferNumber'],
+                raw: true,
+                transaction: t
+            });
+            const maxTrf = existingTransfers.reduce((max, row) => {
+                const m = String(row.transferNumber || '').match(/^TRF-(\d+)$/i);
+                const n = m ? parseInt(m[1], 10) : 0;
+                return n > max ? n : max;
+            }, 0);
+            const transferNumber = `TRF-${String(maxTrf + 1).padStart(6, '0')}`;
             const id = 'trf_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
 
             let totalUnits = 0;
@@ -385,9 +413,10 @@ class LogisticsService {
     static async dispatchTransfer(id, userId = 'admin', companyId = 'default') {
         const t = await sequelize.transaction();
         try {
+            // PG16 no permite FOR UPDATE sobre LEFT OUTER JOIN: bloquear StockTransfer sin include
             const transfer = await StockTransfer.findOne({
                 where: { id, companyId: companyId || 'default' },
-                include: [{ model: StockTransferItem, as: 'Items' }],
+                lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                 transaction: t
             });
 
@@ -395,6 +424,10 @@ class LogisticsService {
             if (transfer.status !== 'BORRADOR') {
                 throw new Error(`La guía no está en BORRADOR (estado actual: ${transfer.status})`);
             }
+            transfer.Items = await StockTransferItem.findAll({
+                where: { stockTransferId: transfer.id },
+                transaction: t
+            });
 
             // Descontar inventario del almacén origen con validación estricta
             for (const item of transfer.Items) {
@@ -429,9 +462,10 @@ class LogisticsService {
     static async receiveTransfer(id, receivedItems = [], userId = 'admin', notes = '', companyId = 'default') {
         const t = await sequelize.transaction();
         try {
+            // PG16 no permite FOR UPDATE sobre LEFT OUTER JOIN: bloquear StockTransfer sin include
             const transfer = await StockTransfer.findOne({
                 where: { id, companyId: companyId || 'default' },
-                include: [{ model: StockTransferItem, as: 'Items' }],
+                lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                 transaction: t
             });
 
@@ -439,6 +473,10 @@ class LogisticsService {
             if (transfer.status !== 'EN_TRANSITO') {
                 throw new Error(`Solo se pueden recibir guías que estén EN_TRANSITO (estado actual: ${transfer.status})`);
             }
+            transfer.Items = await StockTransferItem.findAll({
+                where: { stockTransferId: transfer.id },
+                transaction: t
+            });
 
             let hasDiscrepancy = false;
             const fromWh = await Warehouse.findByPk(transfer.fromWarehouseId, { transaction: t });
@@ -462,6 +500,7 @@ class LogisticsService {
                 // Sumar al almacén destino
                 let destStock = await WarehouseStock.findOne({
                     where: { warehouseId: transfer.toWarehouseId, productId: item.productId },
+                    lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                     transaction: t
                 });
 
@@ -483,22 +522,31 @@ class LogisticsService {
                 if (BranchStock && fromWh?.branchId && toWh?.branchId && fromWh.branchId !== toWh.branchId) {
                     const bsOrigin = await BranchStock.findOne({
                         where: { branchId: fromWh.branchId, productId: item.productId, companyId: companyId || 'default' },
+                        lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                         transaction: t
                     });
                     if (bsOrigin) {
                         await bsOrigin.update({ quantity: Math.max(0, (parseFloat(bsOrigin.quantity) || 0) - dispatched) }, { transaction: t });
                     }
-                    const [bsDest] = await BranchStock.findOrCreate({
+                    let bsDest = await BranchStock.findOne({
                         where: { branchId: toWh.branchId, productId: item.productId, companyId: companyId || 'default' },
-                        defaults: { quantity: 0 },
+                        lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                         transaction: t
                     });
+                    if (!bsDest) {
+                        bsDest = await BranchStock.create({
+                            branchId: toWh.branchId,
+                            productId: item.productId,
+                            companyId: companyId || 'default',
+                            quantity: 0
+                        }, { transaction: t });
+                    }
                     await bsDest.update({ quantity: (parseFloat(bsDest.quantity) || 0) + qtyRec }, { transaction: t });
                 }
 
                 // Si hubo discrepancia en tránsito (merma/faltante o sobrante), ajustar el stock global y Kardex
                 if (disc !== 0) {
-                    const product = await Product.findByPk(item.productId, { transaction: t });
+                    const product = await Product.findByPk(item.productId, { lock: t.LOCK ? t.LOCK.UPDATE : undefined, transaction: t });
                     if (product) {
                         const prevGlobal = parseFloat(product.stockQuantity || product.stock) || 0;
                         const nextGlobal = Math.max(0, prevGlobal + disc);
@@ -584,8 +632,17 @@ class LogisticsService {
             };
         });
 
-        const countNumberSequence = await PhysicalInventoryCount.count({ where: { companyId: companyId || 'default' } });
-        const countNumber = `CNT-${String(countNumberSequence + 1).padStart(6, '0')}`;
+        const existingCounts = await PhysicalInventoryCount.findAll({
+            where: { companyId: companyId || 'default' },
+            attributes: ['countNumber'],
+            raw: true
+        });
+        const maxCnt = existingCounts.reduce((max, row) => {
+            const m = String(row.countNumber || '').match(/^CNT-(\d+)$/i);
+            const n = m ? parseInt(m[1], 10) : 0;
+            return n > max ? n : max;
+        }, 0);
+        const countNumber = `CNT-${String(maxCnt + 1).padStart(6, '0')}`;
         const id = 'cnt_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
 
         const count = await PhysicalInventoryCount.create({
@@ -649,6 +706,7 @@ class LogisticsService {
         try {
             const count = await PhysicalInventoryCount.findOne({
                 where: { id, companyId: companyId || 'default' },
+                lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                 transaction: t
             });
 
@@ -669,6 +727,7 @@ class LogisticsService {
                 // 1. Actualizar WarehouseStock
                 let whStock = await WarehouseStock.findOne({
                     where: { warehouseId, productId: it.productId },
+                    lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                     transaction: t
                 });
 
@@ -686,7 +745,7 @@ class LogisticsService {
                 }
 
                 // 2. Actualizar Stock global del producto
-                const product = await Product.findByPk(it.productId, { transaction: t });
+                const product = await Product.findByPk(it.productId, { lock: t.LOCK ? t.LOCK.UPDATE : undefined, transaction: t });
                 if (product) {
                     const currentProductStock = parseFloat(product.stockQuantity || product.stock) || 0;
                     const newProdStock = Math.max(0, currentProductStock + diff);
@@ -695,11 +754,19 @@ class LogisticsService {
 
                 // 2b. Sincronizar BranchStock si el almacén está asociado a una sucursal
                 if (warehouse?.branchId && BranchStock) {
-                    const [bs] = await BranchStock.findOrCreate({
+                    let bs = await BranchStock.findOne({
                         where: { branchId: warehouse.branchId, productId: it.productId, companyId: companyId || 'default' },
-                        defaults: { quantity: 0 },
+                        lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                         transaction: t
                     });
+                    if (!bs) {
+                        bs = await BranchStock.create({
+                            branchId: warehouse.branchId,
+                            productId: it.productId,
+                            companyId: companyId || 'default',
+                            quantity: 0
+                        }, { transaction: t });
+                    }
                     const nextBs = Math.max(0, (parseFloat(bs.quantity) || 0) + diff);
                     await bs.update({ quantity: nextBs }, { transaction: t });
                 }
@@ -783,8 +850,17 @@ class LogisticsService {
         const id = 'pl_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
         let code = data.code ? data.code.toUpperCase().trim() : '';
         if (!code) {
-            const count = await PriceList.count({ where: { companyId: companyId || 'default' } });
-            code = `PL-${String(count + 1).padStart(2, '0')}`;
+            const existingLists = await PriceList.findAll({
+                where: { companyId: companyId || 'default' },
+                attributes: ['code'],
+                raw: true
+            });
+            const maxPl = existingLists.reduce((max, row) => {
+                const m = String(row.code || '').match(/^PL-(\d+)$/i);
+                const n = m ? parseInt(m[1], 10) : 0;
+                return n > max ? n : max;
+            }, 0);
+            code = `PL-${String(maxPl + 1).padStart(2, '0')}`;
         }
 
         if (data.isDefault) {

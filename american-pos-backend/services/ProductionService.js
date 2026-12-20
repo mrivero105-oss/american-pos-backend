@@ -140,13 +140,21 @@ class ProductionService {
         if (!bom) throw new Error('Receta BOM no encontrada');
 
         const year = new Date().getFullYear();
-        const count = await ProductionOrder.count({
+        const existingOrders = await ProductionOrder.findAll({
             where: {
                 companyId,
                 createdAt: { [Op.gte]: new Date(`${year}-01-01`) }
-            }
+            },
+            attributes: ['orderNumber'],
+            raw: true
         });
-        const orderNumber = `OP-${year}-${String(count + 1).padStart(5, '0')}`;
+        const opPrefix = new RegExp(`^OP-${year}-(\\d+)$`, 'i');
+        const maxOp = existingOrders.reduce((max, row) => {
+            const m = String(row.orderNumber || '').match(opPrefix);
+            const n = m ? parseInt(m[1], 10) : 0;
+            return n > max ? n : max;
+        }, 0);
+        const orderNumber = `OP-${year}-${String(maxOp + 1).padStart(5, '0')}`;
 
         const costCalc = await this.calculateRecipeCost(bomId);
         const mult = (parseFloat(quantityPlanned) || 1) / (parseFloat(bom.yieldQuantity) || 1);
@@ -228,7 +236,9 @@ class ProductionService {
             if (!bom) throw new Error('Receta asociada no encontrada');
 
             const actualQty = parseFloat(quantityActual) || parseFloat(order.quantityPlanned) || 1;
-            const targetProduct = bom.TargetProduct;
+            const targetProduct = bom.targetProductId
+                ? await Product.findOne({ where: { id: bom.targetProductId, companyId }, lock: t.LOCK ? t.LOCK.UPDATE : undefined, transaction: t })
+                : bom.TargetProduct;
             if (!targetProduct) throw new Error('Producto terminado no encontrado en el catálogo');
 
             const mult = actualQty / (parseFloat(bom.yieldQuantity) || 1);
@@ -243,9 +253,14 @@ class ProductionService {
             const destBranchId = whDest?.branchId || defaultBranch?.id || null;
             const nowIso = new Date().toISOString();
 
-            // 1. Rebajar materias primas
-            for (const item of bom.Items) {
-                const compProduct = item.ComponentProduct;
+            // 1. Rebajar materias primas (bloqueadas en orden determinista anti-deadlock)
+            const sortedBomItems = [...(bom.Items || [])].sort((a, b) =>
+                String(a.componentProductId || '').localeCompare(String(b.componentProductId || ''))
+            );
+            for (const item of sortedBomItems) {
+                const compProduct = item.componentProductId
+                    ? await Product.findOne({ where: { id: item.componentProductId, companyId }, lock: t.LOCK ? t.LOCK.UPDATE : undefined, transaction: t })
+                    : item.ComponentProduct;
                 if (!compProduct) continue;
 
                 const wasteMult = 1 + ((parseFloat(item.wastePercentage) || 0) / 100);
@@ -265,6 +280,7 @@ class ProductionService {
                 if (order.warehouseSourceId) {
                     const ws = await WarehouseStock.findOne({
                         where: { warehouseId: order.warehouseSourceId, productId: compProduct.id },
+                        lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                         transaction: t
                     });
                     if (ws) {
@@ -277,6 +293,7 @@ class ProductionService {
                 if (sourceBranchId && BranchStock) {
                     const bs = await BranchStock.findOne({
                         where: { branchId: sourceBranchId, productId: compProduct.id, companyId },
+                        lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                         transaction: t
                     });
                     if (bs) {
@@ -326,6 +343,7 @@ class ProductionService {
             if (order.warehouseDestId) {
                 let wsDest = await WarehouseStock.findOne({
                     where: { warehouseId: order.warehouseDestId, productId: targetProduct.id },
+                    lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                     transaction: t
                 });
                 if (wsDest) {
@@ -343,11 +361,19 @@ class ProductionService {
 
             // Sincronizar BranchStock destino
             if (destBranchId && BranchStock) {
-                const [bsDest] = await BranchStock.findOrCreate({
+                let bsDest = await BranchStock.findOne({
                     where: { branchId: destBranchId, productId: targetProduct.id, companyId },
-                    defaults: { quantity: 0 },
+                    lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                     transaction: t
                 });
+                if (!bsDest) {
+                    bsDest = await BranchStock.create({
+                        branchId: destBranchId,
+                        productId: targetProduct.id,
+                        companyId,
+                        quantity: 0
+                    }, { transaction: t });
+                }
                 await bsDest.update({ quantity: (parseFloat(bsDest.quantity) || 0) + actualQty }, { transaction: t });
             }
 

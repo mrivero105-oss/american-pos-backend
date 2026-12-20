@@ -992,7 +992,9 @@ class SaleService {
         try {
             // Desactivar trigger FOR EACH ROW de AuditLogs dentro de esta TX (SaleService ya registra auditoría + Kardex + contabilidad)
             if (typeof sequelize.getDialect === 'function' && sequelize.getDialect() === 'postgres' && t && t.connection) {
-                await sequelize.query("SET LOCAL app.bypass_audit_trigger = 'true';", { transaction: t }).catch(() => {});
+                await runInSavepoint('sp_bypass_audit_trigger', () =>
+                    sequelize.query("SET LOCAL app.bypass_audit_trigger = 'true';", { transaction: t })
+                ).catch(() => {});
             }
 
             // Resolver caja activa de la venta para numeración correlativa independiente por caja física
@@ -1339,19 +1341,21 @@ class SaleService {
                         // Registrar auditoría de sobregiro por venta offline concurrente
                         try {
                             const alertId = `ALERT-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-                            await StockAlert.create({
-                                id: alertId,
-                                productId: pId,
-                                productName: product.name,
-                                saleId: clientTransactionId,
-                                companyId,
-                                cashierName: reqUser.name || reqUser.username || saleData.cashierName || 'Cajero',
-                                registerName: saleData.registerName || 'Caja Principal',
-                                expectedStock: stockBefore,
-                                soldQuantity: unitsToDeduct,
-                                overdraftAmount: overdraft,
-                                resolved: false
-                            }, { transaction: t });
+                            await runInSavepoint('sp_stock_overdraft_alert', () =>
+                                StockAlert.create({
+                                    id: alertId,
+                                    productId: pId,
+                                    productName: product.name,
+                                    saleId: clientTransactionId,
+                                    companyId,
+                                    cashierName: reqUser.name || reqUser.username || saleData.cashierName || 'Cajero',
+                                    registerName: saleData.registerName || 'Caja Principal',
+                                    expectedStock: stockBefore,
+                                    soldQuantity: unitsToDeduct,
+                                    overdraftAmount: overdraft,
+                                    resolved: false
+                                }, { transaction: t })
+                            );
 
                             console.warn(`[STOCK-OVERDRAFT] Conflicto registrado para "${product.name}". Requerido: ${unitsToDeduct}, Prev: ${stockBefore}, Sobregiro: ${overdraft}`);
 
@@ -1609,9 +1613,11 @@ class SaleService {
                 // Actualizar updatedAt en lote para que GET /products?since= detecte el cambio de stock al instante
                 const touchedProductIds = [...new Set(stockMovementsBatch.map(m => m.productId).filter(Boolean))];
                 if (touchedProductIds.length > 0 && typeof Product.update === 'function') {
-                    await Product.update(
-                        { updatedAt: new Date() },
-                        { where: { id: { [Op.in]: touchedProductIds } }, silent: true, transaction: t }
+                    await runInSavepoint('sp_touch_products_updated_at', () =>
+                        Product.update(
+                            { updatedAt: new Date() },
+                            { where: { id: { [Op.in]: touchedProductIds } }, silent: true, transaction: t }
+                        )
                     ).catch(() => {});
                 }
             }
@@ -1815,6 +1821,7 @@ class SaleService {
                     sucursal_id: String(userBranchId || 'principal'),
                     numero_factura: String(saleData.documentNumber || saleData.invoiceNumber || saleRecord.id),
                     cliente_nombre: String(saleData.customerName || 'Consumidor Final'),
+                    cashier_id: String(userId || ''),
                     cajero_nombre: String(reqUser.name || reqUser.username || saleData.cashierName || ''),
                     estado: String(saleRecord.status || 'completed'),
                     subtotal: Number(serverCalculatedSubtotal || saleRecord.subtotal || 0),

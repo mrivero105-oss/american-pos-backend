@@ -1034,25 +1034,28 @@ module.exports = {
                 salesSummary
             }, { transaction: t });
 
-            // Sincronización Nube (Supabase 24/7): Encolar Cierre de Caja
-            try {
-                const SupabaseSyncService = require('../SupabaseSyncService');
-                const cierrePayload = {
-                    id: String(currentShift.id),
-                    company_id: String(companyId || '2'),
-                    sucursal_id: String(currentShift.branchId || 'principal'),
-                    cajero_nombre: String(reqUser.name || reqUser.username || currentShift.userName || 'Cajero'),
-                    monto_apertura: Number(currentShift.initialAmount ?? currentShift.openingAmount ?? 0),
-                    total_ventas: Number(expectedAmountTotalUsd || 0),
-                    total_efectivo: Number(stats?.cashSalesTotal || 0),
-                    total_electronico: Number(stats?.digitalSalesTotal || 0),
-                    diferencia: Number(diff || 0),
-                    fecha_apertura: currentShift.createdAt || new Date(),
-                    fecha_cierre: new Date()
-                };
-                await SupabaseSyncService.queueEvent('cierres', currentShift.id, 'INSERT', cierrePayload, t);
-            } catch (cierreSyncErr) {
-                console.warn('[SyncOutbox] Advertencia encolando cierre de caja:', cierreSyncErr.message);
+            // Sincronización Nube (Supabase 24/7): Encolar Cierre de Caja (solo en TX PG real)
+            if (t && t.connection) {
+                try {
+                    const SupabaseSyncService = require('../SupabaseSyncService');
+                    const cierrePayload = {
+                        id: String(currentShift.id),
+                        company_id: String(companyId || '2'),
+                        sucursal_id: String(currentShift.branchId || 'principal'),
+                        cashier_id: String(currentShift.userId || reqUser.id || ''),
+                        cajero_nombre: String(reqUser.name || reqUser.username || currentShift.userName || 'Cajero'),
+                        monto_apertura: Number(currentShift.initialAmount ?? currentShift.openingAmount ?? 0),
+                        total_ventas: Number(expectedAmountTotalUsd || 0),
+                        total_efectivo: Number(stats?.cashSalesTotal || 0),
+                        total_electronico: Number(stats?.digitalSalesTotal || 0),
+                        diferencia: Number(diff || 0),
+                        fecha_apertura: currentShift.createdAt || new Date(),
+                        fecha_cierre: new Date()
+                    };
+                    await SupabaseSyncService.queueEvent('cierres', currentShift.id, 'INSERT', cierrePayload, t);
+                } catch (cierreSyncErr) {
+                    console.warn('[SyncOutbox] Advertencia encolando cierre de caja:', cierreSyncErr.message);
+                }
             }
 
             const logMsg = (closingData.supervisorId || closingData.supervisorAuthToken || closingData.overrideBySupervisor)
@@ -1514,6 +1517,30 @@ module.exports = {
                 salesSummary
             }, { transaction: t });
 
+            // Sincronización Nube (Supabase 24/7): Encolar Cierre Ciego de Caja (solo en TX PG real)
+            if (t && t.connection) {
+                try {
+                    const SupabaseSyncService = require('../SupabaseSyncService');
+                    const cierreBlindPayload = {
+                        id: String(currentShift.id),
+                        company_id: String(companyId || '2'),
+                        sucursal_id: String(currentShift.branchId || 'principal'),
+                        cashier_id: String(currentShift.userId || reqUser.id || ''),
+                        cajero_nombre: String(reqUser.name || reqUser.username || currentShift.userName || 'Cajero'),
+                        monto_apertura: Number(currentShift.initialAmount ?? currentShift.openingAmount ?? 0),
+                        total_ventas: Number(stats?.totalSalesAmount || expectedCashUSD || 0),
+                        total_efectivo: Number(stats?.cashSalesTotal || 0),
+                        total_electronico: Number(stats?.digitalSalesTotal || 0),
+                        diferencia: Number(differenceUSD || 0),
+                        fecha_apertura: currentShift.openedAt || currentShift.createdAt || new Date(),
+                        fecha_cierre: new Date()
+                    };
+                    await SupabaseSyncService.queueEvent('cierres', currentShift.id, 'INSERT', cierreBlindPayload, t);
+                } catch (cierreSyncErr) {
+                    console.warn('[SyncOutbox] Advertencia encolando cierre ciego de caja:', cierreSyncErr.message);
+                }
+            }
+
             await this._logAudit(reqUser, 'CASH_CLOSE_BLIND', `Cierre Ciego. Diff USD: ${differenceUSD}, Diff VES: ${differenceVES}, Diff Zelle: ${diffZelle}, Diff Card: ${diffCard}, Diff Mobile: ${diffMobile}`, currentShift.id, null, {
                 hash,
                 differences: { usd: differenceUSD, ves: differenceVES, zelle: diffZelle, card: diffCard, mobile: diffMobile },
@@ -1670,7 +1697,7 @@ module.exports = {
      */
     async _logAudit(reqUser, action, description, entityId, oldValue, newValue, transaction = null) {
         try {
-            await AuditLog.create({
+            const writeAudit = () => AuditLog.create({
                 id: generateRobustId(),
                 userId: reqUser.id,
                 companyId: reqUser.companyId,
@@ -1680,7 +1707,12 @@ module.exports = {
                 oldValue: oldValue ? JSON.stringify(oldValue) : null,
                 newValue: newValue ? JSON.stringify(newValue) : null,
                 timestamp: new Date().toISOString()
-            }, { transaction });
+            }, transaction ? { transaction } : {});
+            if (transaction) {
+                await runInSavepoint(transaction, 'cash_audit_log', writeAudit);
+            } else {
+                await writeAudit();
+            }
         } catch (error) {
             console.error('Audit log error:', error);
         }

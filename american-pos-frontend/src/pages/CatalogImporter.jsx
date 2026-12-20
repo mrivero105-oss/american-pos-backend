@@ -1109,6 +1109,7 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                     brand: i.brand || null,
                     location: i.location || null,
                     stockUnit: i.stockUnit || (i.unit ? String(i.unit).toLowerCase() : null),
+                    isFractional: Boolean(i.isFractional),
                     category: i.category || null,
                     localProductId: (i.isNew || !i.matchedProduct) ? null : i.matchedProduct.id,
                     isNew: Boolean(i.isNew),
@@ -1907,6 +1908,39 @@ export default function CatalogImporter({ onImportComplete = null } = {}) {
                                                     {item.barcode && (
                                                         <span className="text-[9px] font-mono text-slate-400">{item.barcode}</span>
                                                     )}
+                                                    <input
+                                                        type="text"
+                                                        value={item.sku ?? item.supplierCode ?? ''}
+                                                        onChange={(e) => updateItemProperty(realIndex, 'sku', e.target.value)}
+                                                        placeholder="SKU"
+                                                        aria-label={`SKU ${item.externalName}`}
+                                                        className="w-16 px-1 py-0.5 text-[9px] font-mono rounded bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 outline-none focus:border-primary-500"
+                                                    />
+                                                    <input
+                                                        type="text"
+                                                        value={item.brand ?? ''}
+                                                        onChange={(e) => updateItemProperty(realIndex, 'brand', e.target.value)}
+                                                        placeholder="Marca"
+                                                        aria-label={`Marca ${item.externalName}`}
+                                                        className="w-16 px-1 py-0.5 text-[9px] rounded bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 outline-none focus:border-primary-500"
+                                                    />
+                                                    <input
+                                                        type="text"
+                                                        value={item.location ?? ''}
+                                                        onChange={(e) => updateItemProperty(realIndex, 'location', e.target.value)}
+                                                        placeholder="Ubic."
+                                                        aria-label={`Ubicación ${item.externalName}`}
+                                                        className="w-14 px-1 py-0.5 text-[9px] rounded bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 outline-none focus:border-primary-500"
+                                                    />
+                                                    <label className="inline-flex items-center gap-0.5 text-[8px] font-bold text-slate-500 dark:text-slate-400 cursor-pointer select-none" title="Permitir venta fraccionada / decimales">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={Boolean(item.isFractional)}
+                                                            onChange={(e) => updateItemProperty(realIndex, 'isFractional', e.target.checked)}
+                                                            className="w-3 h-3 rounded accent-primary-500"
+                                                        />
+                                                        Frac.
+                                                    </label>
                                                     {item.auditStatus === 'review' && (
                                                         <span
                                                             className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 inline-flex items-center gap-0.5"

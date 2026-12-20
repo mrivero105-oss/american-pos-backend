@@ -680,13 +680,21 @@ router.post('/invoices', invoiceUpload.single('file'), validate(supplierInvoiceS
             }
         }
 
-        const supplier = await Supplier.findOne({ where: { id: supplierId, companyId } });
-        if (!supplier) return res.status(404).json({ error: 'Proveedor no encontrado' });
-
         const { sequelize } = require('../database/connection');
         const { SupplierCreditHistory, PurchaseOrder } = require('../database/models');
         
         const result = await sequelize.transaction(async (t) => {
+            // Bloquear proveedor dentro de la transacción para evitar Lost Updates en creditBalance
+            const supplier = await Supplier.findOne({
+                where: { id: supplierId, companyId },
+                lock: t.LOCK ? t.LOCK.UPDATE : undefined,
+                transaction: t
+            });
+            if (!supplier) {
+                const err = new Error('Proveedor no encontrado');
+                err.statusCode = 404;
+                throw err;
+            }
             // Actualizar balance de crédito del proveedor
             const oldBalance = Number(supplier.creditBalance) || 0;
             const newBalance = precision.round(precision.add([oldBalance, numAmount]), 2);
@@ -753,6 +761,9 @@ router.post('/invoices', invoiceUpload.single('file'), validate(supplierInvoiceS
         console.error('Error registrando factura de proveedor:', err);
         if (req.file && fs.existsSync(req.file.path)) {
             try { fs.unlinkSync(req.file.path); } catch (e) {}
+        }
+        if (err.statusCode === 404) {
+            return res.status(404).json({ error: err.message });
         }
         res.status(500).json({ error: 'Error al registrar factura: ' + err.message });
     }

@@ -704,6 +704,10 @@ class SupabaseSyncService {
             };
 
             if (transaction) {
+                // Evitar savepoints/queries reales cuando se inyecta una transacción simulada sin conexión PG real
+                if (!transaction.connection || typeof transaction.commit !== 'function') {
+                    return null;
+                }
                 // Usar SAVEPOINT (transacción anidada) para que un error en sync_outbox nunca aborte la TX financiera en PostgreSQL
                 return await sequelize.transaction({ transaction }, async (savepointTx) => {
                     return await SyncOutbox.create(recordPayload, { transaction: savepointTx });
@@ -1568,7 +1572,7 @@ class SupabaseSyncService {
             try {
                 const cutoffDate = new Date(Date.now() - Math.max(1, includeSalesDays) * 24 * 60 * 60 * 1000);
                 const recentSales = await Sale.findAll({
-                    attributes: ['id', 'companyId', 'date', 'total', 'paymentMethod', 'subtotal', 'tax', 'customerName', 'status', 'exchangeRate', 'createdAt', 'branchId', 'cashierName'],
+                    attributes: ['id', 'companyId', 'userId', 'date', 'total', 'paymentMethod', 'subtotal', 'tax', 'customerName', 'status', 'exchangeRate', 'createdAt', 'branchId', 'cashierName'],
                     where: {
                         ...companyCond,
                         createdAt: { [Op.gte]: cutoffDate }
@@ -1608,6 +1612,7 @@ class SupabaseSyncService {
                     return {
                         ...buildSaleBase(s),
                         company_id: String(s.companyId || companyKey || '2'),
+                        cashier_id: String(s.userId || ''),
                         total_bs: Number((Number(s.total || 0) * rateVal).toFixed(2)),
                         tasa_cambio: rateVal,
                         cajero_nombre: String(s.cashierName || ''),
@@ -1616,7 +1621,7 @@ class SupabaseSyncService {
                 });
                 const salesRes = await this._upsertChunks('cloud_ventas', salePayloads, {
                     fallbackMapper: (row) => {
-                        const { company_id: _cid, total_bs: _tb, tasa_cambio: _tc, cajero_nombre: _cn, estado: _st, ...base } = row;
+                        const { company_id: _cid, cashier_id: _uid, total_bs: _tb, tasa_cambio: _tc, cajero_nombre: _cn, estado: _st, ...base } = row;
                         return base;
                     },
                     chunkSize: 100
@@ -1630,7 +1635,7 @@ class SupabaseSyncService {
             try {
                 const recentShifts = await CashShift.findAll({
                     where: { ...companyCond },
-                    attributes: ['id', 'companyId', 'userName', 'initialAmount', 'expectedAmount', 'finalAmount', 'difference', 'openedAt', 'closedAt', 'createdAt', 'updatedAt'],
+                    attributes: ['id', 'companyId', 'userId', 'userName', 'initialAmount', 'expectedAmount', 'finalAmount', 'difference', 'openedAt', 'closedAt', 'createdAt', 'updatedAt'],
                     order: [['closedAt', 'DESC']],
                     limit: 30,
                     raw: true
@@ -1639,6 +1644,7 @@ class SupabaseSyncService {
                     id: String(sh.id),
                     company_id: String(sh.companyId || companyKey || '2'),
                     sucursal_id: String(sh.branchId || this.branchId || 'principal'),
+                    cashier_id: String(sh.userId || ''),
                     cajero_nombre: String(sh.userName || sh.cashierName || 'Cajero'),
                     monto_apertura: Number(Number(sh.initialAmount || sh.openingAmount || 0).toFixed(2)),
                     total_ventas: Number(Number(sh.totalSales || sh.expectedAmount || 0).toFixed(2)),
@@ -1650,7 +1656,7 @@ class SupabaseSyncService {
                 }));
                 const shiftsRes = await this._upsertChunks('cloud_cierres_caja', shiftPayloads, {
                     fallbackMapper: (row) => {
-                        const { company_id: _cid, ...base } = row;
+                        const { company_id: _cid, cashier_id: _uid, ...base } = row;
                         return base;
                     },
                     chunkSize: 100
@@ -1700,6 +1706,8 @@ class SupabaseSyncService {
         try {
             const payload = {
                 id: String(customer.id),
+                company_id: String(customer.companyId || customer.company_id || '2'),
+                sucursal_id: String(customer.branchId || customer.sucursal_id || this.branchId || 'principal'),
                 nombre: String(customer.name || customer.nombre || ''),
                 identificacion: String(customer.idDocument || customer.identificacion || '').substring(0, 50),
                 telefono: String(customer.phone || customer.telefono || '').substring(0, 50),

@@ -1,5 +1,5 @@
 const { Supplier, Product, SupplierCreditHistory, AuditLog } = require('../database/models');
-const { sequelize } = require('../database/connection');
+const { sequelize, runInSavepoint } = require('../database/connection');
 const { generateRobustId } = require('../utils/helpers');
 const { Op } = require('sequelize');
 const path = require('path');
@@ -175,7 +175,7 @@ class SupplierService {
         }
 
         return await sequelize.transaction(async (t) => {
-            const supplier = await Supplier.findOne({ where: { id: supplierId, companyId }, transaction: t });
+            const supplier = await Supplier.findOne({ where: { id: supplierId, companyId }, lock: t.LOCK.UPDATE, transaction: t });
             if (!supplier) throw new Error('Proveedor no encontrado');
 
             const oldBalance = Number(supplier.creditBalance) || 0;
@@ -353,7 +353,7 @@ class SupplierService {
     async _logAudit(reqUser = {}, action, description, entityId, oldValue, newValue, transaction = null) {
         try {
             const options = transaction ? { transaction } : {};
-            await AuditLog.create({
+            const writeAudit = () => AuditLog.create({
                 id: generateRobustId(),
                 userId: reqUser?.id || 'admin',
                 companyId: reqUser?.companyId || 'default',
@@ -364,6 +364,11 @@ class SupplierService {
                 newValue: newValue ? JSON.stringify(newValue) : null,
                 timestamp: new Date().toISOString()
             }, options);
+            if (transaction) {
+                await runInSavepoint(transaction, 'supplier_audit_log', writeAudit);
+            } else {
+                await writeAudit();
+            }
         } catch (error) {
             console.error('Audit log error:', error);
         }

@@ -16,6 +16,17 @@ const MIGRATION_BANNER = '# Secretos cifrados migrados a secrets.vault.json (DPA
 const vaultReadCache = new Map(); // vaultPath -> { mtimeMs, secrets }
 const provisionFastPathCache = new Map(); // baseDir -> { vaultMtimeMs, envSignature, secrets, totalSecrets }
 
+const PRODUCTION_ENV_BLOCKLIST = new Set([
+    'LICENSE_PUBLIC_KEY_PEM',
+    'LICENSE_PUBLIC_KEYS_JSON',
+    'ALLOW_LEGACY_HMAC_LICENSES',
+    'ALLOW_LOCAL_LICENSE_SIGNING',
+    'LOCKED_LICENSE_GATEWAY_URL'
+]);
+
+const isStrictProductionTrustMode = () =>
+    process.env.NODE_ENV === 'production' && process.env.ISAAC_TEST_ISOLATED !== '1';
+
 const SECRET_ENV_KEYS = new Set([
     'JWT_SECRET',
     'SYNC_SECRET_KEY',
@@ -330,6 +341,10 @@ function provisionAndLoadSecrets(options = {}) {
 
             for (const [k, v] of Object.entries(parsed)) {
                 if (!v || String(v).trim().length === 0) continue;
+                if (isStrictProductionTrustMode() && PRODUCTION_ENV_BLOCKLIST.has(k)) {
+                    console.warn(`[SecretVault] Variable protegida ${k} ignorada desde archivo .env en producción.`);
+                    continue;
+                }
                 if (SECRET_ENV_KEYS.has(k)) {
                     if (!vaultData[k]) {
                         vaultData[k] = v;
@@ -355,6 +370,9 @@ function provisionAndLoadSecrets(options = {}) {
     }
 
     for (const [k, v] of Object.entries(vaultData)) {
+        if (isStrictProductionTrustMode() && PRODUCTION_ENV_BLOCKLIST.has(k)) {
+            continue;
+        }
         if (typeof v === 'string' && v.trim().length > 0 && (overwriteProcessEnv || !process.env[k])) {
             process.env[k] = v;
         }

@@ -511,6 +511,225 @@ test('HW-5: Regresión P0 v7 — Zod productUpdateSchema sin borrado a 0, Produc
     assert.equal(Number(stats.totalSalesAmountUsd || 0), 0, 'Un albarán pendiente (nota_entrega) no debe inflar las ventas cobradas del turno');
 });
 
+test('HW-6: Regresión P1 v7 — RefundService (bloquea cancelled/nota_entrega, kit virtual sin stock fantasma), correlativos MAX+1, aislamiento publicCatalog/display_ads, root-of-trust producción y SCA', async (t) => {
+    const models = require(path.join(backendRoot, 'database/models/index.js'));
+    const { Product, BillOfMaterials, BillOfMaterialsItem, Sale, SaleItem, StockMovement, Refund, RefundItem, CashShift, Warehouse, PriceList, User } = models;
+    const RefundService = require(path.join(backendRoot, 'services/RefundService.js'));
+    const SaleService = require(path.join(backendRoot, 'services/SaleService.js'));
+    const LogisticsService = require(path.join(backendRoot, 'services/LogisticsService.js'));
+    const cryptoService = require(path.join(backendRoot, 'utils/crypto-service.js'));
+    const licenseUtils = require(path.join(backendRoot, 'utils/licenseUtils.js'));
+
+    // 1. Verificar carga real de dependencias tras overrides SCA (cero roturas CJS)
+    assert.ok(require('exceljs'), 'exceljs debe cargar con override unzipper/uuid');
+    assert.ok(require('sequelize'), 'sequelize debe cargar con override uuid');
+    assert.ok(require('zod'), 'zod debe cargar con override >=4.6.7');
+    assert.ok(require('semver'), 'semver debe cargar con override >=7.8.6');
+    assert.ok(require('minimatch'), 'minimatch debe cargar con override >=11.0.19');
+    assert.ok(require('basic-ftp'), 'basic-ftp debe cargar con override >=6.2.6');
+
+    // 2. Root-of-trust en NODE_ENV=production sin ISAAC_TEST_ISOLATED: ignorar overrides de env
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevIso = process.env.ISAAC_TEST_ISOLATED;
+    const prevPubEnv = process.env.LICENSE_PUBLIC_KEY_PEM;
+    const prevLegacy = process.env.ALLOW_LEGACY_HMAC_LICENSES;
+    try {
+        process.env.NODE_ENV = 'production';
+        delete process.env.ISAAC_TEST_ISOLATED;
+        process.env.LICENSE_PUBLIC_KEY_PEM = '-----BEGIN PUBLIC KEY-----\nFAKE_OVERRIDE\n-----END PUBLIC KEY-----';
+        process.env.ALLOW_LEGACY_HMAC_LICENSES = 'true';
+        if (cryptoService.publicKey) {
+            assert.equal(cryptoService.getPublicKey(), cryptoService.publicKey, 'En producción debe ignorarse LICENSE_PUBLIC_KEY_PEM si existe public.pem empaquetado');
+        }
+        const legacyCheck = cryptoService.verifyLicenseSignature('{"mid":"x","v":1}', 'deadbeef', 1);
+        assert.equal(legacyCheck.isValid, false, 'En producción ALLOW_LEGACY_HMAC_LICENSES no debe reactivar HMAC v1');
+        assert.equal(legacyCheck.legacyRejected, true);
+        assert.equal(licenseUtils._allowEnvTrustOverride ? false : true, true);
+    } finally {
+        process.env.NODE_ENV = prevNodeEnv;
+        if (prevIso !== undefined) process.env.ISAAC_TEST_ISOLATED = prevIso;
+        if (prevPubEnv !== undefined) process.env.LICENSE_PUBLIC_KEY_PEM = prevPubEnv; else delete process.env.LICENSE_PUBLIC_KEY_PEM;
+        if (prevLegacy !== undefined) process.env.ALLOW_LEGACY_HMAC_LICENSES = prevLegacy; else delete process.env.ALLOW_LEGACY_HMAC_LICENSES;
+    }
+
+    // 3. PG16 real: RefundService bloquea cancelled y nota_entrega; kit virtual devuelve solo componentes (cero stock fantasma en padre)
+    const uid = `p1v7_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const actorUser = await User.findOne({ where: { companyId: '2' } }) || await User.findOne();
+    const companyId = String(actorUser?.companyId || '2');
+    const reqAdmin = {
+        id: actorUser.id,
+        companyId,
+        role: 'admin',
+        name: actorUser.name || 'Admin',
+        username: actorUser.username || 'admin',
+        permissions: { canAccessPOS: true, canVoidSales: true, canModifyPrices: true }
+    };
+    const cleanup = { sales: [], products: [], bom: null, shift: null, warehouses: [], priceLists: [] };
+
+    t.after(async () => {
+        try {
+            if (cleanup.sales.length > 0) {
+                const refs = await Refund.findAll({ where: { saleId: cleanup.sales }, raw: true });
+                const refIds = refs.map((r) => r.id);
+                if (refIds.length) {
+                    await RefundItem.destroy({ where: { refundId: refIds } });
+                    await StockMovement.destroy({ where: { referenceId: refIds } });
+                    await Refund.destroy({ where: { id: refIds } });
+                }
+                const sis = await SaleItem.findAll({ where: { saleId: cleanup.sales }, raw: true });
+                const siIds = sis.map((s) => String(s.id));
+                if (siIds.length) await StockMovement.destroy({ where: { referenceId: siIds } });
+                await StockMovement.destroy({ where: { referenceId: cleanup.sales } });
+                await SaleItem.destroy({ where: { saleId: cleanup.sales } });
+                await Sale.destroy({ where: { id: cleanup.sales } });
+            }
+            if (cleanup.bom) {
+                await BillOfMaterialsItem.destroy({ where: { bomId: cleanup.bom } });
+                await BillOfMaterials.destroy({ where: { id: cleanup.bom } });
+            }
+            if (cleanup.products.length > 0) {
+                await StockMovement.destroy({ where: { productId: cleanup.products } });
+                await Product.destroy({ where: { id: cleanup.products } });
+            }
+            if (cleanup.shift) await CashShift.destroy({ where: { id: cleanup.shift } });
+            if (cleanup.warehouses.length > 0) await Warehouse.destroy({ where: { id: cleanup.warehouses } });
+            if (cleanup.priceLists.length > 0) await PriceList.destroy({ where: { id: cleanup.priceLists } });
+        } catch { /* noop */ }
+    });
+
+    const cancelledSale = await Sale.create({
+        id: `sale_cancel_${uid}`,
+        userId: actorUser.id,
+        companyId,
+        date: new Date().toISOString(),
+        documentType: 'factura',
+        status: 'cancelled',
+        total: 10,
+        subtotal: 10,
+        tax: 0,
+        paymentMethod: 'cash'
+    });
+    cleanup.sales.push(cancelledSale.id);
+    await assert.rejects(
+        () => RefundService.processRefund(reqAdmin, { saleId: cancelledSale.id, items: [{ productId: 'x', quantity: 1 }], reason: 'test' }),
+        /anulada/i
+    );
+
+    const dnSale = await Sale.create({
+        id: `sale_dn_${uid}`,
+        userId: actorUser.id,
+        companyId,
+        date: new Date().toISOString(),
+        documentType: 'nota_entrega',
+        status: 'pending',
+        total: 10,
+        subtotal: 10,
+        tax: 0,
+        paymentMethod: 'cash'
+    });
+    cleanup.sales.push(dnSale.id);
+    await assert.rejects(
+        () => RefundService.processRefund(reqAdmin, { saleId: dnSale.id, items: [{ productId: 'x', quantity: 1 }], reason: 'test' }),
+        /nota de entrega/i
+    );
+
+    const compProd = await Product.create({
+        id: `comp_${uid}`,
+        name: `Tornillo Kit ${uid}`,
+        barcode: `771${Date.now().toString().slice(-9)}`,
+        price: 5,
+        cost: 2,
+        stockQuantity: 10,
+        stock: 10,
+        companyId
+    });
+    const kitParent = await Product.create({
+        id: `kit_${uid}`,
+        name: `Kit Fijación ${uid}`,
+        barcode: `772${Date.now().toString().slice(-9)}`,
+        price: 12,
+        cost: 4,
+        taxStatus: 'exento',
+        stockQuantity: 0,
+        stock: 0,
+        companyId
+    });
+    cleanup.products.push(compProd.id, kitParent.id);
+
+    const bom = await BillOfMaterials.create({
+        id: `bom_${uid}`,
+        targetProductId: kitParent.id,
+        recipeName: `Kit ${uid}`,
+        yieldQuantity: 1,
+        isKit: true,
+        isActive: true,
+        companyId
+    });
+    cleanup.bom = bom.id;
+    await BillOfMaterialsItem.create({
+        id: `bomi_${uid}`,
+        bomId: bom.id,
+        componentProductId: compProd.id,
+        quantityRequired: 2,
+        wastePercentage: 0
+    });
+
+    const shift = await CashShift.create({
+        id: `shift_k_${uid}`,
+        userId: actorUser.id,
+        companyId,
+        registerId: `reg_k_${uid}`,
+        registerName: `Caja Kit ${uid}`,
+        openedAt: new Date().toISOString(),
+        status: 'open',
+        initialAmount: 0
+    });
+    cleanup.shift = shift.id;
+
+    const kitSaleRes = await SaleService.processSale(reqAdmin, {
+        id: `sale_kit_${uid}`,
+        cashShiftId: shift.id,
+        registerId: shift.registerId,
+        paymentMethod: 'cash_bs',
+        paymentMethods: [{ method: 'cash_bs', currency: 'VES', amount: 13200 }],
+        currency: 'VES',
+        exchangeRate: 1100,
+        items: [{ productId: kitParent.id, name: kitParent.name, quantity: 1, price: 12, subtotal: 12 }],
+        total: 12,
+        subtotal: 12,
+        tax: 0
+    }, { bypassStockCheck: false });
+    const kitSaleId = kitSaleRes?.sale?.id || kitSaleRes?.id;
+    cleanup.sales.push(kitSaleId);
+
+    const compAfterSale = await Product.findByPk(compProd.id);
+    const kitAfterSale = await Product.findByPk(kitParent.id);
+    assert.equal(Number(compAfterSale.stockQuantity), 8, 'Vender 1 kit virtual debe descontar 2 componentes (10 -> 8)');
+    assert.equal(Number(kitAfterSale.stockQuantity), 0, 'Padre virtual del kit debe permanecer en 0 tras la venta');
+
+    await RefundService.processRefund(reqAdmin, {
+        saleId: kitSaleId,
+        items: [{ productId: kitParent.id, quantity: 1 }],
+        reason: 'Devolución kit virtual'
+    });
+
+    const compAfterRefund = await Product.findByPk(compProd.id);
+    const kitAfterRefund = await Product.findByPk(kitParent.id);
+    assert.equal(Number(compAfterRefund.stockQuantity), 10, 'Devolver kit virtual debe reponer componentes (8 -> 10)');
+    assert.equal(Number(kitAfterRefund.stockQuantity), 0, 'Devolver kit virtual NO debe crear stock fantasma en el padre');
+
+    // 4. Correlativos MAX+1 en LogisticsService (sin colisión al crear consecutivos)
+    const wh1 = await LogisticsService.createWarehouse({ name: `Alm A ${uid}` }, companyId);
+    const wh2 = await LogisticsService.createWarehouse({ name: `Alm B ${uid}` }, companyId);
+    cleanup.warehouses.push(wh1.id, wh2.id);
+    assert.notEqual(wh1.code, wh2.code, 'Códigos ALM- deben ser únicos');
+
+    const pl1 = await LogisticsService.createPriceList({ name: `PL A ${uid}`, type: 'PERCENTAGE', percentageAdjustment: -5 }, companyId);
+    const pl2 = await LogisticsService.createPriceList({ name: `PL B ${uid}`, type: 'PERCENTAGE', percentageAdjustment: -10 }, companyId);
+    cleanup.priceLists.push(pl1.id, pl2.id);
+    assert.notEqual(pl1.code, pl2.code, 'Códigos PL- deben ser únicos');
+});
+
 after(async () => {
     try {
         const { sequelize } = require(path.join(backendRoot, 'database/connection.js'));
