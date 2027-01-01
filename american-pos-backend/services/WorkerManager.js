@@ -93,6 +93,14 @@ class WorkerManager {
             logger.warn('⚠️ Error al iniciar OnlineLicenseService:', onlineLicErr.message);
         }
 
+        // 7B. Isaac Pay Reconciler Worker (opcional: solo si RECONCILER_URL y RECONCILER_API_KEY estan definidos)
+        try {
+            const ReconcilerSyncService = require('./ReconcilerSyncService');
+            ReconcilerSyncService.start(virtualIo, 10000);
+        } catch (recWorkerErr) {
+            logger.warn('⚠️ Error al iniciar ReconcilerSyncService:', recWorkerErr.message);
+        }
+
         // 8. Auto-backup periódico cada 4 horas cuando corre autónomo (fuera de Electron)
         if (!process.versions.electron) {
             if (this.standaloneAutoBackupTimer) {
@@ -147,6 +155,7 @@ class WorkerManager {
         await stopServiceSafe('AutoMaintenanceService', () => require('./AutoMaintenanceService').stop());
         await stopServiceSafe('WhatsappBotService', () => require('./WhatsappBotService').shutdown());
         await stopServiceSafe('OnlineLicenseService', () => require('./OnlineLicenseService').stop());
+        await stopServiceSafe('ReconcilerSyncService', () => require('./ReconcilerSyncService').stop());
     }
 }
 

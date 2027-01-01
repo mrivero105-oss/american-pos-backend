@@ -37,7 +37,16 @@ const CreditNote = sequelize.define('CreditNote', {
     },
     date: { type: DataTypes.STRING, allowNull: false }, // YYYY-MM-DD
     userId: { type: DataTypes.STRING, allowNull: true },
-    notes: { type: DataTypes.TEXT, defaultValue: '' }
+    notes: { type: DataTypes.TEXT, defaultValue: '' },
+    digitalProvider: { type: DataTypes.STRING(40), allowNull: true },
+    digitalStatus: { type: DataTypes.STRING(24), allowNull: false, defaultValue: 'none' },
+    digitalDocumentNumber: { type: DataTypes.STRING(32), allowNull: true },
+    digitalControlNumber: { type: DataTypes.STRING(64), allowNull: true },
+    digitalSerie: { type: DataTypes.STRING(24), allowNull: true, defaultValue: '' },
+    digitalTransaccionId: { type: DataTypes.STRING(50), allowNull: true },
+    digitalUrlConsulta: { type: DataTypes.TEXT, allowNull: true },
+    digitalIssuedAt: { type: DataTypes.STRING(40), allowNull: true },
+    digitalError: { type: DataTypes.TEXT, allowNull: true }
 }, {
     tableName: 'CreditNotes',
     indexes: [

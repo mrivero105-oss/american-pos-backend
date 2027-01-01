@@ -516,6 +516,9 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
             '----------------------------------------',
             dailyTicketNum ? `🎫 *NÚMERO DE TICKET:* *#${dailyTicketNum}*` : null,
             `*${documentTitle.toUpperCase()}* #${receiptNum}`,
+            sale.digitalControlNumber ? `*Control Digital (TFHKA):* ${sale.digitalControlNumber}` : null,
+            sale.digitalDocumentNumber ? `*Doc. Digital:* ${sale.digitalDocumentNumber}` : null,
+            sale.digitalUrlConsulta && String(sale.digitalUrlConsulta).startsWith('https://') ? `*Consulta:* ${sale.digitalUrlConsulta}` : null,
             `*Fecha:* ${dateStr} ${timeStr}`,
             `*Cliente:* ${clientName}`,
             clientDoc ? `*${clientDocLabel}:* ${clientDoc}` : null,
@@ -1435,6 +1438,20 @@ export default function ReceiptModal({ isOpen, onClose, sale, businessSettings =
                                     ? `VALIDEZ: ${sale.validUntil ? new Date(sale.validUntil).toLocaleDateString() : '30 DÍAS'} | SIN VALIDEZ FISCAL`
                                     : 'CONSERVE SU COMPROBANTE PARA RECLAMOS O GARANTÍA'}
                             </p>
+
+                            {/* Bloque fiscal de Imprenta Digital (solo cuando la venta fue emitida vía TFHKA) */}
+                            {sale.digitalControlNumber && (
+                                <div className="my-2 px-2 py-1.5 border border-dashed border-slate-400 rounded text-[9.5px] font-mono text-slate-800 space-y-0.5 text-center">
+                                    <p className="font-black uppercase tracking-wider">IMPRENTA DIGITAL TFHKA</p>
+                                    <p>N° CONTROL: <strong>{sale.digitalControlNumber}</strong></p>
+                                    {sale.digitalDocumentNumber && (
+                                        <p>DOC. DIGITAL: {sale.digitalSerie ? `${sale.digitalSerie}-` : ''}{sale.digitalDocumentNumber}</p>
+                                    )}
+                                    {typeof sale.digitalUrlConsulta === 'string' && sale.digitalUrlConsulta.startsWith('https://') && (
+                                        <p className="break-all text-[8.5px] text-slate-600">{sale.digitalUrlConsulta}</p>
+                                    )}
+                                </div>
+                            )}
 
                             {/* Código de barras visual real con JsBarcode */}
                             <div className="my-3 flex flex-col items-center justify-center">

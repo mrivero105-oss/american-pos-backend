@@ -1135,10 +1135,17 @@ button.bg-primary-600 {
   background-color: rgba(255, 255, 255, 0.12) !important;
 }
 
-/* Right Panel ("MI COMPRA") customer labels and total prices in Dark Mode */
-.dark .text-slate-800,
-.dark .text-slate-900 {
+/* Right Panel ("MI COMPRA") customer labels and total prices in Dark Mode (preservando contraste en tarjetas .bg-white) */
+.dark .text-slate-800:not(.bg-white):not(.bg-white *),
+.dark .text-slate-900:not(.bg-white):not(.bg-white *) {
   color: #f8fafc !important;
+}
+
+.isaac-mobile-root-h {
+  height: calc(100vh - var(--isaac-keyboard-overlap, 0px));
+  height: calc(100dvh - var(--isaac-keyboard-overlap, 0px));
+  max-height: calc(100vh - var(--isaac-keyboard-overlap, 0px));
+  max-height: calc(100dvh - var(--isaac-keyboard-overlap, 0px));
 }
 
 /* ========================================================================= */

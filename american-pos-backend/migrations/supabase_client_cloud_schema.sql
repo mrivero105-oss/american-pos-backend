@@ -380,3 +380,46 @@ END $$;
 INSERT INTO storage.buckets (id, name, public)
 VALUES ('product-images', 'product-images', true)
 ON CONFLICT (id) DO UPDATE SET public = true;
+
+-- 11. RPC atómica anti-carreras para rate limit distribuido en pos-cloud-auth (solo service_role)
+CREATE OR REPLACE FUNCTION public.increment_cloud_auth_rate_limit(
+    p_rate_key TEXT,
+    p_max_attempts INTEGER DEFAULT 8,
+    p_lock_ms BIGINT DEFAULT 600000
+)
+RETURNS TABLE(attempts INTEGER, lock_until TIMESTAMPTZ, locked BOOLEAN)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_now TIMESTAMPTZ := NOW();
+    v_attempts INTEGER;
+    v_lock_until TIMESTAMPTZ;
+BEGIN
+    INSERT INTO public.cloud_auth_rate_limits AS rl (rate_key, attempts, lock_until, updated_at)
+    VALUES (
+        p_rate_key,
+        1,
+        CASE WHEN p_max_attempts <= 1 THEN v_now + (p_lock_ms || ' milliseconds')::INTERVAL ELSE NULL END,
+        v_now
+    )
+    ON CONFLICT (rate_key) DO UPDATE SET
+        attempts = CASE
+            WHEN rl.lock_until IS NOT NULL AND rl.lock_until <= v_now THEN 1
+            ELSE rl.attempts + 1
+        END,
+        lock_until = CASE
+            WHEN (CASE WHEN rl.lock_until IS NOT NULL AND rl.lock_until <= v_now THEN 1 ELSE rl.attempts + 1 END) >= p_max_attempts
+                THEN v_now + (p_lock_ms || ' milliseconds')::INTERVAL
+            ELSE NULL
+        END,
+        updated_at = v_now
+    RETURNING rl.attempts, rl.lock_until INTO v_attempts, v_lock_until;
+
+    RETURN QUERY SELECT v_attempts, v_lock_until, (v_lock_until IS NOT NULL AND v_lock_until > v_now);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.increment_cloud_auth_rate_limit(TEXT, INTEGER, BIGINT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.increment_cloud_auth_rate_limit(TEXT, INTEGER, BIGINT) TO service_role;

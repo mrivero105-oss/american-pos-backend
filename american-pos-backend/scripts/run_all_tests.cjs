@@ -120,6 +120,7 @@ const steps = [
       'tests/test_initial_admin_setup.test.mjs',
       'tests/test_desktop_audit_remediation.test.mjs',
       'tests/test_zero_cost_hardening.test.mjs',
+      'tests/test_ola0_hardening.test.mjs',
       'tests/test_presentations_and_offline_sales.test.mjs',
       'tests/supabaseCloudAutonomy.test.js',
       'tests/test_audit_p0_remediation.test.mjs',
@@ -153,6 +154,8 @@ const steps = [
       'tests/test_safe_http_image.test.mjs',
       'tests/test_startup_optimizations.test.mjs',
       'tests/test_whatsapp_login_adapter.test.mjs',
+      'tests/test_coverage_core_services.test.mjs',
+      'tests/test_tfhka_digital.test.mjs',
     ],
   },
 ];

@@ -354,13 +354,26 @@ function registerUpdaterIpc({
             return { success: false, error: 'Se requiere sesión de Administrador para instalar actualizaciones.' };
         }
         if (global.downloadedUpdatePath) {
-            const updatesDir = getPrivateUpdatesDir();
+            const updatesDir = path.resolve(getPrivateUpdatesDir());
             const resolvedPath = path.resolve(global.downloadedUpdatePath);
-            const relToUpdates = path.relative(path.resolve(updatesDir), resolvedPath);
+            const relToUpdates = path.relative(updatesDir, resolvedPath);
+            const existsOnDisk = fs.existsSync(resolvedPath);
+            let realPathOk = false;
+            let realResolvedPath = resolvedPath;
+            if (existsOnDisk) {
+                try {
+                    const realUpdatesDir = fs.realpathSync(updatesDir);
+                    realResolvedPath = fs.realpathSync(resolvedPath);
+                    const realRel = path.relative(realUpdatesDir, realResolvedPath);
+                    realPathOk = Boolean(realRel) && !realRel.startsWith('..') && !path.isAbsolute(realRel);
+                } catch (_) {
+                    realPathOk = false;
+                }
+            }
             const isValidPath = Boolean(relToUpdates) && !relToUpdates.startsWith('..') && !path.isAbsolute(relToUpdates) &&
-                resolvedPath.endsWith('.exe') &&
-                path.basename(resolvedPath).startsWith('IsaacPOS-Update-') &&
-                fs.existsSync(resolvedPath);
+                realPathOk &&
+                realResolvedPath.endsWith('.exe') &&
+                path.basename(realResolvedPath).startsWith('IsaacPOS-Update-');
             if (!isValidPath) {
                 log(`[SECURITY] Blocked execution of invalid update path: ${global.downloadedUpdatePath}`);
                 return { success: false, error: 'Ruta de actualización no confiable o archivo corrupto' };
@@ -370,17 +383,17 @@ function registerUpdaterIpc({
                 ? global.downloadedUpdateMeta.expectedSha512
                 : null;
             if (!expectedSha512 || typeof expectedSha512 !== 'string') {
-                log(`[SECURITY] Blocked execution of update without expected SHA-512 hash: ${resolvedPath}`);
-                try { fs.unlinkSync(resolvedPath); } catch (_) {}
+                log(`[SECURITY] Blocked execution of update without expected SHA-512 hash: ${realResolvedPath}`);
+                try { fs.unlinkSync(realResolvedPath); } catch (_) {}
                 global.downloadedUpdatePath = null;
                 return { success: false, error: 'Actualización bloqueada: falta huella SHA-512 oficial verificada.' };
             }
 
             try {
-                const preHashOk = await verifyInstallerSha512(resolvedPath, expectedSha512);
+                const preHashOk = await verifyInstallerSha512(realResolvedPath, expectedSha512);
                 if (!preHashOk) {
-                    log(`[SECURITY] Blocked corrupted/tampered update binary (SHA-512 mismatch): ${resolvedPath}`);
-                    try { fs.unlinkSync(resolvedPath); } catch (_) {}
+                    log(`[SECURITY] Blocked corrupted/tampered update binary (SHA-512 mismatch): ${realResolvedPath}`);
+                    try { fs.unlinkSync(realResolvedPath); } catch (_) {}
                     global.downloadedUpdatePath = null;
                     global.downloadedUpdateMeta = null;
                     return { success: false, error: 'Actualización bloqueada: la verificación de integridad SHA-512 falló.' };
@@ -388,11 +401,21 @@ function registerUpdaterIpc({
 
                 if (process.platform === 'win32') {
                     const { execFile } = require('child_process');
+                    const psSafeEnv = {
+                        PATH: process.env.PATH || process.env.Path || '',
+                        SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows',
+                        WINDIR: process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows',
+                        TEMP: process.env.TEMP || process.env.TMP || '',
+                        TMP: process.env.TMP || process.env.TEMP || '',
+                        PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD',
+                        PSModulePath: process.env.PSModulePath || '',
+                        ISAAC_UPD_FILE: realResolvedPath
+                    };
                     const sigStatus = await new Promise((resolve) => {
                         execFile(
                             'powershell.exe',
                             ['-NoProfile', '-NonInteractive', '-Command', '(Get-AuthenticodeSignature -LiteralPath $env:ISAAC_UPD_FILE).Status'],
-                            { env: { ...process.env, ISAAC_UPD_FILE: resolvedPath }, timeout: 10000 },
+                            { env: psSafeEnv, timeout: 10000 },
                             (err, stdout) => {
                                 resolve(err ? 'Unknown' : String(stdout || '').trim());
                             }

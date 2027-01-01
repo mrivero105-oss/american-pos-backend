@@ -216,7 +216,7 @@ class BatchTraceabilityService {
         const numQty = parseFloat(quantity);
         if (isNaN(numQty) || numQty < 0) throw new Error('La cantidad debe ser un número válido.');
 
-        const product = await Product.findByPk(productId);
+        const product = await Product.findOne({ where: { id: productId, companyId } });
         if (!product) throw new Error('El producto asociado no existe.');
 
         let lot;
@@ -287,7 +287,10 @@ class BatchTraceabilityService {
             const product = lot.productId
                 ? await Product.findOne({ where: { id: lot.productId, companyId }, transaction: t, lock: t.LOCK.UPDATE })
                 : null;
+            const { generateRobustId } = require('../utils/helpers');
             if (product) {
+                const prevProdStock = Number(product.stockQuantity || product.stock || 0);
+                const nextProdStock = Math.max(0, Number((prevProdStock - deductQty).toFixed(6)));
                 await product.decrement(['stockQuantity', 'stock'], { by: deductQty, transaction: t });
 
                 // Sincronizar también BranchStock si existen registros multi-sede para este producto
@@ -310,7 +313,7 @@ class BatchTraceabilityService {
                 }
 
                 // Registrar movimiento formal en StockMovement
-                const movementId = `waste_lot_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+                const movementId = generateRobustId();
                 const unitCost = Number(lot.cost || product.cost || 0);
 
                 await StockMovement.create({
@@ -321,31 +324,53 @@ class BatchTraceabilityService {
                     type: 'WASTE',
                     category: 'caducidad',
                     quantity: deductQty,
+                    stockBefore: prevProdStock,
+                    stockAfter: nextProdStock,
                     costPrice: unitCost,
                     totalCost: deductQty * unitCost,
+                    reason: `Baja de lote #${lot.lotNumber}: ${reason}`,
                     responsibleName: responsibleName || 'Control de Lotes',
                     date: new Date().toISOString(),
                     notes: `Baja de lote por caducidad: Lote #${lot.lotNumber} (Vence: ${lot.expirationDate || 'N/A'}). Motivo: ${reason}. ${notes}`.trim()
                 }, { transaction: t });
+
+                if (deductQty * unitCost > 0) {
+                    try {
+                        const AccountingEngineService = require('./AccountingEngineService');
+                        const { runInSavepoint } = require('../database/connection');
+                        if (typeof AccountingEngineService.recordWasteMovement === 'function') {
+                            await runInSavepoint(t, 'lot_writeoff_waste_entry', () =>
+                                AccountingEngineService.recordWasteMovement(
+                                    {
+                                        id: movementId,
+                                        companyId,
+                                        totalCost: deductQty * unitCost,
+                                        reason: `Caducidad lote #${lot.lotNumber}`,
+                                        date: new Date().toISOString(),
+                                        userId
+                                    },
+                                    companyId,
+                                    t
+                                )
+                            );
+                        }
+                    } catch (acctErr) {
+                        console.warn('[BatchTraceability] Aviso registrando merma contable:', acctErr.message);
+                    }
+                }
             }
 
-            // Registrar en auditoría
+            // Registrar en auditoría con columnas reales del modelo AuditLog
             await AuditLog.create({
-                id: `audit_lot_${Date.now()}`,
+                id: generateRobustId(),
                 companyId,
                 userId: userId || null,
                 action: 'BAJA_LOTE_CADUCIDAD',
-                entity: 'ProductLot',
                 entityId: lot.id,
-                details: {
-                    lotNumber: lot.lotNumber,
-                    productId: lot.productId,
-                    productName: product?.name,
-                    deductedQuantity: deductQty,
-                    remainingQuantity: newLotQty,
-                    reason,
-                    notes
-                }
+                description: `Baja de ${deductQty} u. del lote #${lot.lotNumber} (${product?.name || lot.productId}). Motivo: ${reason}. ${notes}`.trim(),
+                oldValue: JSON.stringify({ quantity: currentQty, status: lot.status }),
+                newValue: JSON.stringify({ quantity: newLotQty, deductedQuantity: deductQty, reason }),
+                timestamp: new Date().toISOString()
             }, { transaction: t });
 
             return {

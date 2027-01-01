@@ -71,9 +71,111 @@ const fiscalActionSchema = z.object({
     }).passthrough()
 });
 
+const digitalConfigSchema = z.object({
+    body: z.object({
+        environment: z.enum(['demo', 'production']).optional(),
+        baseUrl: z.string().trim().max(300).optional(),
+        usuario: z.string().trim().max(120).optional(),
+        clave: z.string().max(255).optional(),
+        serie: z.string().trim().max(20).optional(),
+        enabled: z.boolean().optional(),
+        autoNumber: z.boolean().optional(),
+        defaultTaxRate: z.coerce.number().min(0).max(100).optional()
+    })
+});
+
+const digitalEmptySchema = z.object({
+    body: z.object({}).passthrough().optional()
+});
+
+const digitalNumerationsSchema = z.object({
+    body: z.object({
+        serie: z.string().trim().max(20).optional(),
+        tipoDocumento: z.enum(['01', '02', '03', '04', '05', '06', '07']).optional(),
+        prefix: z.string().trim().max(10).optional()
+    }).optional()
+});
+
+const digitalLastDocSchema = z.object({
+    body: z.object({
+        serie: z.string().trim().max(20).optional(),
+        tipoDocumento: z.enum(['01', '02', '03', '04', '05', '06', '07']).default('01')
+    })
+});
+
+const digitalEmitSaleSchema = z.object({
+    body: z.object({
+        saleId: z.coerce.string().trim().min(1, 'saleId obligatorio').max(120),
+        serie: z.string().trim().max(20).optional(),
+        autoNumber: z.boolean().optional(),
+        numeroDocumento: z.coerce.string().trim().max(19).optional(),
+        forceReemit: z.boolean().optional()
+    })
+});
+
+const digitalEmitCreditNoteSchema = z.object({
+    body: z.object({
+        creditNoteId: z.coerce.string().trim().min(1, 'creditNoteId obligatorio').max(120),
+        serie: z.string().trim().max(20).optional(),
+        autoNumber: z.boolean().optional(),
+        numeroDocumento: z.coerce.string().trim().max(19).optional(),
+        forceReemit: z.boolean().optional()
+    })
+});
+
+const digitalStatusSchema = z.object({
+    body: z.object({
+        serie: z.string().trim().max(20).optional(),
+        tipoDocumento: z.enum(['01', '02', '03', '04', '05', '06', '07']).default('01'),
+        numeroDocumento: z.coerce.string().trim().max(19).optional(),
+        transaccionId: z.string().trim().max(50).optional()
+    }).refine((d) => Boolean(d.numeroDocumento || d.transaccionId), {
+        message: 'Debe enviar numeroDocumento o transaccionId'
+    })
+});
+
+const digitalDownloadSchema = z.object({
+    body: z.object({
+        serie: z.string().trim().max(20).optional(),
+        tipoDocumento: z.enum(['01', '02', '03', '04', '05', '06', '07']).default('01'),
+        numeroDocumento: z.coerce.string().trim().min(1).max(19),
+        tipoArchivo: z.enum(['pdf', 'xml', 'json', 'PDF', 'XML', 'JSON']).default('pdf')
+    })
+});
+
+const digitalAnnulSchema = z.object({
+    body: z.object({
+        serie: z.string().trim().max(20).optional(),
+        tipoDocumento: z.enum(['01', '02', '03', '04', '05', '06', '07']).default('01'),
+        numeroDocumento: z.coerce.string().trim().min(1).max(19),
+        motivoAnulacion: z.string().trim().min(3).max(255),
+        saleId: z.coerce.string().trim().max(120).nullable().optional(),
+        creditNoteId: z.coerce.string().trim().max(120).nullable().optional()
+    })
+});
+
+const digitalSendEmailSchema = z.object({
+    body: z.object({
+        serie: z.string().trim().max(20).optional(),
+        tipoDocumento: z.enum(['01', '02', '03', '04', '05', '06', '07']).default('01'),
+        numeroDocumento: z.coerce.string().trim().min(1).max(19),
+        correos: z.array(z.string().trim().email()).min(1).max(10)
+    })
+});
+
 module.exports = {
     createFiscalRecordSchema,
     createRetentionSchema,
     issueCreditNoteSchema,
-    fiscalActionSchema
+    fiscalActionSchema,
+    digitalConfigSchema,
+    digitalEmptySchema,
+    digitalNumerationsSchema,
+    digitalLastDocSchema,
+    digitalEmitSaleSchema,
+    digitalEmitCreditNoteSchema,
+    digitalStatusSchema,
+    digitalDownloadSchema,
+    digitalAnnulSchema,
+    digitalSendEmailSchema
 };

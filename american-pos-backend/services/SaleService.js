@@ -352,8 +352,11 @@ class SaleService {
                     raw: true
                 }).catch(() => null);
                 if (activePriceList && ProductPriceModel && itemIds.length > 0 && typeof ProductPriceModel.findAll === 'function') {
+                    const ppCompanyFilter = (String(companyId) === '2' || String(companyId) === 'default')
+                        ? { [Op.or]: ['2', 'default', null] }
+                        : companyId;
                     const ppRows = await ProductPriceModel.findAll({
-                        where: { priceListId: activePriceList.id, productId: { [Op.in]: itemIds }, companyId },
+                        where: { priceListId: activePriceList.id, productId: { [Op.in]: itemIds }, companyId: ppCompanyFilter },
                         order: [['minQuantity', 'DESC']],
                         raw: true
                     });
@@ -493,12 +496,12 @@ class SaleService {
                         ? Number(activePriceList.percentageAdjustment)
                         : Number(activePriceList.defaultPercentage);
 
-                    if (isBaseUnitItem && Number.isFinite(fixedEntryPrice) && fixedEntryPrice >= 0) {
+                    if (isBaseUnitItem && Number.isFinite(fixedEntryPrice) && fixedEntryPrice > 0) {
                         officialPrice = precision.round(fixedEntryPrice, 4);
-                    } else if (matchingEntry && Number.isFinite(Number(matchingEntry.customPercentage)) && Number(matchingEntry.customPercentage) !== 0) {
+                    } else if (isBaseUnitItem && matchingEntry && Number.isFinite(Number(matchingEntry.customPercentage)) && Number(matchingEntry.customPercentage) !== 0) {
                         const pct = Number(matchingEntry.customPercentage);
                         officialPrice = Math.max(0, precision.round(precision.multiply(officialPrice, 1 + (pct / 100)), 4));
-                    } else if (Number.isFinite(rawListPct) && rawListPct !== 0) {
+                    } else if (isBaseUnitItem && Number.isFinite(rawListPct) && rawListPct !== 0) {
                         officialPrice = Math.max(0, precision.round(precision.multiply(officialPrice, 1 + (rawListPct / 100)), 4));
                     }
                 }
@@ -1859,6 +1862,20 @@ class SaleService {
                 const DailyRollupService = require('./DailyRollupService');
                 DailyRollupService.scheduleDayRefresh(companyId, saleDate);
             } catch (_) {}
+
+            // 9B. Conciliación automática asíncrona (no bloquea ni revierte ventas en caja)
+            try {
+                const ReconcilerSyncService = require('./ReconcilerSyncService');
+                ReconcilerSyncService.notifySaleCommitted({
+                    saleRecord,
+                    settledPayments,
+                    exchangeRate,
+                    companyId,
+                    io: global.io || null
+                });
+            } catch (recErr) {
+                console.warn('[ReconcilerSync] Aviso encolando venta:', recErr.message);
+            }
 
             // Auditoría post-commit
             this._logAudit(reqUser, 'CREATE_SALE', `Venta completada: ${clientTransactionId}`, clientTransactionId, null, { total: serverCalculatedTotal }).catch(() => {});

@@ -211,7 +211,16 @@ final class NativeSqliteManager {
                     + ":"
                     + Base64.encodeToString(cipherBytes, Base64.NO_WRAP);
             } catch (Exception e) {
-                Log.w(TAG, "Fallo cifrando enc:v2:, intentando enc:v1: directo: " + e.getMessage());
+                Log.e(TAG, "Fallo cifrando enc:v2: (fail-closed, sin degradar a enc:v1:): " + e.getMessage());
+                return null;
+            }
+        }
+        // Fail-closed: si ya existe una DEK envuelta v2 persistida, nunca degradar silenciosamente a v1.
+        if (appContext != null) {
+            SharedPreferences prefs = appContext.getSharedPreferences(ENVELOPE_PREFS_NAME, Context.MODE_PRIVATE);
+            if (prefs.contains(ENVELOPE_WRAPPED_DEK_KEY)) {
+                Log.e(TAG, "wrapped_dek_v2 presente pero ilegible; se bloquea degradación a enc:v1:.");
+                return null;
             }
         }
         SecretKey dek = getOrCreateSqliteDek();
@@ -235,9 +244,19 @@ final class NativeSqliteManager {
      * Cifrado fail-closed: nunca degrada silenciosamente a JSON plano.
      * Si AndroidKeyStore falla en el primer intento (ej. tras desbloqueo OEM), limpia caché y reintenta una vez.
      */
-    private String encryptPayload(String plainJson) {
+    private static boolean looksLikeCipherPayload(String value) {
+        if (value == null) return false;
+        String body = null;
+        if (value.startsWith(ENC_PREFIX_V2)) body = value.substring(ENC_PREFIX_V2.length());
+        else if (value.startsWith(ENC_PREFIX_V1)) body = value.substring(ENC_PREFIX_V1.length());
+        if (body == null) return false;
+        int sep = body.indexOf(':');
+        return sep >= 12 && sep < body.length() - 20;
+    }
+
+    String encryptPayload(String plainJson) {
         if (plainJson == null || plainJson.isEmpty()) return "";
-        if (plainJson.startsWith(ENC_PREFIX_V2) || plainJson.startsWith(ENC_PREFIX_V1)) return plainJson;
+        if (looksLikeCipherPayload(plainJson)) return plainJson;
         String encrypted = encryptPayloadOnce(plainJson);
         if (encrypted != null) return encrypted;
         resetKeyCache();
@@ -246,7 +265,7 @@ final class NativeSqliteManager {
         throw new IllegalStateException("SQLITE_KEYSTORE_UNAVAILABLE: No se pudo cifrar el registro en reposo con AndroidKeyStore");
     }
 
-    private String decryptPayload(String storedPayload) {
+    String decryptPayload(String storedPayload) {
         if (storedPayload == null || storedPayload.isEmpty()) return null;
         if (storedPayload.startsWith(ENC_PREFIX_V2)) {
             SecretKey envDek = getOrCreateEnvelopeDek();

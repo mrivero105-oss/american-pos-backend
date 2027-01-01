@@ -184,7 +184,29 @@ router.get('/counts/list', async (req, res) => {
         const companyId = resolveRequestCompanyId(req);
         const warehouseId = req.query.warehouseId || null;
         const counts = await logisticsService.getInventoryCounts(warehouseId, companyId);
-        res.json(counts);
+        const role = String(req.user?.role || '').toLowerCase();
+        const canViewCosts = Boolean(
+            req.user?.isSuperAdmin ||
+            ['admin', 'superadmin', 'owner', 'dueño', 'dueno', 'administrador'].includes(role) ||
+            req.user?.permissions?.canViewCosts
+        );
+        if (canViewCosts) {
+            return res.json(counts);
+        }
+        const sanitized = (Array.isArray(counts) ? counts : []).map((raw) => {
+            const c = typeof raw?.toJSON === 'function' ? raw.toJSON() : { ...raw };
+            delete c.totalDiscrepancyCost;
+            if (Array.isArray(c.items)) {
+                c.items = c.items.map((it) => {
+                    const copy = { ...it };
+                    delete copy.costPrice;
+                    delete copy.differenceCost;
+                    return copy;
+                });
+            }
+            return c;
+        });
+        return res.json(sanitized);
     } catch (error) {
         console.error('Error in GET /warehouses/counts/list:', error);
         res.status(500).json({ error: error.message || 'Error al obtener conteos físicos' });

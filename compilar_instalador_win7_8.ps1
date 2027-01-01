@@ -79,8 +79,8 @@ try {
     }
 
     cmd.exe /c "npx electron-builder --config electron-builder.legacy.json --win nsis"
-    if ($LASTEXITCODE -ne 0 -and !(Test-Path "$backendDir\dist_final_installer\$installerName")) {
-        Write-Error "Fallo durante la compilacion con electron-builder."
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Fallo durante la compilacion legacy con electron-builder (exit $LASTEXITCODE)."
         exit 1
     }
 } finally {
@@ -107,10 +107,14 @@ if (Test-Path $builtInstaller) {
     if (Test-Path $builtYml) {
         $targetYml = "$distDir\legacy.yml"
         Copy-Item $builtYml $targetYml -Force
-        try {
-            & node "$backendDir\scripts\sign_desktop_release.cjs" "$targetYml" "$targetExe"
-        } catch {
-            Write-Warning "No se pudo firmar legacy.yml con RSA-2048 localmente: $($_.Exception.Message)"
+        & node "$backendDir\scripts\sign_desktop_release.cjs" "$targetYml" "$targetExe"
+        if ($LASTEXITCODE -ne 0) {
+            if ($env:REQUIRE_RSA_UPDATE_SIGNATURE -eq "false") {
+                Write-Warning "legacy.yml NO fue firmado con RSA-2048 (exit $LASTEXITCODE)."
+            } else {
+                Write-Error "Fallo la firma RSA-2048 de legacy.yml (exit $LASTEXITCODE). Define REQUIRE_RSA_UPDATE_SIGNATURE=false solo para compilaciones de prueba local."
+                exit 1
+            }
         }
     }
 

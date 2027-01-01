@@ -6,7 +6,7 @@
  * estadísticas extendidas e índices B-Tree/GIN.
  */
 
-const TARGET_SCHEMA_VERSION = 240603;
+const TARGET_SCHEMA_VERSION = 240605;
 const POST_CONNECT_SCHEMA_MARKER = `post_connect:${TARGET_SCHEMA_VERSION}`;
 
 // Conservado por compatibilidad de exportación; el esquema en PostgreSQL se gestiona vía runPostConnectMigrations
@@ -271,11 +271,19 @@ async function canUsePostConnectFastPath(sequelize, marker) {
                 EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'isaac_app') AS has_role,
                 EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_audit_product_stock_integrity' AND NOT tgisinternal) AS has_stock_trg,
                 EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_audit_products_diff' AND NOT tgisinternal) AS has_audit_trg,
-                COALESCE((SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public."Products"')), false) AS has_rls
+                COALESCE((SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public."Products"')), false) AS has_rls,
+                (SELECT COUNT(*)::int FROM information_schema.columns
+                 WHERE table_schema = 'public'
+                   AND (
+                     (table_name = 'Sales' AND column_name IN ('digitalProvider','digitalStatus','digitalDocumentNumber','digitalControlNumber','digitalSerie','digitalTransaccionId','digitalUrlConsulta','digitalIssuedAt','digitalError'))
+                     OR
+                     (table_name = 'CreditNotes' AND column_name IN ('digitalProvider','digitalStatus','digitalDocumentNumber','digitalControlNumber','digitalSerie','digitalTransaccionId','digitalUrlConsulta','digitalIssuedAt','digitalError'))
+                   )
+                ) = 18 AS has_digital_cols
         `, { replacements: { marker }, type: sequelize.QueryTypes.SELECT });
 
         const check = rows;
-        if (!check || !check.has_marker || !check.has_objects || !check.has_role || !check.has_stock_trg || !check.has_audit_trg || !check.has_rls) {
+        if (!check || !check.has_marker || !check.has_objects || !check.has_role || !check.has_stock_trg || !check.has_audit_trg || !check.has_rls || !check.has_digital_cols) {
             return { ready: false };
         }
 
@@ -479,16 +487,39 @@ async function runPostConnectMigrations(sequelize, options = {}) {
 
             // BranchStocks & ProductPrices (aislamiento multi-tenant + RLS)
             'ALTER TABLE "BranchStocks" ADD COLUMN IF NOT EXISTS "companyId" VARCHAR(255) DEFAULT \'default\';',
-            'ALTER TABLE "ProductPrices" ADD COLUMN IF NOT EXISTS "companyId" VARCHAR(255) DEFAULT \'default\';'
+            'ALTER TABLE "ProductPrices" ADD COLUMN IF NOT EXISTS "companyId" VARCHAR(255) DEFAULT \'default\';',
+
+            // Imprenta Digital (The Factory HKA Venezuela API REST v2)
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "digitalProvider" VARCHAR(40);',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "digitalStatus" VARCHAR(24) NOT NULL DEFAULT \'none\';',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "digitalDocumentNumber" VARCHAR(32);',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "digitalControlNumber" VARCHAR(64);',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "digitalSerie" VARCHAR(24) DEFAULT \'\';',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "digitalTransaccionId" VARCHAR(50);',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "digitalUrlConsulta" TEXT;',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "digitalIssuedAt" VARCHAR(40);',
+            'ALTER TABLE "Sales" ADD COLUMN IF NOT EXISTS "digitalError" TEXT;',
+            'ALTER TABLE "CreditNotes" ADD COLUMN IF NOT EXISTS "digitalProvider" VARCHAR(40);',
+            'ALTER TABLE "CreditNotes" ADD COLUMN IF NOT EXISTS "digitalStatus" VARCHAR(24) NOT NULL DEFAULT \'none\';',
+            'ALTER TABLE "CreditNotes" ADD COLUMN IF NOT EXISTS "digitalDocumentNumber" VARCHAR(32);',
+            'ALTER TABLE "CreditNotes" ADD COLUMN IF NOT EXISTS "digitalControlNumber" VARCHAR(64);',
+            'ALTER TABLE "CreditNotes" ADD COLUMN IF NOT EXISTS "digitalSerie" VARCHAR(24) DEFAULT \'\';',
+            'ALTER TABLE "CreditNotes" ADD COLUMN IF NOT EXISTS "digitalTransaccionId" VARCHAR(50);',
+            'ALTER TABLE "CreditNotes" ADD COLUMN IF NOT EXISTS "digitalUrlConsulta" TEXT;',
+            'ALTER TABLE "CreditNotes" ADD COLUMN IF NOT EXISTS "digitalIssuedAt" VARCHAR(40);',
+            'ALTER TABLE "CreditNotes" ADD COLUMN IF NOT EXISTS "digitalError" TEXT;'
         ];
 
+        const failedAlters = [];
         for (const sql of pgAlters) {
             try {
                 await sequelize.query(sql);
-            } catch (_alterErr) {
-                // La tabla puede no existir aún antes de sequelize.sync()
+            } catch (alterErr) {
+                failedAlters.push({ sql, message: alterErr.message });
             }
         }
+        // Re-ejecutaremos cualquier alter fallido tras sequelize.sync() (por si la tabla aún no existía).
+        sequelize._pendingRetryAlters = failedAlters;
 
         try {
             await sequelize.query('ALTER TYPE "enum_Alerts_type" ADD VALUE IF NOT EXISTS \'financial_mismatch\';');
@@ -503,6 +534,18 @@ async function runPostConnectMigrations(sequelize, options = {}) {
     // 2. Sincronización segura de producción: crea tablas nuevas sin mutar ni duplicar constraints UNIQUE existentes
     try {
         await sequelize.sync();
+        if (Array.isArray(sequelize._pendingRetryAlters) && sequelize._pendingRetryAlters.length > 0) {
+            const retryList = sequelize._pendingRetryAlters;
+            sequelize._pendingRetryAlters = [];
+            for (const entry of retryList) {
+                try {
+                    await sequelize.query(entry.sql);
+                } catch (retryErr) {
+                    console.error(`[Schema] Error aplicando ALTER tras sync(): ${retryErr.message} | SQL=${entry.sql}`);
+                    sequelize._pendingRetryAlters.push({ sql: entry.sql, message: retryErr.message });
+                }
+            }
+        }
     } catch (syncErr) {
         console.warn('[DB] Non-blocking notice during sequelize.sync():', syncErr.message);
     }
@@ -902,6 +945,15 @@ async function runPostConnectMigrations(sequelize, options = {}) {
             'CREATE INDEX IF NOT EXISTS idx_stock_transfer_items_trf ON "StockTransferItems" ("stockTransferId", "productId")',
             'CREATE INDEX IF NOT EXISTS idx_stock_alerts_company_resolved ON "StockAlerts" ("companyId", "resolved", "createdAt" DESC)',
             'CREATE INDEX IF NOT EXISTS idx_audit_logs_company_created ON "AuditLogs" ("companyId", "createdAt" DESC)',
+            'CREATE INDEX IF NOT EXISTS idx_audit_logs_company_action_entity ON "AuditLogs" ("companyId", "action", "entityId")',
+            'CREATE INDEX IF NOT EXISTS idx_audit_logs_company_hash_created ON "AuditLogs" ("companyId", "recordHash", "createdAt" DESC)',
+            'CREATE INDEX IF NOT EXISTS idx_sales_company_doc_number ON "Sales" ("companyId", "documentNumber")',
+            'CREATE INDEX IF NOT EXISTS idx_sales_company_digital_ctrl ON "Sales" ("companyId", "digitalControlNumber")',
+            'CREATE INDEX IF NOT EXISTS idx_sales_company_digital_status ON "Sales" ("companyId", "digitalStatus")',
+            'CREATE INDEX IF NOT EXISTS idx_sales_company_digital_tx ON "Sales" ("companyId", "digitalTransaccionId")',
+            'CREATE INDEX IF NOT EXISTS idx_credit_notes_company_digital_ctrl ON "CreditNotes" ("companyId", "digitalControlNumber")',
+            'CREATE INDEX IF NOT EXISTS idx_credit_notes_company_digital_status ON "CreditNotes" ("companyId", "digitalStatus")',
+            'CREATE INDEX IF NOT EXISTS idx_credit_notes_company_digital_tx ON "CreditNotes" ("companyId", "digitalTransaccionId")',
             // Índices BRIN (PostgreSQL 16) para series temporales de alto volumen
             'CREATE INDEX IF NOT EXISTS idx_brin_audit_logs_created ON "AuditLogs" USING brin ("createdAt")',
             'CREATE INDEX IF NOT EXISTS idx_brin_stock_movements_created ON "StockMovements" USING brin ("createdAt")',
@@ -988,22 +1040,38 @@ async function runPostConnectMigrations(sequelize, options = {}) {
     await migratePlaintextPasswords(sequelize);
 
     try {
-        await sequelize.query(`
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                version VARCHAR(64) PRIMARY KEY,
-                applied_at VARCHAR(64) NOT NULL
-            );
-        `);
-        await sequelize.query(`
-            INSERT INTO schema_migrations (version, applied_at)
-            VALUES (:marker, :appliedAt)
-            ON CONFLICT (version) DO NOTHING;
-        `, {
-            replacements: {
-                marker: POST_CONNECT_SCHEMA_MARKER,
-                appliedAt: new Date().toISOString()
-            }
-        });
+        const remainingAlters = Array.isArray(sequelize._pendingRetryAlters) ? sequelize._pendingRetryAlters : [];
+        const [colCheck] = await sequelize.query(`
+            SELECT COUNT(*)::int AS cnt
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND (
+                (table_name = 'Sales' AND column_name IN ('digitalProvider','digitalStatus','digitalDocumentNumber','digitalControlNumber','digitalSerie','digitalTransaccionId','digitalUrlConsulta','digitalIssuedAt','digitalError'))
+                OR
+                (table_name = 'CreditNotes' AND column_name IN ('digitalProvider','digitalStatus','digitalDocumentNumber','digitalControlNumber','digitalSerie','digitalTransaccionId','digitalUrlConsulta','digitalIssuedAt','digitalError'))
+              )
+        `, { type: sequelize.QueryTypes.SELECT });
+
+        if (remainingAlters.length > 0 || Number(colCheck?.cnt || 0) < 18) {
+            console.error(`⚠️ [Schema] NO se sella ${POST_CONNECT_SCHEMA_MARKER}: alters pendientes=${remainingAlters.length}, columnas digital*=${colCheck?.cnt || 0}/18.`);
+        } else {
+            await sequelize.query(`
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version VARCHAR(64) PRIMARY KEY,
+                    applied_at VARCHAR(64) NOT NULL
+                );
+            `);
+            await sequelize.query(`
+                INSERT INTO schema_migrations (version, applied_at)
+                VALUES (:marker, :appliedAt)
+                ON CONFLICT (version) DO NOTHING;
+            `, {
+                replacements: {
+                    marker: POST_CONNECT_SCHEMA_MARKER,
+                    appliedAt: new Date().toISOString()
+                }
+            });
+        }
     } catch (markerErr) {
         console.warn('[Schema] Aviso guardando marcador de esquema post-connect:', markerErr.message);
     }

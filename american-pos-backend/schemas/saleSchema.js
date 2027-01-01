@@ -82,10 +82,71 @@ const remoteHeldSaleSchema = z.object({
     }).passthrough()
 });
 
+const CALENDAR_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isRealCalendarDate(value) {
+    if (!CALENDAR_DATE_RE.test(value)) return false;
+    const [y, m, d] = value.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === m && dt.getUTCDate() === d;
+}
+
+const optionalCalendarDate = z.preprocess(
+    (v) => (v === undefined || v === null || String(v).trim() === '' ? undefined : String(v).trim()),
+    z.string().refine(isRealCalendarDate, 'Fecha inválida (YYYY-MM-DD real)').optional()
+);
+
+const reconciliationStatusQuerySchema = z.object({
+    query: z.object({
+        saleIds: z.string().max(4000).optional()
+    }).passthrough()
+});
+
+const reconcilerUnmatchedQuerySchema = z.object({
+    query: z.object({
+        q: z.string().max(80).optional(),
+        from: optionalCalendarDate,
+        to: optionalCalendarDate
+    }).refine((q) => !q.from || !q.to || q.from <= q.to, {
+        message: 'La fecha inicial no puede ser mayor que la fecha final.'
+    })
+});
+
+const reconcilerDailyQuerySchema = z.object({
+    query: z.object({
+        date: optionalCalendarDate
+    })
+});
+
+const reconcilerRangeQuerySchema = z.object({
+    query: z.object({
+        from: optionalCalendarDate,
+        to: optionalCalendarDate
+    }).refine((q) => !q.from || !q.to || q.from <= q.to, {
+        message: 'La fecha inicial no puede ser mayor que la fecha final.'
+    })
+});
+
+const reconcilerLinkPaymentSchema = z.object({
+    params: z.object({
+        txId: z.string().trim().regex(UUID_RE, 'ID de transacción inválido.')
+    }),
+    body: z.object({
+        externalOrderId: z.string().trim().min(1, 'Indica el ID o número de ticket de la venta.').max(128),
+        notes: z.string().trim().max(500).optional()
+    })
+});
+
 module.exports = {
     saleSchema,
     publicSyncSalesSchema,
     registerDraftSchema,
     emailSaleReceiptSchema,
-    remoteHeldSaleSchema
+    remoteHeldSaleSchema,
+    reconciliationStatusQuerySchema,
+    reconcilerUnmatchedQuerySchema,
+    reconcilerDailyQuerySchema,
+    reconcilerRangeQuerySchema,
+    reconcilerLinkPaymentSchema
 };

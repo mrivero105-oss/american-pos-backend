@@ -37,6 +37,7 @@ export default function MobileDeliveryNotesView({
   const [expandedId, setExpandedId] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [confirmAction, setConfirmAction] = useState(null);
+  const [convertPaymentMethod, setConvertPaymentMethod] = useState('cash_usd');
 
   const loadNotes = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
@@ -89,8 +90,9 @@ export default function MobileDeliveryNotesView({
     setBusyId(note.id);
     try {
       if (type === 'convert') {
-        await api.put(`/delivery-notes/${note.id}/convert`, { paymentMethod: note.paymentMethod || 'cash_usd' }, { timeout: 6000 });
-        setNotes((prev) => prev.map((n) => (String(n.id) === String(note.id) ? { ...n, status: 'completed', documentType: 'factura' } : n)));
+        const chosenMethod = convertPaymentMethod || note.paymentMethod || 'cash_usd';
+        await api.put(`/delivery-notes/${note.id}/convert`, { paymentMethod: chosenMethod }, { timeout: 6000 });
+        setNotes((prev) => prev.map((n) => (String(n.id) === String(note.id) ? { ...n, status: 'completed', documentType: 'factura', paymentMethod: chosenMethod } : n)));
         triggerHaptic(22);
         showToast?.('✅ Nota convertida a factura');
         onNoteConverted?.();
@@ -225,7 +227,10 @@ export default function MobileDeliveryNotesView({
                         <button
                           type="button"
                           disabled={busyId === note.id}
-                          onClick={() => setConfirmAction({ type: 'convert', note })}
+                          onClick={() => {
+                            setConvertPaymentMethod(note.paymentMethod || 'cash_usd');
+                            setConfirmAction({ type: 'convert', note });
+                          }}
                           className="px-2.5 py-1.5 rounded-lg text-[10px] font-black bg-emerald-600 text-white inline-flex items-center gap-1 disabled:opacity-50"
                         >
                           <CheckCircle2 size={12} /> Facturar
@@ -261,6 +266,26 @@ export default function MobileDeliveryNotesView({
                 ? 'Se convertirá este albarán en factura definitiva sin redescontar inventario.'
                 : 'Se anulará la nota de entrega y se devolverán los productos al inventario.'}
             </p>
+            {confirmAction.type === 'convert' && (
+              <div className="space-y-1">
+                <label htmlFor="dn-convert-method" className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  Método de pago
+                </label>
+                <select
+                  id="dn-convert-method"
+                  value={convertPaymentMethod}
+                  onChange={(e) => setConvertPaymentMethod(e.target.value)}
+                  className={`w-full rounded-xl border px-2.5 py-2 text-xs font-semibold ${isLight ? 'bg-slate-50 border-slate-300 text-slate-900' : 'bg-slate-800 border-slate-700 text-slate-100'}`}
+                >
+                  <option value="cash_usd">Efectivo Divisas (USD)</option>
+                  <option value="cash_bs">Efectivo Bolívares (Bs)</option>
+                  <option value="pago_movil">Pago Móvil</option>
+                  <option value="debit">Punto de Venta</option>
+                  <option value="zelle">Zelle</option>
+                  <option value="credit">Crédito (CxC)</option>
+                </select>
+              </div>
+            )}
             <div className="flex gap-2 justify-end">
               <button type="button" onClick={() => setConfirmAction(null)} className="px-3 py-1.5 rounded-xl text-xs font-bold border border-slate-300 dark:border-slate-700">
                 Cancelar

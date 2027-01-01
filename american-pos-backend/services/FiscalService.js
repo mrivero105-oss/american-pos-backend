@@ -99,8 +99,8 @@ class FiscalService {
             const rawSaleDate = sale.date instanceof Date
                 ? sale.date.toISOString()
                 : String(sale.date || sale.timestamp || startDate);
-            const docNumber = sale.invoiceNumber || sale.documentNumber || (sale.id.length > 8 ? sale.id.slice(-8).toUpperCase() : sale.id);
-            const ctrlNumber = sale.controlNumber || sale.taxInfo?.controlNumber || `00-${String(docNumber).replace(/[^0-9A-Za-z-]/g, '').slice(-8) || sale.id.slice(-6).toUpperCase()}`;
+            const docNumber = sale.digitalDocumentNumber || sale.invoiceNumber || sale.documentNumber || (sale.id.length > 8 ? sale.id.slice(-8).toUpperCase() : sale.id);
+            const ctrlNumber = sale.digitalControlNumber || sale.controlNumber || sale.taxInfo?.controlNumber || `00-${String(docNumber).replace(/[^0-9A-Za-z-]/g, '').slice(-8) || sale.id.slice(-6).toUpperCase()}`;
 
             rows.push({
                 id: `sale-${sale.id}`,
@@ -149,8 +149,8 @@ class FiscalService {
                 bookType: 'VENTAS',
                 recordDate: nc.date,
                 documentType: 'NOTA_CREDITO',
-                documentNumber: nc.creditNoteNumber,
-                controlNumber: nc.controlNumber || `NC-${nc.id.slice(-6)}`,
+                documentNumber: nc.digitalDocumentNumber || nc.creditNoteNumber,
+                controlNumber: nc.digitalControlNumber || nc.controlNumber || `NC-${nc.id.slice(-6)}`,
                 entityRif: nc.customerRif || 'V-00000000',
                 entityName: nc.customerName || 'Cliente',
                 affectedInvoiceNumber: nc.affectedInvoiceNumber || 'S/F',
@@ -796,9 +796,8 @@ class FiscalService {
     /**
      * Generación de Nota de Crédito con reserva atómica de correlativos protegida por fila
      */
-    static async generateCreditNote({ companyId, branchId = null, saleId, items = [], reason = 'DEVOLUCION_MERCANCIA', user, date = null, ...rest }) {
-        const instance = new FiscalService();
-        return await instance.issueCreditNote(companyId, user?.id || rest.userId, {
+    async generateCreditNote({ companyId, branchId = null, saleId, items = [], reason = 'DEVOLUCION_MERCANCIA', user, date = null, ...rest }) {
+        return await this.issueCreditNote(companyId, user?.id || rest.userId, {
             companyId,
             branchId,
             saleId,

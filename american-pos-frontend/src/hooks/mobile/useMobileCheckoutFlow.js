@@ -1177,6 +1177,12 @@ export function useMobileCheckoutFlow({
         method: effectiveCanonicalMethod,
         changeUSD: finalChangeUSD,
         changeBS: finalChangeBS,
+        digitalProvider: createdSale.digitalProvider || null,
+        digitalStatus: createdSale.digitalStatus || 'none',
+        digitalDocumentNumber: createdSale.digitalDocumentNumber || null,
+        digitalControlNumber: createdSale.digitalControlNumber || null,
+        digitalSerie: createdSale.digitalSerie || null,
+        digitalUrlConsulta: createdSale.digitalUrlConsulta || null,
         status: 'synced',
         isOffline: false
       };

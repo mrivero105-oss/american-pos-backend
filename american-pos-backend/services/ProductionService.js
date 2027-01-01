@@ -495,8 +495,12 @@ class ProductionService {
             const mult = precision.divide(effectiveSaleQty, yieldQty);
             const branchId = options?.branchId || null;
 
-            for (const item of bom.Items) {
-                const compProduct = await Product.findByPk(item.componentProductId, {
+            const sortedBomItems = [...bom.Items].sort((a, b) =>
+                String(a.componentProductId).localeCompare(String(b.componentProductId))
+            );
+            for (const item of sortedBomItems) {
+                const compProduct = await Product.findOne({
+                    where: { id: item.componentProductId, companyId },
                     transaction,
                     lock: transaction?.LOCK?.UPDATE
                 });
@@ -589,8 +593,12 @@ class ProductionService {
         const mult = precision.divide(precision.parseNumericInput(returnQty), yieldQty);
         const branchId = options?.branchId || null;
 
-        for (const item of bom.Items) {
-            const compProduct = await Product.findByPk(item.componentProductId, {
+        const sortedRevertItems = [...bom.Items].sort((a, b) =>
+            String(a.componentProductId).localeCompare(String(b.componentProductId))
+        );
+        for (const item of sortedRevertItems) {
+            const compProduct = await Product.findOne({
+                where: { id: item.componentProductId, companyId },
                 transaction,
                 lock: transaction?.LOCK?.UPDATE
             });

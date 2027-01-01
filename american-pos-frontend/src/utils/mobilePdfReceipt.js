@@ -153,8 +153,23 @@ export function buildThermalReceiptPdfLines(sale, businessInfo = {}, exchangeRat
     lines.push({ text: `Nota: ${String(sale.notes).slice(0, 32)}`, bold: false, size: 7.5 });
   }
   lines.push({ text: hr, bold: false, size: 8 });
+  if (sale?.digitalControlNumber) {
+    lines.push({ text: centerText('IMPRENTA DIGITAL TFHKA', cols), bold: true, size: 7.5 });
+    lines.push({ text: padRow('Control:', String(sale.digitalControlNumber).slice(0, 24), cols), bold: true, size: 7.5 });
+    if (sale?.digitalDocumentNumber) {
+      lines.push({ text: padRow('Doc. Digital:', String(sale.digitalDocumentNumber).slice(0, 20), cols), bold: false, size: 7.5 });
+    }
+    lines.push({ text: hr, bold: false, size: 8 });
+  }
   lines.push({ text: centerText(isQuotation ? 'Presupuesto sujeto a disponibilidad' : 'Gracias por su compra!', cols), bold: true, size: 8.5 });
-  lines.push({ text: centerText('Comprobante Digital - Isaac POS', cols), bold: false, size: 7.5 });
+  lines.push({
+    text: centerText(
+      sale?.digitalControlNumber ? 'Factura Digital - Isaac POS' : 'Comprobante No Fiscal - Isaac POS',
+      cols
+    ),
+    bold: false,
+    size: 7.5
+  });
 
   return { lines, docNum };
 }

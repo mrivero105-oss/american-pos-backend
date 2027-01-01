@@ -183,10 +183,10 @@ export default function MobileQuantityModal({
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: '100%', opacity: 0 }}
           transition={{ type: 'spring', damping: 26, stiffness: 280 }}
-          className={`w-full max-w-sm rounded-t-xl sm:rounded-xl border border-slate-800 shadow-2xl overflow-y-auto flex flex-col ${
+          className={`w-full max-w-sm rounded-t-xl sm:rounded-xl border border-slate-800 shadow-2xl overflow-y-auto flex flex-col max-h-[92dvh] ${
             isLight ? 'bg-white text-slate-900' : 'bg-slate-900 text-slate-100'
           }`}
-          style={{ maxHeight: '92dvh', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+          style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
         >
           {/* Header del Modal */}
           <div className="p-3.5 border-b border-slate-800/80 flex items-center justify-between shrink-0 bg-slate-950/40">

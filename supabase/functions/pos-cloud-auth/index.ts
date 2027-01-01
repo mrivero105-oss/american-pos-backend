@@ -43,6 +43,22 @@ async function checkRateLimitPersistent(supabaseAdmin: AdminClient, key: string)
 async function recordFailedAttemptPersistent(supabaseAdmin: AdminClient, key: string): Promise<{ locked: boolean; minutesLeft: number }> {
   const memState = recordFailedAttempt(key);
   try {
+    // 1. Ruta principal atómica (sin carreras concurrentes) vía RPC PostgreSQL
+    const rpcRes = await supabaseAdmin.rpc('increment_cloud_auth_rate_limit', {
+      p_rate_key: key,
+      p_max_attempts: MAX_ATTEMPTS,
+      p_lock_ms: LOCK_MS
+    });
+    if (!rpcRes.error && Array.isArray(rpcRes.data) && rpcRes.data[0]) {
+      const row = rpcRes.data[0] as { locked?: boolean; lock_until?: string | null };
+      const lockMs = row.lock_until ? Date.parse(String(row.lock_until)) : 0;
+      const minutesLeft = lockMs > Date.now()
+        ? Math.max(1, Math.ceil((lockMs - Date.now()) / 60000))
+        : Math.ceil(LOCK_MS / 60000);
+      return { locked: Boolean(row.locked), minutesLeft };
+    }
+
+    // 2. Fallback compatible mientras no se aplique la migración SQL de la RPC
     const now = Date.now();
     const { data } = await supabaseAdmin
       .from('cloud_auth_rate_limits')

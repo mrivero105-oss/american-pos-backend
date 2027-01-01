@@ -7,7 +7,8 @@
 # ==============================================================================
 param(
     [switch]$SkipFrontend,
-    [switch]$ModernOnly
+    [switch]$ModernOnly,
+    [switch]$IncludeLegacy
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,11 +39,15 @@ Write-Host "`n>>> [2/3] Generando Instalador Unificado Windows 10 / 11 (Moderno)
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$rootDir\compilar_instalador_moderno_win10_11.ps1"
 if ($LASTEXITCODE -ne 0) { throw "compilar_instalador_moderno_win10_11 fallo con codigo $LASTEXITCODE" }
 
-# 3. Compilar Instalador Legacy Unificado (Windows 7 / 8 / 8.1 - Electron 22)
-if (-not $ModernOnly) {
+# 3. Instalador Legacy (Windows 7 / 8 / 8.1 - Electron 22)
+# Por defecto NO se compila desde master porque la rama Legacy esta congelada en `legacy/win7-8-frozen` (63503af).
+# Pase -IncludeLegacy explicitamente solo desde dicha rama compatible con Node 16 / Chromium 108.
+if ($IncludeLegacy -and -not $ModernOnly) {
     Write-Host "`n>>> [3/3] Generando Instalador Unificado Windows 7 / 8 / 8.1 (Legacy)..." -ForegroundColor Yellow
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$rootDir\compilar_instalador_win7_8.ps1"
     if ($LASTEXITCODE -ne 0) { throw "compilar_instalador_win7_8 fallo con codigo $LASTEXITCODE" }
+} elseif (-not $ModernOnly) {
+    Write-Host "`n>>> [3/3] Legacy Win 7/8/8.1 omitido en master (rama congelada: legacy/win7-8-frozen @ 63503af). Use -IncludeLegacy solo desde esa rama." -ForegroundColor DarkYellow
 }
 
 Write-Host "`n==========================================================" -ForegroundColor Green

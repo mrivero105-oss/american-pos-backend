@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const multer = require('multer');
 const { PurchaseOrder, Product, StockMovement, BranchStock, Supplier, ProductPresentation } = require('../database/models');
-const { sequelize } = require('../database/connection');
+const { sequelize, runInSavepoint } = require('../database/connection');
 const { generateRobustId } = require('../utils/helpers');
 const { verifyToken, isSuperAdmin, isAdmin, requirePermission } = require('../middleware/auth');
 const InvoiceService = require('../services/InvoiceService');
@@ -383,6 +383,31 @@ async function processOrderReception(orderId, userId, activeBranchId, t, company
                     timestamp: new Date().toISOString()
                 }, { transaction: t });
             }
+        }
+    }
+    // Integración contable NIIF de recepción de compra (aislada en savepoint en TX PG real)
+    if (!isAlreadyReceived && parseFloat(effectiveTotal) > 0 && t && t.connection) {
+        try {
+            const AccountingEngineService = require('../services/AccountingEngineService');
+            await runInSavepoint(t, 'po_receive_accounting_entry', () =>
+                AccountingEngineService.generatePurchaseEntry(
+                    {
+                        id: order.id,
+                        referenceNumber: orderUpdates.referenceNumber || order.referenceNumber || order.id,
+                        date: orderUpdates.arrivalDate || order.arrivalDate || order.date || new Date().toISOString(),
+                        total: parseFloat(effectiveTotal),
+                        tax: parseFloat(receptionPayload?.tax ?? order.tax ?? 0),
+                        exchangeRate: parseFloat(receptionPayload?.exchangeRate ?? order.exchangeRate ?? 1) || 1,
+                        paymentStatus: targetPaymentStatus,
+                        paymentMethod: effectivePaymentMethod,
+                        userId
+                    },
+                    finalCompanyId,
+                    t
+                )
+            );
+        } catch (acctErr) {
+            console.warn('[PurchaseOrders] Aviso generando asiento contable de compra:', acctErr.message);
         }
     }
 }
@@ -765,6 +790,12 @@ router.put('/:id/payment-status', verifyToken, validate(updatePaymentStatusSchem
 
         await order.update({ paymentStatus: targetStatus }, { transaction: t });
 
+        // Validar que solo se modifique saldo de proveedor en órdenes recibidas
+        if (updateSupplierBalance && order.supplierId && order.status !== 'received') {
+            await t.rollback();
+            return res.status(400).json({ error: 'Solo se puede ajustar la deuda del proveedor en órdenes recibidas.' });
+        }
+
         // Update supplier balance if requested and order is received
         if (updateSupplierBalance && order.supplierId) {
             const supplier = await Supplier.findOne({
@@ -847,9 +878,11 @@ router.post('/:id/send-whatsapp', verifyToken, validate(sendPurchaseWhatsappSche
         }
 
         const WhatsappBotService = require('../services/WhatsappBotService');
-        const { getUserSettings } = require('../utils/helpers');
-        const settings = getUserSettings();
-        const businessName = settings?.business?.name || 'Isaac POS';
+        const { getUserSettings, readJsonAsync } = require('../utils/helpers');
+        const { SETTINGS_FILE } = require('../config/paths');
+        const allSettings = await readJsonAsync(SETTINGS_FILE);
+        const settings = getUserSettings(allSettings, req.user.companyId);
+        const businessName = settings?.businessInfo?.name || settings?.business?.name || 'Isaac POS';
 
         let parsedItems = [];
         try {
@@ -951,7 +984,7 @@ router.delete('/:id', verifyToken, async (req, res) => {
                 }
             }
 
-            // Revertir deuda con proveedor si estaba pendiente de pago
+            // Revertir deuda con proveedor si estaba pendiente de pago y limpiar historial/asientos vinculados
             if (order.paymentStatus === 'unpaid' && order.supplierId) {
                 const supp = await Supplier.findOne({
                     where: { id: order.supplierId, companyId: req.user.companyId },
@@ -963,6 +996,43 @@ router.delete('/:id', verifyToken, async (req, res) => {
                     const newBal = Math.max(0, parseFloat((oldBal - (order.total || 0)).toFixed(2)));
                     await supp.update({ creditBalance: newBal }, { transaction: t });
                 }
+            }
+
+            try {
+                const { SupplierCreditHistory, CashMovement, JournalEntry } = require('../database/models');
+                if (SupplierCreditHistory) {
+                    await SupplierCreditHistory.destroy({
+                        where: { purchaseOrderId: order.id, companyId: req.user.companyId },
+                        transaction: t
+                    });
+                }
+                if (CashMovement) {
+                    const refLabel = order.referenceNumber || order.id;
+                    await CashMovement.destroy({
+                        where: {
+                            companyId: req.user.companyId,
+                            category: 'PURCHASE',
+                            reason: { [Op.like]: `%#${refLabel}%` }
+                        },
+                        transaction: t
+                    });
+                }
+                if (JournalEntry && t.connection) {
+                    const AccountingEngineService = require('../services/AccountingEngineService');
+                    if (typeof AccountingEngineService.reverseEntry === 'function') {
+                        const existingEntry = await JournalEntry.findOne({
+                            where: { companyId: req.user.companyId, referenceType: 'PURCHASE', referenceId: order.id, status: 'POSTED' },
+                            transaction: t
+                        });
+                        if (existingEntry) {
+                            await runInSavepoint(t, 'po_delete_reverse_entry', () =>
+                                AccountingEngineService.reverseEntry(existingEntry.id, req.user.companyId, req.user.id, `Eliminación orden #${order.referenceNumber || order.id}`, t)
+                            );
+                        }
+                    }
+                }
+            } catch (revErr) {
+                console.warn('[PurchaseOrders] Aviso revirtiendo historial/contabilidad al eliminar orden:', revErr.message);
             }
         }
 

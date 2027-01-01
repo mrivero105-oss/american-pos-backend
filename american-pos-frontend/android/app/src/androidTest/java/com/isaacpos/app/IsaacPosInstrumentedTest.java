@@ -128,6 +128,56 @@ public class IsaacPosInstrumentedTest {
     }
 
     @Test
+    public void nativeSqliteManager_encryptsAndDecryptsAtRestWithKeystoreAndRejectsTampering() {
+        Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        NativeSqliteManager manager = new NativeSqliteManager(appContext);
+        String plain = "{\"id\":\"sec_test_1\",\"customerName\":\"Obra Central\",\"total\":125.75}";
+
+        String encrypted = manager.encryptPayload(plain);
+        assertNotNull("encryptPayload no debe devolver null", encrypted);
+        assertTrue(
+            "El payload cifrado debe usar formato AES-256-GCM enc:v2: o enc:v1: respaldado por AndroidKeyStore",
+            encrypted.startsWith("enc:v2:") || encrypted.startsWith("enc:v1:")
+        );
+        assertFalse("No debe almacenarse en texto plano", encrypted.contains("Obra Central"));
+
+        // Persistir ciphertext real en SQLite WAL y releerlo
+        SQLiteDatabase db = appContext.openOrCreateDatabase("IsaacPosNativeStorage.db", Context.MODE_PRIVATE, null);
+        String recordId = "android_enc_test_001";
+        try {
+            db.enableWriteAheadLogging();
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS kv_records (" +
+                "store_name TEXT NOT NULL, record_id TEXT NOT NULL, json_payload TEXT NOT NULL, " +
+                "status TEXT, search_text TEXT, updated_at INTEGER NOT NULL, " +
+                "PRIMARY KEY (store_name, record_id));"
+            );
+            db.execSQL(
+                "INSERT OR REPLACE INTO kv_records (store_name, record_id, json_payload, status, search_text, updated_at) VALUES (?, ?, ?, ?, ?, ?);",
+                new Object[] { "customers", recordId, encrypted, "synced", "", System.currentTimeMillis() }
+            );
+            try (Cursor c = db.rawQuery(
+                "SELECT json_payload FROM kv_records WHERE store_name = ? AND record_id = ?;",
+                new String[] { "customers", recordId }
+            )) {
+                assertTrue("Debe encontrarse el registro cifrado en SQLite", c.moveToFirst());
+                String stored = c.getString(0);
+                assertFalse("En disco no debe figurar texto plano", stored.contains("Obra Central"));
+                assertEquals("decryptPayload debe recuperar exactamente el JSON original", plain, manager.decryptPayload(stored));
+
+                // Alterar un carácter del ciphertext debe fallar fail-closed (null)
+                int lastIdx = stored.length() - 1;
+                char flipped = stored.charAt(lastIdx) == 'A' ? 'B' : 'A';
+                String tampered = stored.substring(0, lastIdx) + flipped;
+                assertEquals("Un ciphertext manipulado debe rechazarse (fail-closed -> null)", null, manager.decryptPayload(tampered));
+            }
+            db.execSQL("DELETE FROM kv_records WHERE store_name = ? AND record_id = ?;", new Object[] { "customers", recordId });
+        } finally {
+            db.close();
+        }
+    }
+
+    @Test
     public void mainActivity_bootsCleanlyStaysStable8sWithoutOtaLoopAndRendersResponsiveViewport() throws Exception {
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             // 1. Esperar hasta 15s a que React monte #root dentro del WebView real

@@ -312,6 +312,12 @@ export function formatSaleToEscPos(sale, business = {}, exchangeRate = 1, curren
         }
         ticket += formatLine('DOCUMENTO:', docTitle, cols, fmtOpt) + '\n';
         ticket += formatLine('RECIBO:', dailyTicketNum ? `#${dailyTicketNum} (${receiptNum})` : `#${receiptNum}`, cols, fmtOpt) + '\n';
+        if (sale.digitalControlNumber) {
+            ticket += formatLine('CONTROL TFHKA:', cleanText(String(sale.digitalControlNumber)), cols, fmtOpt) + '\n';
+            if (sale.digitalDocumentNumber) {
+                ticket += formatLine('DOC. DIGITAL:', cleanText(String(sale.digitalDocumentNumber)), cols, fmtOpt) + '\n';
+            }
+        }
         ticket += ESC_BOLD_OFF;
         ticket += formatLine('FECHA/HORA:', `${formattedDate} ${formattedTime}`, cols, fmtOpt) + '\n';
         

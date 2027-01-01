@@ -19,13 +19,21 @@ const AuditLog = sequelize.define('AuditLog', {
         beforeCreate: async (instance, options = {}) => {
             try {
                 const companyId = String(instance.companyId || 'default');
-                // Encadenar estrictamente contra el último bloque firmado (ignorar filas automáticas de triggers SQL)
+                // Serializar la cadena hash por empresa con advisory lock transaccional (evita LOCK.UPDATE sobre filas de AuditLogs e inversión de orden de locks / deadlocks 40P01)
+                if (options.transaction && sequelize.getDialect() === 'postgres') {
+                    await sequelize.query(
+                        'SELECT pg_advisory_xact_lock(hashtext(:lockKey))',
+                        {
+                            replacements: { lockKey: `isaac_audit_chain:${companyId}` },
+                            transaction: options.transaction
+                        }
+                    );
+                }
                 const lastLog = await AuditLog.findOne({
                     where: { companyId, recordHash: { [Op.ne]: null } },
                     order: [['createdAt', 'DESC']],
                     attributes: ['recordHash'],
-                    transaction: options.transaction || null,
-                    lock: options.transaction ? options.transaction.LOCK.UPDATE : undefined
+                    transaction: options.transaction || null
                 });
                 const prevHash = lastLog?.recordHash || 'GENESIS_BLOCK_0000000000000000';
                 instance.previousHash = prevHash;

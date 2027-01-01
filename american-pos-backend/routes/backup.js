@@ -103,6 +103,9 @@ const assertSafeSqlBackupFile = async (sqlPath) => {
     const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
     let inCopyStdin = false;
     let inBlockComment = false;
+    let inSingleQuote = false;
+    let inEscapeString = false;
+    let dollarTag = null;
     let lineNo = 0;
     let statementBuf = '';
     let statementStartLine = 1;
@@ -114,15 +117,34 @@ const assertSafeSqlBackupFile = async (sqlPath) => {
         if (/\bCOPY\b[\s\S]*\bPROGRAM\b/i.test(normalized)) {
             throw new Error(`SECURITY_BLOCK: El archivo SQL contiene una sentencia COPY ... PROGRAM prohibida (línea ${startLine}).`);
         }
-        if (/\b(?:lo_import|lo_export|pg_read_file|pg_read_binary_file|pg_write_file|pg_ls_dir|pg_execute_server_program)\s*\(/i.test(normalized)) {
-            throw new Error(`SECURITY_BLOCK: El archivo SQL invoca una función de sistema/archivos prohibida (línea ${startLine}).`);
+        // Solo permitir COPY ... FROM stdin (generado por pg_dump); bloquear COPY FROM/TO archivos del servidor.
+        if (/^COPY\b/i.test(normalized) && !/^COPY\b[\s\S]+\bFROM\s+stdin\s*;?$/i.test(normalized)) {
+            throw new Error(`SECURITY_BLOCK: El archivo SQL contiene una sentencia COPY desde/hacia archivo no permitida (línea ${startLine}).`);
         }
-        if (/\b(?:ALTER|CREATE)\s+(?:ROLE|USER)\b/i.test(normalized)) {
-            throw new Error(`SECURITY_BLOCK: El archivo SQL intenta crear o alterar roles PostgreSQL (línea ${startLine}).`);
+        if (/\b(?:lo_import|lo_export|pg_read_file|pg_read_binary_file|pg_write_file|pg_ls_dir|pg_execute_server_program|dblink\w*)\s*\(/i.test(normalized)) {
+            throw new Error(`SECURITY_BLOCK: El archivo SQL invoca una función de sistema/red prohibida (línea ${startLine}).`);
+        }
+        if (/\b(?:ALTER|CREATE)\s+(?:ROLE|USER|SYSTEM)\b/i.test(normalized)) {
+            throw new Error(`SECURITY_BLOCK: El archivo SQL intenta alterar configuración global o roles PostgreSQL (línea ${startLine}).`);
+        }
+        if (/\b(?:SET\s+(?:LOCAL\s+|SESSION\s+)?(?:ROLE|SESSION\s+AUTHORIZATION)|RESET\s+(?:ROLE|SESSION\s+AUTHORIZATION))\b/i.test(normalized)) {
+            throw new Error(`SECURITY_BLOCK: El archivo SQL intenta cambiar de rol PostgreSQL (línea ${startLine}).`);
+        }
+        if (/^DO\b\s+(?:LANGUAGE\b|\$)/i.test(normalized)) {
+            throw new Error(`SECURITY_BLOCK: El archivo SQL contiene un bloque DO anónimo prohibido (línea ${startLine}).`);
         }
         if (/\bCREATE\b[\s\S]*\b(?:FUNCTION|PROCEDURE)\b[\s\S]*\bLANGUAGE\s+(?:'?c'?|'?internal'?|'?plpython\w*'?|'?plperl\w*'?|'?plsh'?)\b/i.test(normalized)) {
             throw new Error(`SECURITY_BLOCK: El archivo SQL intenta registrar una función en lenguaje no confiable (línea ${startLine}).`);
         }
+        if (/\bCREATE\b[\s\S]*\b(?:FUNCTION|PROCEDURE)\b/i.test(normalized) && /\bEXECUTE\b\s+/i.test(normalized)) {
+            throw new Error(`SECURITY_BLOCK: El archivo SQL contiene una función con EXECUTE dinámico prohibido (línea ${startLine}).`);
+        }
+    };
+
+    const matchDollarTag = (str, pos) => {
+        if (str[pos] !== '$') return null;
+        const m = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(str.slice(pos));
+        return m ? m[0] : null;
     };
 
     try {
@@ -136,84 +158,125 @@ const assertSafeSqlBackupFile = async (sqlPath) => {
                 continue;
             }
 
-            if (trimmed.startsWith('\\')) {
-                // Solo se permiten directivas seguras emitidas por pg_dump (\restrict, \unrestrict)
+            if (!inSingleQuote && !dollarTag && !inBlockComment && trimmed.startsWith('\\')) {
                 if (!/^\\(?:restrict|unrestrict)\b/i.test(trimmed)) {
                     throw new Error(`SECURITY_BLOCK: El archivo SQL contiene un metacomando psql no permitido en la línea ${lineNo}.`);
                 }
                 continue;
             }
 
-            // Eliminar comentarios /* ... */ multilínea y -- de línea preservando delimitadores
-            let cleanLine = '';
+            // Lexer de una pasada respetando /*...*/, --, '...', '' , E'\'' / \\, y $tag$...$tag$
             let i = 0;
-            let inSingleQuote = false;
+            let cleanedPrefixCheck = '';
             while (i < rawLine.length) {
                 const ch = rawLine[i];
                 const next = rawLine[i + 1];
+
                 if (inBlockComment) {
                     if (ch === '*' && next === '/') {
                         inBlockComment = false;
-                        cleanLine += ' ';
+                        statementBuf += ' ';
                         i += 2;
                         continue;
                     }
                     i += 1;
                     continue;
                 }
-                if (ch === "'") {
-                    inSingleQuote = !inSingleQuote;
-                    cleanLine += ch;
+
+                if (dollarTag) {
+                    if (rawLine.startsWith(dollarTag, i)) {
+                        statementBuf += dollarTag;
+                        i += dollarTag.length;
+                        dollarTag = null;
+                        continue;
+                    }
+                    statementBuf += ch;
                     i += 1;
                     continue;
                 }
-                if (!inSingleQuote && ch === '/' && next === '*') {
+
+                if (inSingleQuote) {
+                    if (inEscapeString && ch === '\\') {
+                        statementBuf += ch + (next || '');
+                        i += next !== undefined ? 2 : 1;
+                        continue;
+                    }
+                    if (ch === "'" && next === "'") {
+                        statementBuf += "''";
+                        i += 2;
+                        continue;
+                    }
+                    if (ch === "'") {
+                        inSingleQuote = false;
+                        inEscapeString = false;
+                    }
+                    statementBuf += ch;
+                    i += 1;
+                    continue;
+                }
+
+                if (ch === '/' && next === '*') {
                     inBlockComment = true;
-                    cleanLine += ' ';
+                    statementBuf += ' ';
                     i += 2;
                     continue;
                 }
-                if (!inSingleQuote && ch === '-' && next === '-') {
+                if (ch === '-' && next === '-') {
                     break;
                 }
-                cleanLine += ch;
+                if ((ch === 'E' || ch === 'e') && next === "'") {
+                    const prev = i > 0 ? rawLine[i - 1] : ' ';
+                    if (!/[A-Za-z0-9_$]/.test(prev)) {
+                        inSingleQuote = true;
+                        inEscapeString = true;
+                        statementBuf += ch + next;
+                        i += 2;
+                        continue;
+                    }
+                }
+                if (ch === "'") {
+                    inSingleQuote = true;
+                    inEscapeString = false;
+                    statementBuf += ch;
+                    i += 1;
+                    continue;
+                }
+                const tag = matchDollarTag(rawLine, i);
+                if (tag) {
+                    dollarTag = tag;
+                    statementBuf += tag;
+                    i += tag.length;
+                    continue;
+                }
+
+                if (ch === ';') {
+                    const stmt = (statementBuf + ';').trim();
+                    inspectSqlStatement(stmt, statementStartLine);
+                    if (/^COPY\s+.+\s+FROM\s+stdin\s*;$/i.test(stmt)) {
+                        inCopyStdin = true;
+                    }
+                    statementBuf = '';
+                    statementStartLine = lineNo;
+                    cleanedPrefixCheck = '';
+                    i += 1;
+                    continue;
+                }
+
+                if (!statementBuf.trim() && ch.trim()) {
+                    statementStartLine = lineNo;
+                }
+                statementBuf += ch;
+                cleanedPrefixCheck += ch;
                 i += 1;
             }
 
-            const cleanedTrim = cleanLine.trim();
-            if (!cleanedTrim) continue;
-
-            // Detectar metacomandos psql que puedan aparecer tras espacios o en la misma línea
-            if (cleanedTrim.startsWith('\\') && !/^\\(?:restrict|unrestrict)\b/i.test(cleanedTrim)) {
-                throw new Error(`SECURITY_BLOCK: El archivo SQL contiene un metacomando psql no permitido en la línea ${lineNo}.`);
-            }
-
-            if (!statementBuf) statementStartLine = lineNo;
-            statementBuf += (statementBuf ? ' ' : '') + cleanedTrim;
-
-            // Cortar por punto y coma fuera de comillas simples
-            let parts = [];
-            let cur = '';
-            let q = false;
-            for (let k = 0; k < statementBuf.length; k++) {
-                const c = statementBuf[k];
-                if (c === "'") q = !q;
-                if (c === ';' && !q) {
-                    parts.push(cur + ';');
-                    cur = '';
-                } else {
-                    cur += c;
+            if (!inSingleQuote && !dollarTag && !inBlockComment && cleanedPrefixCheck.trim().startsWith('\\')) {
+                if (!/^\\(?:restrict|unrestrict)\b/i.test(cleanedPrefixCheck.trim())) {
+                    throw new Error(`SECURITY_BLOCK: El archivo SQL contiene un metacomando psql no permitido en la línea ${lineNo}.`);
                 }
             }
-            statementBuf = cur.trim();
-
-            for (const stmt of parts) {
-                const sTrim = stmt.trim();
-                inspectSqlStatement(sTrim, statementStartLine);
-                if (/^COPY\s+.+\s+FROM\s+stdin\s*;$/i.test(sTrim)) {
-                    inCopyStdin = true;
-                }
-                statementStartLine = lineNo;
+            if (statementBuf && !inCopyStdin) {
+                statementBuf += ' ';
             }
         }
 
@@ -230,11 +293,22 @@ const runSafePsqlRestore = async (sqlPath) => {
     await assertSafeSqlBackupFile(sqlPath);
     const { host, port, user, dbName, password } = getActivePgConnectionParams();
     const psql = getPsqlCommand();
+    const minimalEnv = {
+        PATH: process.env.PATH || process.env.Path || '',
+        SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows',
+        WINDIR: process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows',
+        TEMP: process.env.TEMP || process.env.TMP || '',
+        TMP: process.env.TMP || process.env.TEMP || '',
+        PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD',
+        LANG: process.env.LANG || 'C.UTF-8',
+        PGCLIENTENCODING: 'UTF8',
+        PGPASSWORD: password
+    };
     await new Promise((resolve, reject) => {
         execFile(
             psql,
             ['-X', '-v', 'ON_ERROR_STOP=1', '-h', String(host), '-p', String(port), '-U', String(user), '-d', String(dbName), '-f', sqlPath],
-            { env: { ...process.env, PGPASSWORD: password }, maxBuffer: 10 * 1024 * 1024 },
+            { env: minimalEnv, maxBuffer: 10 * 1024 * 1024 },
             (err, _stdout, stderr) => {
                 if (err) {
                     return reject(new Error(stderr ? `psql falló: ${String(stderr).slice(0, 400)}` : err.message));
@@ -914,7 +988,15 @@ router.post('/restore-path', validate(restorePathSchema), async (req, res) => {
             return res.status(404).json({ error: 'El archivo de respaldo especificado no existe.' });
         }
 
-        return await executeUnifiedRestore(resolvedRestorePath, req.body.password, res);
+        const realRestorePath = fs.realpathSync(resolvedRestorePath);
+        const realAllowedRoots = getAllowedBackupRoots().map((r) => {
+            try { return fs.realpathSync(r); } catch (_) { return path.resolve(r); }
+        });
+        if (!isPathInsideRoots(realRestorePath, realAllowedRoots, false)) {
+            return res.status(403).json({ error: 'Ruta real del archivo de respaldo fuera de los directorios autorizados.' });
+        }
+
+        return await executeUnifiedRestore(realRestorePath, req.body.password, res);
     } catch (error) {
         console.error('Restore error:', error);
         return res.status(500).json({ error: 'Fallo interno al preparar la restauración.' });

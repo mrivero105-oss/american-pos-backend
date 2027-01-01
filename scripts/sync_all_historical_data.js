@@ -11,7 +11,12 @@ if (!SUPABASE_URL || !SERVICE_KEY) {
     process.exit(1);
 }
 
-const pgClient = new Client({ connectionString: 'postgresql://postgres:postgres@127.0.0.1:5432/americanpos' });
+const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL) {
+    console.error('❌ Define DATABASE_URL en el entorno (.env) antes de ejecutar este script.');
+    process.exit(1);
+}
+const pgClient = new Client({ connectionString: DATABASE_URL });
 
 async function uploadInBatches(table, items, batchSize = 100) {
     console.log(`[HISTORICAL SYNC] Subiendo ${items.length} registros a ${table}...`);

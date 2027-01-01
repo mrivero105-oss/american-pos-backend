@@ -14,17 +14,20 @@ module.exports = {
     async getCurrentShift(userId, companyId, registerId = '1') {
         let currentShift = null;
 
-        // 1. Buscar por usuario específico si tiene un ID válido
+        // 1. Buscar por usuario específico si tiene un ID válido (acotado por companyId)
         if (userId && userId !== 'sync-node' && userId !== 'lan-mobile-node' && userId !== 'offline-admin') {
+            const baseUserWhere = { userId: String(userId), status: 'open' };
+            if (companyId) baseUserWhere.companyId = String(companyId);
+
             currentShift = await CashShift.findOne({
-                where: { userId: String(userId), status: 'open', registerId: String(registerId) },
+                where: { ...baseUserWhere, registerId: String(registerId) },
                 order: [['openedAt', 'DESC']],
                 include: [{ model: CashMovement, as: 'CashMovements' }]
             });
 
             if (!currentShift) {
                 currentShift = await CashShift.findOne({
-                    where: { userId: String(userId), status: 'open' },
+                    where: baseUserWhere,
                     order: [['openedAt', 'DESC']],
                     include: [{ model: CashMovement, as: 'CashMovements' }]
                 });
@@ -589,21 +592,33 @@ module.exports = {
                 status: { [Op.notIn]: ['cancelled'] }
             };
 
-            if (shift.registerId && shift.userId) {
-                salesWhere[Op.or] = [
-                    { registerId: String(shift.registerId) },
-                    { userId: String(shift.userId), registerId: { [Op.or]: [String(shift.registerId), null, ''] } }
-                ];
-            } else if (shift.registerId) {
-                salesWhere.registerId = String(shift.registerId);
-            } else if (shift.userId) {
-                salesWhere.userId = String(shift.userId);
-            }
+            const timeRange = shift.closedAt
+                ? { [Op.between]: [shift.openedAt, shift.closedAt] }
+                : { [Op.gte]: shift.openedAt };
 
-            if (shift.closedAt) {
-                salesWhere.date = { [Op.between]: [shift.openedAt, shift.closedAt] };
+            if (shift.id) {
+                const legacyMatcher = {
+                    cashShiftId: { [Op.or]: [null, ''] },
+                    date: timeRange
+                };
+                if (shift.registerId && shift.userId) {
+                    legacyMatcher[Op.or] = [
+                        { registerId: String(shift.registerId) },
+                        { userId: String(shift.userId), registerId: { [Op.or]: [String(shift.registerId), null, ''] } }
+                    ];
+                } else if (shift.registerId) {
+                    legacyMatcher.registerId = String(shift.registerId);
+                } else if (shift.userId) {
+                    legacyMatcher.userId = String(shift.userId);
+                }
+                salesWhere[Op.or] = [
+                    { cashShiftId: String(shift.id) },
+                    legacyMatcher
+                ];
             } else {
-                salesWhere.date = { [Op.gte]: shift.openedAt };
+                salesWhere.date = timeRange;
+                if (shift.registerId) salesWhere.registerId = String(shift.registerId);
+                else if (shift.userId) salesWhere.userId = String(shift.userId);
             }
 
             const sales = await Sale.findAll({
@@ -982,7 +997,8 @@ module.exports = {
                 });
             });
         } catch (_refundErr) {
-            console.warn('[CashService] Aviso al deducir devoluciones en turno:', _refundErr.message);
+            console.error('[CashService] Error crítico al deducir devoluciones en turno:', _refundErr.message);
+            throw new Error(`No se pudo calcular devoluciones del turno de caja: ${_refundErr.message}`);
         }
 
         let movementsNetUsd = 0;
@@ -1020,7 +1036,8 @@ module.exports = {
                     }
                 }
             } catch (movErr) {
-                console.warn('[CashService] Aviso calculando movimientos netos del turno:', movErr.message);
+                console.error('[CashService] Error crítico calculando movimientos netos del turno:', movErr.message);
+                throw new Error(`No se pudo calcular movimientos de caja del turno: ${movErr.message}`);
             }
         }
 

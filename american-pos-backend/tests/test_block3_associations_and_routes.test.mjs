@@ -101,7 +101,7 @@ test('3C. BatchTraceabilityService.createPromoFromLot activa la promoción (isAc
 
 test('3D. ProductionService.processKitSaleDeduction bloquea fila y sincroniza stock y stockQuantity', async () => {
     const origBomFindOne = models.BillOfMaterials.findOne;
-    const origProductFindByPk = models.Product.findByPk;
+    const origProductFindOne = models.Product.findOne;
     const origMovementCreate = models.StockMovement.create;
 
     let capturedFindOptions = null;
@@ -114,10 +114,10 @@ test('3D. ProductionService.processKitSaleDeduction bloquea fila y sincroniza st
         Items: [{ componentProductId: 'comp-prod-1', quantityRequired: 2 }]
     });
 
-    models.Product.findByPk = async (id, options) => {
+    models.Product.findOne = async (options) => {
         capturedFindOptions = options;
         return {
-            id,
+            id: options?.where?.id,
             stockQuantity: 10,
             stock: 10,
             update: async (fields) => {
@@ -136,12 +136,14 @@ test('3D. ProductionService.processKitSaleDeduction bloquea fila y sincroniza st
             'comp-1'
         );
         assert.equal(ok, true);
+        assert.equal(capturedFindOptions?.where?.companyId, 'comp-1', 'Debe aislar el componente por companyId');
+        assert.equal(capturedFindOptions?.where?.id, 'comp-prod-1');
         assert.equal(capturedFindOptions?.lock, 'UPDATE', 'Debe bloquear el componente con LOCK.UPDATE');
         assert.equal(updatedFields?.stockQuantity, 4, 'Debe descontar 3 * 2 = 6 unidades de stockQuantity');
         assert.equal(updatedFields?.stock, 4, 'Debe mantener sincronizado el campo stock con stockQuantity');
     } finally {
         models.BillOfMaterials.findOne = origBomFindOne;
-        models.Product.findByPk = origProductFindByPk;
+        models.Product.findOne = origProductFindOne;
         models.StockMovement.create = origMovementCreate;
     }
 });

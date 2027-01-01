@@ -9,8 +9,20 @@ const {
     createFiscalRecordSchema,
     createRetentionSchema,
     issueCreditNoteSchema,
-    fiscalActionSchema
+    fiscalActionSchema,
+    digitalConfigSchema,
+    digitalEmptySchema,
+    digitalNumerationsSchema,
+    digitalLastDocSchema,
+    digitalEmitSaleSchema,
+    digitalEmitCreditNoteSchema,
+    digitalStatusSchema,
+    digitalDownloadSchema,
+    digitalAnnulSchema,
+    digitalSendEmailSchema
 } = require('../schemas/fiscalSchema');
+const TheFactoryHkaDigitalService = require('../services/TheFactoryHkaDigitalService');
+const { resolveRequestCompanyId } = require('../utils/tenantScope');
 
 router.use(requirePermission('canManageFiscal'));
 
@@ -222,6 +234,179 @@ router.post('/action', validate(fiscalActionSchema), async (req, res) => {
     } catch (error) {
         console.error('Error in POST /fiscal/action:', error);
         res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// ============================================================================
+// IMPRENTA DIGITAL — THE FACTORY HKA VENEZUELA (API REST v2 / OpenAPI 3.0.4)
+// ============================================================================
+
+const DIGITAL_ADMIN_ROLES = new Set(['admin', 'superadmin', 'owner', 'dueño', 'dueno', 'administrador']);
+const DIGITAL_SUPERVISOR_ROLES = new Set([...DIGITAL_ADMIN_ROLES, 'gerente', 'manager', 'supervisor']);
+
+function requireDigitalAdmin(req, res, next) {
+    const role = String(req.user?.role || '').toLowerCase();
+    if (!DIGITAL_ADMIN_ROLES.has(role) && !req.user?.isSuperAdmin) {
+        return res.status(403).json({ success: false, error: 'Solo administradores pueden modificar la configuración o credenciales de Imprenta Digital.' });
+    }
+    return next();
+}
+
+function requireDigitalSupervisor(req, res, next) {
+    const role = String(req.user?.role || '').toLowerCase();
+    if (!DIGITAL_SUPERVISOR_ROLES.has(role) && !req.user?.isSuperAdmin) {
+        return res.status(403).json({ success: false, error: 'Solo supervisores o administradores pueden anular documentos fiscales digitales.' });
+    }
+    return next();
+}
+
+function digitalErrorStatus(error, fallback = 502) {
+    if (error?.statusCode) return error.statusCode;
+    if (error?.code === 'DIGITAL_EMIT_IN_PROGRESS') return 409;
+    if (error?.code === 'DIGITAL_DISABLED') return 403;
+    if (error?.code) return 422;
+    return fallback;
+}
+
+router.get('/digital/config', (req, res) => {
+    try {
+        const companyId = resolveRequestCompanyId(req);
+        res.json({ success: true, config: TheFactoryHkaDigitalService.getPublicConfig(companyId) });
+    } catch (error) {
+        console.warn('[GET /fiscal/digital/config] Error:', error.message);
+        res.status(400).json({ success: false, error: 'No se pudo leer la configuración de Imprenta Digital.' });
+    }
+});
+
+router.put('/digital/config', requireDigitalAdmin, validate(digitalConfigSchema), (req, res) => {
+    try {
+        const companyId = resolveRequestCompanyId(req);
+        const config = TheFactoryHkaDigitalService.saveConfig(companyId, req.body || {});
+        res.json({ success: true, config });
+    } catch (error) {
+        console.warn('[PUT /fiscal/digital/config] Error:', error.message);
+        const isValidation = /URL|Host|HTTPS|autorizado/i.test(String(error.message || ''));
+        res.status(400).json({ success: false, error: isValidation ? error.message : 'No se pudo guardar la configuración de Imprenta Digital.' });
+    }
+});
+
+router.post('/digital/test-connection', validate(digitalEmptySchema), async (req, res) => {
+    try {
+        const companyId = resolveRequestCompanyId(req);
+        const auth = await TheFactoryHkaDigitalService.authenticate(companyId, { forceRefresh: true });
+        res.json({
+            success: true,
+            environment: auth.environment,
+            baseUrl: auth.baseUrl,
+            expiracion: auth.expiracion
+        });
+    } catch (error) {
+        res.status(502).json({ success: false, error: error.message });
+    }
+});
+
+router.post('/digital/numerations', validate(digitalNumerationsSchema), async (req, res) => {
+    try {
+        const companyId = resolveRequestCompanyId(req);
+        const data = await TheFactoryHkaDigitalService.getNumerations(companyId, req.body || {});
+        res.json({ success: true, data });
+    } catch (error) {
+        res.status(502).json({ success: false, error: error.message });
+    }
+});
+
+router.post('/digital/last-document', validate(digitalLastDocSchema), async (req, res) => {
+    try {
+        const companyId = resolveRequestCompanyId(req);
+        const data = await TheFactoryHkaDigitalService.getLastDocument(companyId, req.body || {});
+        res.json({ success: true, data });
+    } catch (error) {
+        res.status(502).json({ success: false, error: error.message });
+    }
+});
+
+router.post('/digital/emit-sale', validate(digitalEmitSaleSchema), async (req, res) => {
+    try {
+        const companyId = resolveRequestCompanyId(req);
+        const result = await TheFactoryHkaDigitalService.issueSaleInvoice(companyId, req.body.saleId, {
+            serie: req.body.serie,
+            autoNumber: req.body.autoNumber,
+            numeroDocumento: req.body.numeroDocumento,
+            forceReemit: req.body.forceReemit,
+            userId: req.user?.id
+        });
+        res.json({ success: true, ...result });
+    } catch (error) {
+        res.status(digitalErrorStatus(error, 500)).json({
+            success: false,
+            code: error.code || null,
+            error: error.message,
+            validaciones: error.tfhkaResponse?.validaciones || null
+        });
+    }
+});
+
+router.post('/digital/emit-credit-note', validate(digitalEmitCreditNoteSchema), async (req, res) => {
+    try {
+        const companyId = resolveRequestCompanyId(req);
+        const result = await TheFactoryHkaDigitalService.issueCreditNoteDocument(companyId, req.body.creditNoteId, {
+            serie: req.body.serie,
+            autoNumber: req.body.autoNumber,
+            numeroDocumento: req.body.numeroDocumento,
+            forceReemit: req.body.forceReemit,
+            userId: req.user?.id
+        });
+        res.json({ success: true, ...result });
+    } catch (error) {
+        res.status(digitalErrorStatus(error, 500)).json({
+            success: false,
+            code: error.code || null,
+            error: error.message,
+            validaciones: error.tfhkaResponse?.validaciones || null
+        });
+    }
+});
+
+router.post('/digital/status', validate(digitalStatusSchema), async (req, res) => {
+    try {
+        const companyId = resolveRequestCompanyId(req);
+        const data = await TheFactoryHkaDigitalService.getDocumentStatus(companyId, req.body || {});
+        res.json({ success: true, data });
+    } catch (error) {
+        res.status(502).json({ success: false, error: error.message });
+    }
+});
+
+router.post('/digital/download', validate(digitalDownloadSchema), async (req, res) => {
+    try {
+        const companyId = resolveRequestCompanyId(req);
+        const data = await TheFactoryHkaDigitalService.downloadDocumentFile(companyId, req.body || {});
+        res.json({ success: true, data });
+    } catch (error) {
+        res.status(502).json({ success: false, error: error.message });
+    }
+});
+
+router.post('/digital/annul', requireDigitalSupervisor, validate(digitalAnnulSchema), async (req, res) => {
+    try {
+        const companyId = resolveRequestCompanyId(req);
+        const data = await TheFactoryHkaDigitalService.annulDocument(companyId, {
+            ...(req.body || {}),
+            userId: req.user?.id || 'system'
+        });
+        res.json({ success: true, data });
+    } catch (error) {
+        res.status(digitalErrorStatus(error, 502)).json({ success: false, error: error.message });
+    }
+});
+
+router.post('/digital/send-email', validate(digitalSendEmailSchema), async (req, res) => {
+    try {
+        const companyId = resolveRequestCompanyId(req);
+        const data = await TheFactoryHkaDigitalService.sendDocumentEmail(companyId, req.body || {});
+        res.json({ success: true, data });
+    } catch (error) {
+        res.status(502).json({ success: false, error: error.message });
     }
 });
 

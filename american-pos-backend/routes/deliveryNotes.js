@@ -69,14 +69,86 @@ router.get('/:id', async (req, res) => {
 router.post('/', requirePermission('canAccessPOS'), validate(createDeliveryNoteSchema), async (req, res) => {
     const t = await sequelize.transaction();
     try {
-        const { total, items } = req.body;
+        const { items } = req.body;
         const noteId = generateRobustId();
         const now = new Date().toISOString();
 
         const allSettings = (await readJsonAsync(SETTINGS_FILE));
         const userSettings = getUserSettings(allSettings, req.user.companyId);
         const currentExchangeRate = userSettings.exchangeRate || 1.0;
+        const activeBranchId = req.user.activeBranchId;
 
+        // Zero-Trust: cargar y bloquear productos en orden determinístico antes de persistir el albarán
+        const prodIds = [...new Set((items || []).map(it => it.productId || it.id).filter(Boolean))].sort();
+        const productsById = new Map();
+        if (prodIds.length > 0) {
+            const lockedProducts = await Product.findAll({
+                where: { id: prodIds, companyId: req.user.companyId },
+                order: [['id', 'ASC']],
+                transaction: t,
+                lock: t.LOCK ? t.LOCK.UPDATE : undefined
+            });
+            for (const p of lockedProducts) {
+                productsById.set(String(p.id), p);
+            }
+        }
+
+        const isAdminOrSupervisor = Boolean(
+            req.user?.isSuperAdmin ||
+            ['admin', 'superadmin', 'owner', 'dueño', 'dueno', 'supervisor', 'gerente', 'manager'].includes(String(req.user?.role || '').toLowerCase())
+        );
+
+        let computedSubtotal = 0;
+        let computedTax = 0;
+        const validatedItems = [];
+        const taxRate = Number(userSettings?.taxRate ?? userSettings?.defaultTaxRate ?? 16) || 0;
+        const ivaEnabled = userSettings?.ivaEnabled !== false && taxRate > 0;
+
+        for (const item of (items || [])) {
+            const pId = item.productId || item.id;
+            const qty = Number(item.quantity) || 0;
+            if (qty <= 0) {
+                await t.rollback();
+                return res.status(400).json({ error: 'Cantidad inválida en renglón de albarán.' });
+            }
+            const factor = Number(item.factorConversion) > 0 ? Number(item.factorConversion) : 1;
+            const itemQty = precision.round(qty * factor, 6);
+            const product = pId ? productsById.get(String(pId)) : null;
+
+            if (product) {
+                const currentProdStock = Number(product.stockQuantity || product.stock || 0);
+                if (!product.allowNegative && currentProdStock < itemQty) {
+                    await t.rollback();
+                    return res.status(409).json({
+                        error: `Stock insuficiente para "${product.name}". Disponible: ${currentProdStock}, Requerido: ${itemQty}`
+                    });
+                }
+            }
+
+            const basePrice = product ? Number(product.price || 0) : 0;
+            const clientPrice = Number(item.price) || 0;
+            const unitPrice = product
+                ? ((isAdminOrSupervisor && clientPrice > 0) ? clientPrice : precision.round(basePrice * factor, 4))
+                : (isAdminOrSupervisor ? clientPrice : 0);
+            const lineSub = precision.round(precision.multiply(unitPrice, qty), 2);
+            const isExempt = product ? String(product.taxStatus || '').toLowerCase() === 'exento' : false;
+            const lineTax = (ivaEnabled && !isExempt) ? precision.round(precision.multiply(lineSub, taxRate / 100), 2) : 0;
+            computedSubtotal = precision.round(precision.add([computedSubtotal, lineSub]), 2);
+            computedTax = precision.round(precision.add([computedTax, lineTax]), 2);
+
+            validatedItems.push({
+                ...item,
+                pId,
+                product,
+                qty,
+                factor,
+                itemQty,
+                unitPrice,
+                lineSub
+            });
+        }
+
+        const serverTotal = precision.round(precision.add([computedSubtotal, computedTax]), 2);
         const noteData = {
             ...req.body,
             id: noteId,
@@ -90,9 +162,9 @@ router.post('/', requirePermission('canAccessPOS'), validate(createDeliveryNoteS
             exchangeRate: currentExchangeRate,
             documentType: 'nota_entrega',
             status: 'pending',
-            total: precision.round(total),
-            subtotal: precision.round(req.body.subtotal || total),
-            tax: precision.round(req.body.tax || 0)
+            total: serverTotal,
+            subtotal: computedSubtotal,
+            tax: computedTax
         };
 
         // Sanitize
@@ -101,66 +173,55 @@ router.post('/', requirePermission('canAccessPOS'), validate(createDeliveryNoteS
         if (finalNoteData.items) delete finalNoteData.items;
 
         const newNote = await Sale.create(finalNoteData, { transaction: t });
-        const activeBranchId = req.user.activeBranchId;
 
         // Stock Deduction (An albarán confirms delivery, so it SHOULD deduct stock)
-        for (const item of items) {
-            const pId = item.productId || item.id;
-            if (!pId) continue;
+        for (const v of validatedItems) {
+            if (!v.pId || !v.product) continue;
+            const { product, pId, itemQty } = v;
+            const currentProdStock = Number(product.stockQuantity || product.stock || 0);
+            const newProdStock = precision.round(precision.subtract(currentProdStock, itemQty), 6);
+            await product.update({ stockQuantity: String(newProdStock), stock: newProdStock }, { transaction: t });
 
-            const product = await Product.findOne({ where: { id: pId, companyId: req.user.companyId }, transaction: t });
-            if (product) {
-                const factor = Number(item.factorConversion) > 0 ? Number(item.factorConversion) : 1;
-                const itemQty = precision.round((Number(item.quantity) || 0) * factor, 6);
-                // Descontar inventario global del producto
-                const currentProdStock = Number(product.stockQuantity || product.stock || 0);
-                const newProdStock = precision.round(precision.subtract(currentProdStock, itemQty), 6);
-                await product.update({ stockQuantity: String(newProdStock), stock: newProdStock }, { transaction: t });
-
-                // Descontar inventario específico de sucursal
-                if (activeBranchId) {
-                    let [branchStock] = await BranchStock.findOrCreate({
-                        where: { productId: pId, branchId: activeBranchId, companyId: req.user.companyId },
-                        defaults: { quantity: 0 },
-                        transaction: t
-                    });
-                    const currentBranchStock = Number(branchStock.quantity) || 0;
-                    await branchStock.update({ quantity: precision.round(precision.subtract(currentBranchStock, itemQty), 6) }, { transaction: t });
-                }
-
-                // Kardex
-                await StockMovement.create({
-                    id: generateRobustId(),
-                    productId: pId,
-                    userId: req.user.id,
-                    companyId: req.user.companyId,
-                    type: 'OUT',
-                    quantity: itemQty,
-                    reason: activeBranchId ? `Delivery Note (Branch ${activeBranchId})` : 'Delivery Note',
-                    referenceId: noteId,
-                    date: now
-                }, { transaction: t });
+            // Descontar inventario específico de sucursal
+            if (activeBranchId) {
+                let [branchStock] = await BranchStock.findOrCreate({
+                    where: { productId: pId, branchId: activeBranchId, companyId: req.user.companyId },
+                    defaults: { quantity: 0 },
+                    lock: t.LOCK ? t.LOCK.UPDATE : undefined,
+                    transaction: t
+                });
+                const currentBranchStock = Number(branchStock.quantity) || 0;
+                await branchStock.update({ quantity: precision.round(precision.subtract(currentBranchStock, itemQty), 6) }, { transaction: t });
             }
+
+            // Kardex
+            await StockMovement.create({
+                id: generateRobustId(),
+                productId: pId,
+                userId: req.user.id,
+                companyId: req.user.companyId,
+                type: 'OUT',
+                quantity: itemQty,
+                stockBefore: currentProdStock,
+                stockAfter: newProdStock,
+                reason: activeBranchId ? `Delivery Note (Branch ${activeBranchId})` : 'Delivery Note',
+                referenceId: noteId,
+                date: now
+            }, { transaction: t });
         }
 
-        //Relational Items
-        if (items && items.length > 0) {
-            const itemsToInsert = items.map(item => {
-                const factor = Number(item.factorConversion) > 0 ? Number(item.factorConversion) : 1;
-                const itemQty = precision.round((Number(item.quantity) || 1) * factor, 6);
-                const itemPrice = precision.round((Number(item.price) || 0) / factor, 4);
-                const itemSub = precision.round(Number(item.subtotal) || precision.multiply(Number(item.price) || 0, Number(item.quantity) || 1), 2);
-                return {
-                    saleId: noteId,
-                    productId: item.productId || item.id,
-                    companyId: req.user.companyId,
-                    name: item.name || 'Producto Desconocido',
-                    quantity: itemQty,
-                    price: itemPrice,
-                    subtotal: itemSub,
-                    category: item.category || 'General'
-                };
-            });
+        // Relational Items
+        if (validatedItems.length > 0) {
+            const itemsToInsert = validatedItems.map(v => ({
+                saleId: noteId,
+                productId: v.pId,
+                companyId: req.user.companyId,
+                name: v.product?.name || v.name || 'Producto Desconocido',
+                quantity: v.itemQty,
+                price: precision.round(v.unitPrice / v.factor, 4),
+                subtotal: v.lineSub,
+                category: v.product?.category || v.category || 'General'
+            }));
             await SaleItem.bulkCreate(itemsToInsert, { transaction: t });
         }
 
@@ -224,11 +285,19 @@ router.put('/:id/convert', requirePermission('canAccessPOS'), validate(convertDe
 
         let targetShiftId = note.cashShiftId || null;
         if (!isCreditSale && CashShift) {
-            const openShift = await CashShift.findOne({
-                where: { companyId: req.user.companyId, status: 'open' },
+            // Priorizar el turno abierto del propio cajero para no mezclar efectivo en otra gaveta
+            let openShift = await CashShift.findOne({
+                where: { companyId: req.user.companyId, userId: String(req.user.id), status: 'open' },
                 order: [['openedAt', 'DESC']],
                 transaction: t
             });
+            if (!openShift) {
+                openShift = await CashShift.findOne({
+                    where: { companyId: req.user.companyId, status: 'open' },
+                    order: [['openedAt', 'DESC']],
+                    transaction: t
+                });
+            }
             if (openShift) {
                 targetShiftId = openShift.id;
             }
@@ -282,23 +351,24 @@ router.put('/:id/convert', requirePermission('canAccessPOS'), validate(convertDe
             }
         }
 
-        await t.commit();
-
         const noteJsonForAccounting = {
             ...note.toJSON(),
             SaleItems: noteItems.map((it) => (typeof it.toJSON === 'function' ? it.toJSON() : it))
         };
 
-        // Disparar asiento contable NIIF de forma asíncrona tras el commit
-        setImmediate(async () => {
+        // Generar asiento contable NIIF dentro de la transacción (aislado en savepoint)
+        if (AccountingEngineService && typeof AccountingEngineService.generateSaleEntry === 'function' && t.connection) {
             try {
-                if (AccountingEngineService && typeof AccountingEngineService.generateSaleEntry === 'function') {
-                    await AccountingEngineService.generateSaleEntry(noteJsonForAccounting, req.user.companyId);
-                }
+                const { runInSavepoint } = require('../database/connection');
+                await runInSavepoint(t, 'delivery_note_convert_acct', () =>
+                    AccountingEngineService.generateSaleEntry(noteJsonForAccounting, req.user.companyId, t)
+                );
             } catch (accErr) {
                 console.warn('[DeliveryNotes] Advertencia al generar asiento contable al convertir albarán:', accErr.message);
             }
-        });
+        }
+
+        await t.commit();
 
         res.json({ message: 'Albarán convertido en factura exitosamente', id: note.id, cashShiftId: targetShiftId });
     } catch (error) {

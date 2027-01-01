@@ -216,6 +216,7 @@ jobs:
             tests/test_startup_optimizations.test.mjs \
             tests/test_whatsapp_login_adapter.test.mjs \
             tests/test_hardware_store_mode.test.mjs \
+            tests/test_coverage_core_services.test.mjs \
             tests/test_hardening_10_of_10.test.mjs \
             tests/test_phase3_modern_stack.test.mjs
 

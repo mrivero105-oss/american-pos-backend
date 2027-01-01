@@ -28,6 +28,7 @@ import RefundModal from '../components/RefundModal';
 import ReceiptModal from '../components/ReceiptModal';
 import SalesFilters from '../components/SalesFilters';
 import SupervisorPinModal from '../components/SupervisorPinModal';
+import ReconcilerPanel from '../components/ReconcilerPanel';
 import { useAuth } from '../hooks/AuthContext';
 import { useSocket } from '../hooks/SocketContext';
 import { triggerHaptic } from '../utils/haptics';
@@ -41,6 +42,10 @@ export default function SalesHistory() {
     const [businessSettings, setBusinessSettings] = useState({});
     const [paymentMethods, setPaymentMethods] = useState([]);
     const [users, setUsers] = useState([]);
+    const [reconciliationMap, setReconciliationMap] = useState({});
+    const [reconcilerEnabled, setReconcilerEnabled] = useState(false);
+    const [activeView, setActiveView] = useState('sales');
+    const [unmatchedBadgeCount, setUnmatchedBadgeCount] = useState(0);
     
     // Supervisor PIN states for Cashiers
     const [isSupervisorRefundPinOpen, setIsSupervisorRefundPinOpen] = useState(false);
@@ -226,11 +231,24 @@ export default function SalesHistory() {
             fetchRegisters();
         };
 
+        const handlePaymentReconciled = (evt) => {
+            const saleId = String(evt?.externalOrderId || '');
+            const status = String(evt?.status || '').toUpperCase();
+            if (!saleId || !status) return;
+            setReconciliationMap((prev) => ({ ...prev, [saleId]: status }));
+            if (status === 'CONCILIADO') {
+                toast.success(`Pago Móvil verificado (venta #${saleId.slice(0, 8).toUpperCase()})`);
+            } else if (status === 'DISCREPANCIA') {
+                toast.error(`Discrepancia detectada en venta #${saleId.slice(0, 8).toUpperCase()}`);
+            }
+        };
+
         socket.on('sale_completed', handleSaleUpdate);
         socket.on('inventory_changed', handleSaleUpdate);
         socket.on('cash_shift_opened', handleShiftUpdate);
         socket.on('cash_shift_closed', handleShiftUpdate);
         socket.on('lan_peer_list_changed', handleShiftUpdate);
+        socket.on('payment_reconciled', handlePaymentReconciled);
 
         return () => {
             socket.off('sale_completed', handleSaleUpdate);
@@ -238,6 +256,7 @@ export default function SalesHistory() {
             socket.off('cash_shift_opened', handleShiftUpdate);
             socket.off('cash_shift_closed', handleShiftUpdate);
             socket.off('lan_peer_list_changed', handleShiftUpdate);
+            socket.off('payment_reconciled', handlePaymentReconciled);
         };
     }, [socket, fetchSales, fetchRegisters]);
 
@@ -302,6 +321,27 @@ export default function SalesHistory() {
         }
         return refs;
     }, []);
+
+    useEffect(() => {
+        const idsWithRefs = sales
+            .filter((s) => extractSaleReferences(s).length > 0)
+            .map((s) => String(s.id))
+            .slice(0, 100);
+        if (idsWithRefs.length === 0) return;
+
+        let cancelled = false;
+        api.get(`/sales/reconciliation-status?saleIds=${encodeURIComponent(idsWithRefs.join(','))}`)
+            .then(({ data }) => {
+                if (cancelled || !data) return;
+                setReconcilerEnabled(Boolean(data.enabled));
+                if (data.statuses && typeof data.statuses === 'object') {
+                    setReconciliationMap((prev) => ({ ...prev, ...data.statuses }));
+                }
+            })
+            .catch(() => {});
+
+        return () => { cancelled = true; };
+    }, [sales, extractSaleReferences]);
 
     const handleViewDetails = async (sale) => {
         triggerHaptic('light');
@@ -461,13 +501,30 @@ export default function SalesHistory() {
 
         const Icon = config.icon;
         const refs = sale ? extractSaleReferences(sale) : [];
+        const recStatus = sale ? reconciliationMap[String(sale.id)] : null;
+        const showRecBadge = refs.length > 0 && (recStatus || reconcilerEnabled);
+
+        const recBadgeCfg = recStatus === 'CONCILIADO'
+            ? { label: '✓ Verificado', cls: 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/60' }
+            : recStatus === 'DISCREPANCIA'
+                ? { label: 'Discrepancia', cls: 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/60' }
+                : recStatus === 'PARCIAL'
+                    ? { label: 'Parcial', cls: 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/60' }
+                    : { label: 'Pendiente', cls: 'text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700' };
 
         return (
             <div className="inline-flex flex-col items-start gap-1">
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                    <Icon size={12} className="text-slate-500 shrink-0" />
-                    <span className="truncate max-w-[130px]">{config.label}</span>
-                </span>
+                <div className="inline-flex items-center gap-1 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                        <Icon size={12} className="text-slate-500 shrink-0" />
+                        <span className="truncate max-w-[130px]">{config.label}</span>
+                    </span>
+                    {showRecBadge && (
+                        <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${recBadgeCfg.cls}`}>
+                            {recBadgeCfg.label}
+                        </span>
+                    )}
+                </div>
                 {refs.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1">
                         {refs.map((refVal, idx) => (
@@ -652,7 +709,7 @@ export default function SalesHistory() {
                         </div>
 
                         {/* Barra de Acciones Superior */}
-                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 print:hidden">
                             <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-0.5 shadow-2xs">
                                 <button
                                     type="button"
@@ -679,6 +736,7 @@ export default function SalesHistory() {
                             </div>
 
                             {/* Buscador Integrado */}
+                            {activeView === 'sales' && (
                             <div className="relative w-full sm:w-64">
                                 <Search size={14} className="absolute left-3 top-2.5 text-slate-400 pointer-events-none" />
                                 <input
@@ -698,11 +756,60 @@ export default function SalesHistory() {
                                     </button>
                                 )}
                             </div>
+                            )}
                         </div>
                     </div>
 
+                    {/* Pestañas: Ventas / Pagos BDV / Cuadre diario */}
+                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 print:hidden">
+                        <button
+                            type="button"
+                            onClick={() => setActiveView('sales')}
+                            className={`h-8 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                activeView === 'sales'
+                                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                        >
+                            Ventas
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveView('unmatched')}
+                            className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                activeView === 'unmatched'
+                                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                        >
+                            <span>Pagos BDV</span>
+                            {unmatchedBadgeCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white">
+                                    {unmatchedBadgeCount}
+                                </span>
+                            )}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveView('daily')}
+                            className={`h-8 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                activeView === 'daily'
+                                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                        >
+                            Cuadre diario
+                        </button>
+                        {!reconcilerEnabled && (
+                            <span className="text-[11px] text-slate-400 ml-auto">
+                                Conciliador en espera de conexión
+                            </span>
+                        )}
+                    </div>
+
                     {/* Filtros Integrados */}
-                    <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                    {activeView === 'sales' && (
+                    <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                         <SalesFilters 
                             onFilterChange={setAdvancedFilters}
                             paymentMethods={paymentMethods}
@@ -711,9 +818,20 @@ export default function SalesHistory() {
                             initialFilters={advancedFilters}
                         />
                     </div>
+                    )}
                 </div>
             </div>
 
+            {activeView !== 'sales' && (
+                <ReconcilerPanel
+                    mode={activeView}
+                    isAdmin={isManagerOrAdmin}
+                    onUnmatchedCountChange={setUnmatchedBadgeCount}
+                    onLinked={handleRefresh}
+                />
+            )}
+
+            <div className={activeView === 'sales' ? 'contents' : 'hidden'}>
             {/* Tarjetas de Métricas Ejecutivas / KPIs */}
             <div className="px-1 sm:px-4 lg:px-6">
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -1108,6 +1226,7 @@ export default function SalesHistory() {
                         )}
                     </div>
                 </div>
+            </div>
             </div>
 
             {/* Refund Modal */}

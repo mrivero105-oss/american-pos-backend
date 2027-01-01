@@ -8,6 +8,22 @@
 
 const { spawn, exec } = require('child_process');
 
+function buildSafePowerShellEnv(extra = {}) {
+    return {
+        PATH: process.env.PATH || process.env.Path || '',
+        SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows',
+        WINDIR: process.env.WINDIR || process.env.SystemRoot || 'C:\\Windows',
+        TEMP: process.env.TEMP || process.env.TMP || '',
+        TMP: process.env.TMP || process.env.TEMP || '',
+        PATHEXT: process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD',
+        PSModulePath: process.env.PSModulePath || '',
+        USERPROFILE: process.env.USERPROFILE || '',
+        APPDATA: process.env.APPDATA || '',
+        LOCALAPPDATA: process.env.LOCALAPPDATA || '',
+        ...extra
+    };
+}
+
 function sanitizePrinterName(name) {
     if (!name) return '';
     // Elimina saltos de línea y comillas para evitar inyección, permitiendo paréntesis, espacios y guiones válidos en Windows
@@ -289,11 +305,10 @@ if ($success) { exit 0 } else { exit 1 }`;
                     '-EncodedCommand', encodedScript
                 ], {
                     windowsHide: true,
-                    env: {
-                        ...process.env,
+                    env: buildSafePowerShellEnv({
                         ISAAC_PRINTER_NAME: safePrinterName,
                         ISAAC_RAW_B64: bytesBase64
-                    }
+                    })
                 });
 
                 let settled = false;
@@ -400,7 +415,7 @@ try {
             const encodedScript = Buffer.from(psScaleScript, 'utf16le').toString('base64');
             const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedScript], {
                 windowsHide: true,
-                env: { ...process.env, ISAAC_SCALE_PORT: safePort, ISAAC_SCALE_BAUD: String(safeBaud) }
+                env: buildSafePowerShellEnv({ ISAAC_SCALE_PORT: safePort, ISAAC_SCALE_BAUD: String(safeBaud) })
             });
 
             let output = '';
@@ -536,7 +551,7 @@ if ($success) { exit 0 } else { exit 1 }`;
                     '-EncodedCommand', encodedScript
                 ], {
                     windowsHide: true,
-                    env: { ...process.env, ISAAC_PRINTER_NAME: safePrinterName }
+                    env: buildSafePowerShellEnv({ ISAAC_PRINTER_NAME: safePrinterName })
                 });
                 if (child.stdin) {
                     child.stdin.end(payloadB64, 'utf8');

@@ -45,7 +45,11 @@ const SECRET_ENV_KEYS = new Set([
     'DB_PASSWORD',
     'DB_PASS',
     'INITIAL_ADMIN_PASSWORD',
-    'LAN_CLUSTER_SECRET'
+    'LAN_CLUSTER_SECRET',
+    'RECONCILER_API_KEY',
+    'RECONCILER_WEBHOOK_SECRET',
+    'TFHKA_DIGITAL_USER',
+    'TFHKA_DIGITAL_PASSWORD'
 ]);
 
 function resolveVaultDir(options = {}) {

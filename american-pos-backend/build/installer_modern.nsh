@@ -43,16 +43,28 @@
     ; (setup NSIS ultrarrápido de ~5s sin ventanas de PowerShell durante la instalación)
     DetailPrint "Configurando Firewall de Windows para Servidor Principal (puertos 3005 y 5432)..."
     nsExec::Exec 'netsh advfirewall firewall delete rule name="Isaac POS Backend"'
+    Pop $1
     nsExec::Exec 'netsh advfirewall firewall add rule name="Isaac POS Backend" dir=in action=allow protocol=TCP localport=3005 remoteip=localsubnet profile=private'
+    Pop $1
+    StrCmp $1 "0" +2 0
+      DetailPrint "Aviso: no se pudo registrar regla de firewall para puerto 3005 (requiere elevacion; codigo $1). Se configurara al abrir el asistente como Administrador."
     nsExec::Exec 'netsh advfirewall firewall delete rule name="Isaac POS PostgreSQL"'
+    Pop $1
     nsExec::Exec 'netsh advfirewall firewall add rule name="Isaac POS PostgreSQL" dir=in action=allow protocol=TCP localport=5432 remoteip=localsubnet profile=private'
+    Pop $1
+    StrCmp $1 "0" +2 0
+      DetailPrint "Aviso: no se pudo registrar regla de firewall para puerto 5432 (requiere elevacion; codigo $1)."
     Goto install_done
 
   install_terminal_firewall:
     ; Reglas de Firewall para Terminal de Ventas restringidas a red privada local (Puerto 3005)
     DetailPrint "Configurando Firewall de Windows para Terminal en red privada (puerto 3005)..."
     nsExec::Exec 'netsh advfirewall firewall delete rule name="Isaac POS Backend"'
+    Pop $1
     nsExec::Exec 'netsh advfirewall firewall add rule name="Isaac POS Backend" dir=in action=allow protocol=TCP localport=3005 remoteip=localsubnet profile=private'
+    Pop $1
+    StrCmp $1 "0" +2 0
+      DetailPrint "Aviso: no se pudo registrar regla de firewall para puerto 3005 (requiere elevacion; codigo $1)."
 
   install_done:
 !macroend

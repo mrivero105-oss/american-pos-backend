@@ -448,6 +448,16 @@ const startServer = (ports, userDataPath = null) => {
                 },
                 noSniff: true
             }));
+            // CSP estricta sin 'unsafe-inline' en script-src para el SPA principal (inline scripts movidos a /boot-app.js)
+            app.use((req, res, next) => {
+                if (req.method === 'GET' && (req.path === '/' || req.path === '/index.html')) {
+                    res.setHeader(
+                        'Content-Security-Policy',
+                        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: http: https:; connect-src 'self' ws: wss: http: https:; media-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+                    );
+                }
+                next();
+            });
             const allowedOrigins = process.env.ALLOWED_ORIGINS 
                 ? process.env.ALLOWED_ORIGINS.split(',') 
                 : [

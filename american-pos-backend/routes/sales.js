@@ -13,7 +13,12 @@ const {
     publicSyncSalesSchema,
     registerDraftSchema,
     emailSaleReceiptSchema,
-    remoteHeldSaleSchema
+    remoteHeldSaleSchema,
+    reconciliationStatusQuerySchema,
+    reconcilerUnmatchedQuerySchema,
+    reconcilerDailyQuerySchema,
+    reconcilerRangeQuerySchema,
+    reconcilerLinkPaymentSchema
 } = require('../schemas/saleSchema');
 
 /**
@@ -773,6 +778,240 @@ router.delete('/remote-held-sale/:codeOrId', async (req, res) => {
 /**
  * GET /:id - Get sale details
  */
+router.get('/reconciliation-status', validate(reconciliationStatusQuerySchema), async (req, res) => {
+    try {
+        const ReconcilerSyncService = require('../services/ReconcilerSyncService');
+        const enabled = ReconcilerSyncService.getConfig().enabled;
+        const rawIds = String(req.query.saleIds || '').trim();
+        if (!rawIds) {
+            return res.json({ enabled, statuses: {} });
+        }
+        const saleIds = [...new Set(rawIds.split(',').map((s) => s.trim()).filter(Boolean))].slice(0, 100);
+        if (saleIds.length === 0) {
+            return res.json({ enabled, statuses: {} });
+        }
+
+        const { AuditLog } = require('../database/models');
+        const compId = String(resolveRequestCompanyId(req) || req.user?.companyId || '2');
+        const companyFilter = (compId === '2' || compId === 'default')
+            ? { [Op.or]: ['2', 'default', null] }
+            : compId;
+
+        const logs = await AuditLog.findAll({
+            where: {
+                companyId: companyFilter,
+                action: 'PAYMENT_RECONCILED',
+                entityId: { [Op.in]: saleIds }
+            },
+            order: [['timestamp', 'DESC']],
+            attributes: ['entityId', 'newValue', 'timestamp']
+        });
+
+        const statuses = {};
+        for (const row of logs) {
+            const saleId = String(row.entityId || '');
+            if (!saleId || statuses[saleId]) continue;
+            try {
+                const parsed = typeof row.newValue === 'string' ? JSON.parse(row.newValue) : (row.newValue || {});
+                statuses[saleId] = String(parsed.status || '').toUpperCase() || 'CONCILIADO';
+            } catch {
+                statuses[saleId] = 'CONCILIADO';
+            }
+        }
+        return res.json({ enabled, statuses });
+    } catch (error) {
+        console.warn('[GET /sales/reconciliation-status] Error:', error.message);
+        return res.status(500).json({ ok: false, error: 'Error consultando el estado de conciliación.' });
+    }
+});
+
+// Proxy seguro al microservicio isaac-pay-reconciler (nunca expone RECONCILER_API_KEY al navegador)
+const RECONCILER_MANAGER_ROLES = new Set(['admin', 'superadmin', 'owner', 'dueño', 'dueno', 'gerente', 'manager', 'administrador', 'supervisor']);
+const RECONCILER_BLOCKED_SALE_STATUSES = new Set(['cancelled', 'canceled', 'refunded', 'voided', 'anulada']);
+
+function requireReconcilerManager(req, res, next) {
+    const role = String(req.user?.role || '').toLowerCase();
+    const hasExplicitPerm = Boolean(req.user?.permissions?.canManageReconciler || req.user?.isSuperAdmin);
+    if (!RECONCILER_MANAGER_ROLES.has(role) && !hasExplicitPerm) {
+        return res.status(403).json({ ok: false, error: 'Solo supervisores o administradores pueden acceder al conciliador bancario.' });
+    }
+    return next();
+}
+
+function getReconcilerBridgeOrReply(req, res) {
+    const ReconcilerSyncService = require('../services/ReconcilerSyncService');
+    const companyId = String(resolveRequestCompanyId(req) || req.user?.companyId || '2');
+    const bridge = ReconcilerSyncService.createBridge({ companyId });
+    if (!bridge) {
+        res.status(503).json({ ok: false, error: 'Conciliador no configurado en este servidor.' });
+        return null;
+    }
+    return { bridge, companyId };
+}
+
+function getSafeReconcilerError(error, fallbackMessage) {
+    if (error?.code === 'RECONCILER_TIMEOUT') {
+        return 'El servicio conciliador no respondió a tiempo.';
+    }
+    return fallbackMessage;
+}
+
+router.get('/reconciler/unmatched', requireReconcilerManager, validate(reconcilerUnmatchedQuerySchema), async (req, res) => {
+    const ctx = getReconcilerBridgeOrReply(req, res);
+    if (!ctx) return;
+    try {
+        const q = String(req.query.q || '').trim().slice(0, 80);
+        const from = String(req.query.from || '').trim();
+        const to = String(req.query.to || '').trim();
+        const { data } = await ctx.bridge.getUnmatched({ q, from, to, companyId: ctx.companyId });
+        return res.json(data);
+    } catch (error) {
+        console.warn('[GET /sales/reconciler/unmatched] Error:', error.message);
+        return res.status(502).json({ ok: false, error: getSafeReconcilerError(error, 'No se pudo consultar el conciliador.') });
+    }
+});
+
+router.get('/reconciler/daily', requireReconcilerManager, validate(reconcilerDailyQuerySchema), async (req, res) => {
+    const ctx = getReconcilerBridgeOrReply(req, res);
+    if (!ctx) return;
+    try {
+        const date = String(req.query.date || '').trim();
+        const { data } = await ctx.bridge.getDailyReport(date || undefined, { companyId: ctx.companyId });
+        return res.json(data);
+    } catch (error) {
+        console.warn('[GET /sales/reconciler/daily] Error:', error.message);
+        return res.status(502).json({ ok: false, error: getSafeReconcilerError(error, 'No se pudo consultar el cuadre diario.') });
+    }
+});
+
+router.get('/reconciler/daily.csv', requireReconcilerManager, validate(reconcilerDailyQuerySchema), async (req, res) => {
+    const ctx = getReconcilerBridgeOrReply(req, res);
+    if (!ctx) return;
+    try {
+        const date = String(req.query.date || '').trim();
+        const { filename, csv } = await ctx.bridge.getDailyCsv(date || undefined, { companyId: ctx.companyId });
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${String(filename).replace(/[^\w.-]/g, '_')}"`);
+        return res.send(csv);
+    } catch (error) {
+        console.warn('[GET /sales/reconciler/daily.csv] Error:', error.message);
+        return res.status(502).json({ ok: false, error: getSafeReconcilerError(error, 'No se pudo exportar el CSV.') });
+    }
+});
+
+router.get('/reconciler/range', requireReconcilerManager, validate(reconcilerRangeQuerySchema), async (req, res) => {
+    const ctx = getReconcilerBridgeOrReply(req, res);
+    if (!ctx) return;
+    try {
+        const from = String(req.query.from || '').trim();
+        const to = String(req.query.to || '').trim();
+        const { data } = await ctx.bridge.getRangeSummary({ from, to, companyId: ctx.companyId });
+        return res.json(data);
+    } catch (error) {
+        console.warn('[GET /sales/reconciler/range] Error:', error.message);
+        return res.status(502).json({ ok: false, error: getSafeReconcilerError(error, 'No se pudo consultar el resumen por periodo.') });
+    }
+});
+
+router.post('/reconciler/payments/:txId/link', requireReconcilerManager, validate(reconcilerLinkPaymentSchema), async (req, res) => {
+    const ctx = getReconcilerBridgeOrReply(req, res);
+    if (!ctx) return;
+    let orderCreated = false;
+    let linkedSaleId = null;
+    try {
+        const txId = String(req.params.txId || '').trim();
+        const refInput = String(req.body?.externalOrderId || '').trim();
+        const notes = String(req.body?.notes || '').trim().slice(0, 500) || undefined;
+        const companyId = ctx.companyId;
+        const companyFilter = (companyId === '2' || companyId === 'default')
+            ? { [Op.or]: ['2', 'default', null] }
+            : companyId;
+
+        const saleAttrs = ['id', 'userId', 'companyId', 'total', 'igtfAmount', 'exchangeRate', 'documentNumber', 'documentType', 'status', 'taxInfo', 'registerId', 'cashierName', 'date'];
+        let sale = await Sale.findOne({
+            where: { companyId: companyFilter, id: refInput },
+            attributes: saleAttrs
+        });
+
+        if (!sale) {
+            const matches = await Sale.findAll({
+                where: { companyId: companyFilter, documentNumber: refInput },
+                order: [['date', 'DESC']],
+                limit: 2,
+                attributes: saleAttrs
+            });
+            if (matches.length > 1) {
+                return res.status(409).json({
+                    ok: false,
+                    error: `Existen múltiples ventas con el ticket "${refInput}". Indica el ID único de la venta.`
+                });
+            }
+            sale = matches[0] || null;
+        }
+
+        if (!sale) {
+            return res.status(404).json({ ok: false, error: 'No se encontró una venta en tu empresa con ese ID o ticket.' });
+        }
+        if (String(sale.documentType || '').toLowerCase() === 'nota_entrega') {
+            return res.status(422).json({ ok: false, error: 'No se puede conciliar un pago directamente contra una nota de entrega.' });
+        }
+        if (RECONCILER_BLOCKED_SALE_STATUSES.has(String(sale.status || '').toLowerCase())) {
+            return res.status(422).json({ ok: false, error: 'No se puede enlazar un pago a una venta anulada o devuelta.' });
+        }
+
+        const bcvRate = Number(sale.exchangeRate || 0);
+        if (!Number.isFinite(bcvRate) || bcvRate <= 0) {
+            return res.status(422).json({ ok: false, error: 'La venta no posee una tasa BCV válida para calcular el monto esperado.' });
+        }
+
+        const total = Number(sale.total || 0);
+        const igtfAmount = Number(sale.igtfAmount || 0);
+        const netTotal = Math.max(0, total - Math.max(0, igtfAmount));
+        const taxInfoCurrency = String(sale.taxInfo?.currency || '').toUpperCase();
+        const isVesSale = taxInfoCurrency === 'VES' || taxInfoCurrency === 'BSD' || taxInfoCurrency === 'VED';
+        const expectedAmountUsd = Math.max(0.01, Math.round((isVesSale ? (netTotal / bcvRate) : netTotal) * 100) / 100);
+
+        linkedSaleId = String(sale.id);
+        await ctx.bridge.createOrder({
+            externalOrderId: linkedSaleId,
+            companyId,
+            expectedAmountUsd,
+            bcvRate,
+            igtfEnabled: igtfAmount > 0,
+            metadata: {
+                companyId,
+                documentNumber: sale.documentNumber || null,
+                registerId: sale.registerId || null,
+                cashierName: sale.cashierName || null
+            }
+        });
+        orderCreated = true;
+
+        const { data } = await ctx.bridge.linkPaymentToOrder(txId, {
+            companyId,
+            externalOrderId: linkedSaleId,
+            notes: notes || `Enlazado desde Isaac POS por ${req.user?.name || req.user?.username || 'admin'}`
+        });
+
+        const ReconcilerSyncService = require('../services/ReconcilerSyncService');
+        const status = String(data?.summary?.orderStatus || data?.order?.status || 'CONCILIADO').toUpperCase();
+        await ReconcilerSyncService._emitReconciledEvent({
+            eventType: 'payment.order_reconciled',
+            externalOrderId: linkedSaleId,
+            companyId: String(sale.companyId || companyId),
+            userId: sale.userId ? String(sale.userId) : String(req.user?.id || ''),
+            status,
+            summary: data?.summary || null,
+            occurredAt: new Date().toISOString()
+        });
+
+        return res.json({ ok: true, saleId: sale.id, documentNumber: sale.documentNumber, ...data });
+    } catch (error) {
+        console.warn(`[POST /sales/reconciler/payments/:txId/link] Error (orderCreated=${orderCreated}, saleId=${linkedSaleId}):`, error.message);
+        return res.status(502).json({ ok: false, error: getSafeReconcilerError(error, 'No se pudo enlazar el pago en el conciliador.') });
+    }
+});
+
 router.get('/:id', async (req, res) => {
     try {
         const userRole = (req.user.role || '').toLowerCase();

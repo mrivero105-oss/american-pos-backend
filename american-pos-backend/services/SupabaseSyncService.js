@@ -1781,8 +1781,10 @@ class SupabaseSyncService {
         };
 
         try {
+            const companyKey = normalizeCompanyId(process.env.COMPANY_ID || '2');
+            if (!this._mobilePullAttempts) this._mobilePullAttempts = new Map();
             const res = await axios.get(
-                `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?sync_status=eq.PENDING_PC&order=created_at.asc&limit=${Math.max(1, Math.min(100, Number(limit) || 50))}`,
+                `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?sync_status=eq.PENDING_PC&company_id=eq.${encodeURIComponent(companyKey)}&order=created_at.asc&limit=${Math.max(1, Math.min(100, Number(limit) || 50))}`,
                 { headers, timeout: 12000, validateStatus: () => true }
             );
             if (res.status === 404 || res.status === 400) {
@@ -1797,41 +1799,75 @@ class SupabaseSyncService {
             }
 
             const SaleService = require('./SaleService');
-            const companyKey = normalizeCompanyId(process.env.COMPANY_ID || '2');
+            const { User } = require('../database/models');
+            const MAX_PULL_ATTEMPTS = 3;
             let imported = 0;
             let errors = 0;
 
             for (const row of rows) {
+                const rowId = String(row?.id || '');
                 const rawPayload = row?.payload && typeof row.payload === 'object' ? row.payload : null;
                 if (!rawPayload || !Array.isArray(rawPayload.items) || rawPayload.items.length === 0) {
                     errors += 1;
                     await axios.patch(
-                        `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?id=eq.${encodeURIComponent(String(row.id))}`,
+                        `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?id=eq.${encodeURIComponent(rowId)}&company_id=eq.${encodeURIComponent(companyKey)}`,
                         { sync_status: 'INVALID_PAYLOAD' },
                         { headers, timeout: 8000, validateStatus: () => true }
                     ).catch(() => {});
                     continue;
                 }
 
-                const targetCompanyId = String(row.company_id || rawPayload.companyId || companyKey || '2');
+                const declaredCompanyId = normalizeCompanyId(row.company_id || rawPayload.companyId || '');
+                if (declaredCompanyId !== companyKey) {
+                    errors += 1;
+                    console.warn(`[SUPABASE PULL MOBILE SALES] Rechazada venta ${rowId}: company_id (${declaredCompanyId}) no coincide con la instancia (${companyKey}).`);
+                    await axios.patch(
+                        `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?id=eq.${encodeURIComponent(rowId)}&company_id=eq.${encodeURIComponent(companyKey)}`,
+                        { sync_status: 'CROSS_TENANT_REJECTED' },
+                        { headers, timeout: 8000, validateStatus: () => true }
+                    ).catch(() => {});
+                    continue;
+                }
+
+                const candidateUserId = String(row.cashier_id || rawPayload.cashierId || rawPayload.userId || '').trim();
+                const localUser = candidateUserId
+                    ? await runWithTenantContext({ companyId: companyKey, isSuperAdmin: false }, async () => {
+                        return User.findOne({
+                            where: { id: candidateUserId, companyId: companyKey },
+                            attributes: ['id', 'name', 'role', 'status', 'companyId']
+                        });
+                    })
+                    : null;
+
+                if (!localUser || String(localUser.status || 'active').toLowerCase() === 'inactive') {
+                    errors += 1;
+                    console.warn(`[SUPABASE PULL MOBILE SALES] Venta ${rowId} rechazada: cajero '${candidateUserId}' no existe o está inactivo en empresa ${companyKey}.`);
+                    await axios.patch(
+                        `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?id=eq.${encodeURIComponent(rowId)}&company_id=eq.${encodeURIComponent(companyKey)}`,
+                        { sync_status: 'INVALID_CASHIER' },
+                        { headers, timeout: 8000, validateStatus: () => true }
+                    ).catch(() => {});
+                    continue;
+                }
+
                 const reqUser = {
-                    id: String(row.cashier_id || rawPayload.cashierId || rawPayload.userId || 'mobile-cloud'),
-                    name: String(row.cashier_name || rawPayload.cashierName || 'Cajero Móvil'),
-                    companyId: targetCompanyId,
+                    id: String(localUser.id),
+                    name: String(localUser.name || row.cashier_name || rawPayload.cashierName || 'Cajero Móvil'),
+                    companyId: companyKey,
                     activeBranchId: String(rawPayload.branchId || row.sucursal_id || '1'),
-                    role: 'cashier'
+                    role: String(localUser.role || 'cashier')
                 };
                 const saleData = {
                     ...rawPayload,
-                    id: String(rawPayload.clientTransactionId || rawPayload.id || row.id),
-                    clientTransactionId: String(rawPayload.clientTransactionId || rawPayload.id || row.id),
-                    companyId: targetCompanyId,
+                    id: String(rawPayload.clientTransactionId || rawPayload.id || rowId),
+                    clientTransactionId: String(rawPayload.clientTransactionId || rawPayload.id || rowId),
+                    companyId: companyKey,
                     isOfflineSync: true,
                     origin: 'supabase_cloud_mobile'
                 };
 
                 try {
-                    await runWithTenantContext({ companyId: targetCompanyId, userId: reqUser.id, isSuperAdmin: true }, async () => {
+                    await runWithTenantContext({ companyId: companyKey, userId: reqUser.id, isSuperAdmin: false }, async () => {
                         await SaleService.processSale(reqUser, saleData, {
                             isOfflineSync: true,
                             bypassShiftCheck: true,
@@ -1840,17 +1876,29 @@ class SupabaseSyncService {
                     });
 
                     await axios.patch(
-                        `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?id=eq.${encodeURIComponent(String(row.id))}`,
+                        `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?id=eq.${encodeURIComponent(rowId)}&company_id=eq.${encodeURIComponent(companyKey)}`,
                         {
                             sync_status: 'SYNCED_TO_PC',
                             synced_to_pc_at: new Date().toISOString()
                         },
                         { headers, timeout: 8000, validateStatus: () => true }
                     );
+                    this._mobilePullAttempts.delete(rowId);
                     imported += 1;
                 } catch (saleErr) {
                     errors += 1;
-                    console.warn(`[SUPABASE PULL MOBILE SALES] Error importando venta móvil ${row.id}:`, saleErr?.message || saleErr);
+                    const attempts = (this._mobilePullAttempts.get(rowId) || 0) + 1;
+                    this._mobilePullAttempts.set(rowId, attempts);
+                    console.warn(`[SUPABASE PULL MOBILE SALES] Error importando venta móvil ${rowId} (intento ${attempts}/${MAX_PULL_ATTEMPTS}):`, saleErr?.message || saleErr);
+                    const isTerminal = saleErr?.statusCode >= 400 && saleErr?.statusCode < 500;
+                    if (isTerminal || attempts >= MAX_PULL_ATTEMPTS) {
+                        await axios.patch(
+                            `${this.supabaseUrl}/rest/v1/cloud_ventas_moviles?id=eq.${encodeURIComponent(rowId)}&company_id=eq.${encodeURIComponent(companyKey)}`,
+                            { sync_status: 'IMPORT_FAILED' },
+                            { headers, timeout: 8000, validateStatus: () => true }
+                        ).catch(() => {});
+                        this._mobilePullAttempts.delete(rowId);
+                    }
                 }
             }
 

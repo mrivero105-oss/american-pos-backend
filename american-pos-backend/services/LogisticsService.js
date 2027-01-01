@@ -332,8 +332,32 @@ class LogisticsService {
 
         const t = await sequelize.transaction();
         try {
+            const normCompanyId = companyId || 'default';
+            const [fromWh, toWh] = await Promise.all([
+                Warehouse.findOne({ where: { id: data.fromWarehouseId, companyId: normCompanyId }, transaction: t }),
+                Warehouse.findOne({ where: { id: data.toWarehouseId, companyId: normCompanyId }, transaction: t })
+            ]);
+            if (!fromWh) throw new Error('Almacén origen no encontrado para esta empresa.');
+            if (!toWh) throw new Error('Almacén destino no encontrado para esta empresa.');
+
+            const requestedProdIds = [...new Set(data.items.map(it => it.productId).filter(Boolean))];
+            if (requestedProdIds.length > 0) {
+                const validProducts = await Product.findAll({
+                    where: { id: requestedProdIds, companyId: normCompanyId },
+                    attributes: ['id'],
+                    raw: true,
+                    transaction: t
+                });
+                const validSet = new Set(validProducts.map(p => String(p.id)));
+                for (const pid of requestedProdIds) {
+                    if (!validSet.has(String(pid))) {
+                        throw new Error(`El producto ${pid} no existe o no pertenece a esta empresa.`);
+                    }
+                }
+            }
+
             const existingTransfers = await StockTransfer.findAll({
-                where: { companyId: companyId || 'default' },
+                where: { companyId: normCompanyId },
                 attributes: ['transferNumber'],
                 raw: true,
                 transaction: t
@@ -385,11 +409,12 @@ class LogisticsService {
 
             await StockTransferItem.bulkCreate(itemsData, { transaction: t });
 
-            // Si se crea directo como EN_TRANSITO, descontar de origen con validación estricta
+            // Si se crea directo como EN_TRANSITO, descontar de origen con validación estricta en orden determinístico
             if (data.status === 'EN_TRANSITO') {
-                for (const it of itemsData) {
+                const sortedItems = [...itemsData].sort((a, b) => String(a.productId).localeCompare(String(b.productId)));
+                for (const it of sortedItems) {
                     let whStock = await WarehouseStock.findOne({
-                        where: { warehouseId: data.fromWarehouseId, productId: it.productId },
+                        where: { warehouseId: data.fromWarehouseId, productId: it.productId, companyId: normCompanyId },
                         transaction: t,
                         lock: t.LOCK ? t.LOCK.UPDATE : undefined
                     });
@@ -475,12 +500,14 @@ class LogisticsService {
             }
             transfer.Items = await StockTransferItem.findAll({
                 where: { stockTransferId: transfer.id },
+                order: [['productId', 'ASC']],
                 transaction: t
             });
 
             let hasDiscrepancy = false;
-            const fromWh = await Warehouse.findByPk(transfer.fromWarehouseId, { transaction: t });
-            const toWh = await Warehouse.findByPk(transfer.toWarehouseId, { transaction: t });
+            const normCompanyId = companyId || 'default';
+            const fromWh = await Warehouse.findOne({ where: { id: transfer.fromWarehouseId, companyId: normCompanyId }, transaction: t });
+            const toWh = await Warehouse.findOne({ where: { id: transfer.toWarehouseId, companyId: normCompanyId }, transaction: t });
 
             for (const item of transfer.Items) {
                 const clientInput = receivedItems.find(r => r.id === item.id || r.productId === item.productId);
@@ -664,32 +691,50 @@ class LogisticsService {
     }
 
     static async saveCountProgress(id, items, notes = '', companyId = 'default') {
-        const count = await PhysicalInventoryCount.findOne({ where: { id, companyId: companyId || 'default' } });
+        const normCompanyId = companyId || 'default';
+        const count = await PhysicalInventoryCount.findOne({ where: { id, companyId: normCompanyId } });
         if (!count) throw new Error('Conteo de inventario no encontrado');
         if (count.status !== 'EN_PROGRESO') throw new Error('El conteo no está en progreso');
+
+        // Zero-Trust: tomar systemStock y costPrice exclusivamente del snapshot persistido en servidor (no del cliente)
+        const existingItems = Array.isArray(count.items) ? count.items : [];
+        const snapshotByProdId = new Map(existingItems.map((row) => [String(row.productId), row]));
+        const clientByProdId = new Map((Array.isArray(items) ? items : []).map((row) => [String(row.productId), row]));
 
         let totalUnitsDiff = 0;
         let totalCostDiff = 0;
 
-        const updatedItems = items.map(it => {
-            const sys = parseFloat(it.systemStock) || 0;
-            const counted = parseFloat(it.countedStock) || 0;
-            const diff = counted - sys;
-            const cost = parseFloat(it.costPrice) || 0;
+        const updatedItems = existingItems.map((snap) => {
+            const clientRow = clientByProdId.get(String(snap.productId));
+            const sys = parseFloat(snap.systemStock) || 0;
+            const cost = parseFloat(snap.costPrice) || 0;
+            const wasCounted = clientRow !== undefined && clientRow.countedStock !== undefined && clientRow.countedStock !== null && clientRow.countedStock !== '';
+            const counted = wasCounted ? Math.max(0, parseFloat(clientRow.countedStock) || 0) : (parseFloat(snap.countedStock) || 0);
+            const diff = wasCounted || snap.counted ? (counted - sys) : (parseFloat(snap.difference) || 0);
             const diffCost = diff * cost;
 
-            totalUnitsDiff += Math.abs(diff);
-            totalCostDiff += diffCost;
+            if (wasCounted || snap.counted) {
+                totalUnitsDiff += Math.abs(diff);
+                totalCostDiff += diffCost;
+            }
 
             return {
-                ...it,
+                ...snap,
                 systemStock: sys,
+                costPrice: cost,
                 countedStock: counted,
                 difference: diff,
                 differenceCost: diffCost,
-                counted: true
+                counted: Boolean(wasCounted || snap.counted)
             };
         });
+
+        // Rechazar silenciosamente o avisar si el cliente intentó colar productos ajenos al conteo
+        for (const pid of clientByProdId.keys()) {
+            if (!snapshotByProdId.has(pid)) {
+                throw new Error(`El producto ${pid} no forma parte de este conteo físico.`);
+            }
+        }
 
         await count.update({
             items: updatedItems,
@@ -702,10 +747,11 @@ class LogisticsService {
     }
 
     static async applyInventoryCount(id, approvedBy = 'supervisor', notes = '', companyId = 'default') {
+        const normCompanyId = companyId || 'default';
         const t = await sequelize.transaction();
         try {
             const count = await PhysicalInventoryCount.findOne({
-                where: { id, companyId: companyId || 'default' },
+                where: { id, companyId: normCompanyId },
                 lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                 transaction: t
             });
@@ -713,9 +759,9 @@ class LogisticsService {
             if (!count) throw new Error('Conteo no encontrado');
             if (count.status !== 'EN_PROGRESO') throw new Error('Solo se pueden aplicar conteos en progreso');
 
-            const items = count.items || [];
+            const items = [...(count.items || [])].sort((a, b) => String(a.productId).localeCompare(String(b.productId)));
             const warehouseId = count.warehouseId;
-            const warehouse = await Warehouse.findByPk(warehouseId, { transaction: t });
+            const warehouse = await Warehouse.findOne({ where: { id: warehouseId, companyId: normCompanyId }, transaction: t });
 
             for (const it of items) {
                 const targetQty = parseFloat(it.countedStock) || 0;
@@ -726,7 +772,7 @@ class LogisticsService {
 
                 // 1. Actualizar WarehouseStock
                 let whStock = await WarehouseStock.findOne({
-                    where: { warehouseId, productId: it.productId },
+                    where: { warehouseId, productId: it.productId, companyId: normCompanyId },
                     lock: t.LOCK ? t.LOCK.UPDATE : undefined,
                     transaction: t
                 });
@@ -740,12 +786,16 @@ class LogisticsService {
                         productId: it.productId,
                         quantity: targetQty,
                         reservedQuantity: 0,
-                        companyId: companyId || 'default'
+                        companyId: normCompanyId
                     }, { transaction: t });
                 }
 
                 // 2. Actualizar Stock global del producto
-                const product = await Product.findByPk(it.productId, { lock: t.LOCK ? t.LOCK.UPDATE : undefined, transaction: t });
+                const product = await Product.findOne({
+                    where: { id: it.productId, companyId: normCompanyId },
+                    lock: t.LOCK ? t.LOCK.UPDATE : undefined,
+                    transaction: t
+                });
                 if (product) {
                     const currentProductStock = parseFloat(product.stockQuantity || product.stock) || 0;
                     const newProdStock = Math.max(0, currentProductStock + diff);

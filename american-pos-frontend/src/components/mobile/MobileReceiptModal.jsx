@@ -78,8 +78,21 @@ export default function MobileReceiptModal({
               <p className="text-[10px] text-slate-600 font-sans">{companyRif}</p>
             )}
             <p className="text-[9.5px] text-emerald-700 font-bold font-sans mt-0.5">
-              {printedReceipt.documentType === 'nota_entrega' ? 'Nota de Entrega Comercial' : 'Comprobante de Venta Fiscal'}
+              {printedReceipt.documentType === 'nota_entrega'
+                ? 'Nota de Entrega Comercial'
+                : (printedReceipt.digitalControlNumber
+                    ? 'Factura Digital Autorizada'
+                    : 'Comprobante de Venta No Fiscal')}
             </p>
+            {printedReceipt.digitalControlNumber && (
+              <div className="mt-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[9px] font-sans text-emerald-900">
+                <p className="font-bold uppercase tracking-wide">Imprenta Digital TFHKA</p>
+                <p>N° Control: <b>{printedReceipt.digitalControlNumber}</b></p>
+                {printedReceipt.digitalDocumentNumber && (
+                  <p>N° Documento: <b>{printedReceipt.digitalDocumentNumber}</b></p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Datos Generales de la Venta */}

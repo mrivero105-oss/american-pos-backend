@@ -37,6 +37,15 @@ const Sale = sequelize.define('Sale', {
     sriStatus: { type: DataTypes.STRING, defaultValue: 'none' }, // 'none', 'pending', 'authorized', 'rejected'
     sriAuthorizationDate: { type: DataTypes.STRING, allowNull: true },
     sriXmlUrl: { type: DataTypes.TEXT, allowNull: true },
+    digitalProvider: { type: DataTypes.STRING(40), allowNull: true },
+    digitalStatus: { type: DataTypes.STRING(24), allowNull: false, defaultValue: 'none' }, // 'none', 'pending', 'issued', 'annulled', 'error'
+    digitalDocumentNumber: { type: DataTypes.STRING(32), allowNull: true },
+    digitalControlNumber: { type: DataTypes.STRING(64), allowNull: true },
+    digitalSerie: { type: DataTypes.STRING(24), allowNull: true, defaultValue: '' },
+    digitalTransaccionId: { type: DataTypes.STRING(50), allowNull: true },
+    digitalUrlConsulta: { type: DataTypes.TEXT, allowNull: true },
+    digitalIssuedAt: { type: DataTypes.STRING(40), allowNull: true },
+    digitalError: { type: DataTypes.TEXT, allowNull: true },
     promoDiscount: { type: DataTypes.DECIMAL(20, 6), defaultValue: 0 },
     appliedPromotions: { type: DataTypes.JSONB, defaultValue: [] }
 });

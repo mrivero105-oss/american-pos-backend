@@ -16,12 +16,14 @@ import {
     Info, 
     Settings2, 
     Activity, 
-    Terminal
+    Terminal,
+    Cloud
 } from 'lucide-react';
 import api from '../services/api';
 import { formatMoney, getRegionConfig } from '../utils/format';
 import CreditNoteModal from '../components/CreditNoteModal';
 import ConfirmModal from '../components/ConfirmModal';
+import DigitalInvoicingPanel from '../components/fiscal/DigitalInvoicingPanel';
 
 const MONTHS = [
     { value: 1, label: 'Enero' },
@@ -584,6 +586,18 @@ export default function FiscalManager() {
                     >
                         <Printer size={16} className="shrink-0" />
                         <span>Máquina Fiscal (Hardware)</span>
+                    </button>
+
+                    <button
+                        onClick={() => setActiveTab('digital')}
+                        className={`min-h-[44px] shrink-0 pb-3 px-3.5 transition-all cursor-pointer flex items-center gap-2 active:scale-95 ${
+                            activeTab === 'digital' 
+                                ? 'border-b-2 border-primary-500 text-primary-600 dark:text-primary-400' 
+                                : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                        }`}
+                    >
+                        <Cloud size={16} className="shrink-0" />
+                        <span>Imprenta Digital</span>
                     </button>
                 </div>
 
@@ -1186,6 +1200,10 @@ export default function FiscalManager() {
                 )}
 
                 {/* TAB 5: MÁQUINA E IMPRESORA FISCAL (HARDWARE) */}
+                {activeTab === 'digital' && (
+                    <DigitalInvoicingPanel onRequestCreditNote={() => setIsCreditNoteModalOpen(true)} />
+                )}
+
                 {activeTab === 'hardware' && (
                     <div className="space-y-6">
                         {/* Header Box */}

@@ -660,11 +660,9 @@ export default function MobilePOSSimulator() {
       onTouchEnd={gestures.handleEdgeTouchEnd}
       style={{
         paddingLeft: 'env(safe-area-inset-left, 0px)',
-        paddingRight: 'env(safe-area-inset-right, 0px)',
-        height: 'calc(100dvh - var(--isaac-keyboard-overlap, 0px))',
-        maxHeight: 'calc(100dvh - var(--isaac-keyboard-overlap, 0px))'
+        paddingRight: 'env(safe-area-inset-right, 0px)'
       }}
-      className={`w-full ${T.appBg} flex flex-col font-sans antialiased transition-[height,background-color] duration-150 overflow-hidden select-none`}
+      className={`w-full isaac-mobile-root-h ${T.appBg} flex flex-col font-sans antialiased transition-[height,background-color] duration-150 overflow-hidden select-none`}
     >
       {user && (
         <MobilePOSHeader

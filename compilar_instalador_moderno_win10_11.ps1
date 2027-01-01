@@ -60,8 +60,8 @@ Write-Host "`n[2/3] Compilando instalador NSIS con motor Electron 45.4.1 + Elect
 Push-Location $backendDir
 try {
     cmd.exe /c "npx electron-builder --config electron-builder.modern.json"
-    if ($LASTEXITCODE -ne 0 -and !(Test-Path "$backendDir\dist_modern\$installerName")) {
-        Write-Error "Fallo durante la compilacion moderna con electron-builder."
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Fallo durante la compilacion moderna con electron-builder (exit $LASTEXITCODE)."
         exit 1
     }
 } finally {
@@ -81,10 +81,14 @@ if (Test-Path $builtInstaller) {
     if (Test-Path $builtYml) {
         $targetYml = "$distDir\modern.yml"
         Copy-Item $builtYml $targetYml -Force
-        try {
-            & node "$backendDir\scripts\sign_desktop_release.cjs" "$targetYml" "$targetExe"
-        } catch {
-            Write-Warning "No se pudo firmar modern.yml con RSA-2048 localmente: $($_.Exception.Message)"
+        & node "$backendDir\scripts\sign_desktop_release.cjs" "$targetYml" "$targetExe"
+        if ($LASTEXITCODE -ne 0) {
+            if ($env:REQUIRE_RSA_UPDATE_SIGNATURE -eq "false") {
+                Write-Warning "modern.yml NO fue firmado con RSA-2048 (exit $LASTEXITCODE)."
+            } else {
+                Write-Error "Fallo la firma RSA-2048 de modern.yml (exit $LASTEXITCODE). Define REQUIRE_RSA_UPDATE_SIGNATURE=false solo para compilaciones de prueba local."
+                exit 1
+            }
         }
     }
 
